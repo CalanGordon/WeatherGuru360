@@ -1,0 +1,171 @@
+# x360-app-template
+
+A template for Xbox 360 homebrew apps built with [xSDK](https://github.com/xenosworks/xsdk), an open-source SDK that
+builds `.xex` titles for the retail kernel. No Microsoft XDK and no leaked SDK material, here or in xSDK.
+
+It is set up for a Mac that has nothing installed on it:
+
+- **GitHub builds.** The xSDK toolchain, `libxsdk.a` and the app are compiled by GitHub Actions on `ubuntu-latest`,
+  free for public repositories. The toolchain is built once and kept as a release; every later build, in this
+  repository and in every app made from it, downloads it.
+- **The Mac edits, pushes, watches and deploys,** with what macOS ships: git, curl, sh, osascript and the Keychain. One
+  command, `mac/ship.sh`, pushes your commits, follows the build, copies the new `default.xex` to the console over FTP
+  and sends a notification.
+
+The app in `src/` is a hello world: a 1280x720 screen reading "Hello from xSDK" with the console's IP address under
+it, which goes back to Aurora on B or Back.
+
+```
+  Mac                         GitHub Actions (ubuntu-latest)                Xbox 360
+  edit, git commit
+  mac/ship.sh ── git push ──▶ build.yml: fetch toolchain release,
+       │                      cmake + xSDK ──▶ release "latest": default.xex
+       │◀── watch the run ───────────┘
+       └── curl: download default.xex ── FTP ─────────────────────────────▶ Hdd1:\Apps\<repo>\default.xex
+```
+
+## What you need
+
+- A Mac. git comes with Xcode or its Command Line Tools: if `git --version` asks you to accept Xcode's licence, run
+  `sudo xcodebuild -license` once; if it offers to install the Command Line Tools, let it.
+- An Xbox 360 that runs unsigned code (RGH, JTAG or a softmod) with the Aurora dashboard, its FTP server on, on the
+  same network as the Mac.
+- A GitHub account.
+
+## One-time setup
+
+### 1. GitHub token
+
+git on the Mac needs a token to push, and the scripts use the same one to follow builds. Make a fine-grained one that
+can reach only this repository:
+
+1. On GitHub: your picture, **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**,
+   **Generate new token** (or open <https://github.com/settings/personal-access-tokens/new>).
+2. **Token name:** something like `x360 on my Mac`. **Expiration:** your choice; when it runs out, make a new one and
+   repeat step 5.
+3. **Repository access:** **Only select repositories**, and pick this repository. When you later make an app from the
+   template, come back to this token, **Edit**, and add the new repository: the token itself doesn't change.
+4. **Permissions**, **Repository permissions**, set three to **Read and write**:
+   - **Contents**, to push commits;
+   - **Workflows**, to push changes under `.github/workflows/`;
+   - **Actions**, to follow builds, read their logs and start the Toolchain workflow.
+
+   (**Metadata: Read-only** is added by itself.) Then **Generate token** and copy it.
+5. Push once from Terminal. At git's prompts give your GitHub user name, then **paste the token as the password**:
+
+   ```
+   git push -u origin main
+   ```
+
+   macOS's git keeps it in your login Keychain (`git config credential.helper` says `osxkeychain`), so it asks only
+   this once. The scripts read it from there with `git credential fill`, and never print it. Don't put the token in a
+   file, a chat or a command line.
+
+To replace a token later: `printf 'protocol=https\nhost=github.com\n\n' | git credential-osxkeychain erase`, then
+push again and paste the new one.
+
+### 2. The console's address and FTP password
+
+```
+cp mac/.env.example mac/.env
+```
+
+Put the console's address in `mac/.env` as `XBOX_IP=...`; Aurora shows it on its home screen. git ignores that file.
+Give the console a fixed address in your router if you can, so it stays right.
+
+The scripts log in to Aurora's FTP server as `xboxftp` with Aurora's default password. If you have changed the
+password, which is worth doing, store it in the Keychain once:
+
+```
+mac/setup-keychain.sh
+```
+
+### 3. Build the toolchain, once
+
+On GitHub: **Actions**, **Toolchain**, **Run workflow**. Or from the Mac, which also follows it and notifies you:
+
+```
+mac/toolchain.sh
+```
+
+It takes about an hour and publishes the release `toolchain-<xsdk short sha>`. Until it exists, builds fail with a
+message saying so. It needs running again only when `.xsdk-version` changes.
+
+### 4. Make it a template
+
+On GitHub: **Settings**, **General**, tick **Template repository**. Keep the repository public: apps made from it
+download its toolchain release.
+
+### 5. Aurora
+
+- **FTP server on:** Aurora's settings, under its network or FTP section.
+- **Scan path:** add `Hdd1:\Apps` to Aurora's content scan paths, with a depth of at least 2, and scan. Apps the
+  scripts deploy then show up in Aurora's library. Until you do, launch them from Aurora's file browser.
+
+## The daily loop
+
+1. Edit `src/`, and commit.
+2. Ship it:
+
+   ```
+   mac/ship.sh
+   ```
+
+   It pushes, prints the build's steps as they run, and on success copies `default.xex` to
+   `Hdd1:\Apps\<repository name>\` on the console. A notification says how it ended. A failed build's log, up to its
+   first error, is printed in the terminal.
+3. On the console, launch the app from Aurora. Leave it with B or Back.
+4. Read what it logged:
+
+   ```
+   mac/log.sh
+   ```
+
+   The app writes `default.log` beside `default.xex`: its `PASS:` and `FAIL:` lines, each call that failed with its
+   status, and `exit: status 0` as the last line of a clean end.
+
+Aurora's FTP server only runs while Aurora is on screen, so deploy and read the log with the app closed.
+
+| Script | What it does |
+|---|---|
+| `mac/ship.sh [--rebuild] [--no-deploy] [ip]` | push, then follow the build and deploy; `--rebuild` builds the same commit again |
+| `mac/watch-build.sh [--rebuild] [--no-deploy] [ip]` | follow the build of the commit you are on, then deploy |
+| `mac/deploy.sh [ip]` | copy the latest build to the console |
+| `mac/log.sh [ip]` | print the app's log from the console |
+| `mac/toolchain.sh [--force]` | start and follow the Toolchain workflow |
+| `mac/setup-keychain.sh` | store the console's FTP password in the Keychain |
+
+Each prints its own help with `--help`.
+
+## Starting a new app
+
+1. On this repository's page: **Use this template**, **Create a new repository**. Its name becomes the app's folder on
+   the console, so keep it to 42 characters of letters, digits, `-`, `_` and `.`. GitHub builds it straight away, with
+   the template's toolchain: no toolchain run is needed.
+2. Add the new repository to your token: the token's page, **Edit**, **Repository access**.
+3. Clone it, and give it the console's address:
+
+   ```
+   git clone https://github.com/<you>/<app>.git && cd <app> && cp mac/.env.example mac/.env
+   ```
+
+4. `mac/deploy.sh` puts the first build on the console; from then on it's the daily loop.
+5. Make it yours: the text and the drawing in `src/main.c`; sources in `CMakeLists.txt`; and, for an app that keeps
+   saves or wants its own name on the dashboard, a title ID and a name in `xsdk_add_xex` there.
+
+`CLAUDE.md` tells an AI assistant working in the app how all of this fits together, and the rules to keep.
+
+## Moving to a newer xSDK
+
+`.xsdk-version` holds the xsdk commit everything is built against. To move: put the new commit's full SHA in it in
+this template repository, push, run the Toolchain workflow, then push or re-run the build. Apps made from the template
+follow by changing their own `.xsdk-version` to match.
+
+## Licences
+
+The app's start, `src/main.c`, is based on xSDK's `samples/template`, under the MIT licence
+(`LICENSES/xsdk-MIT.txt`). Every build links `libxsdk.a`, which carries code from libxenon and Xenia under the 3-clause
+BSD licence; the build publishes their notices as `NOTICES.txt` beside `default.xex`, and they should go with the
+`.xex` wherever you share it. The toolchain release's notes say where its GPL sources are.
+
+Not affiliated with or endorsed by Microsoft. Xbox and Xbox 360 are trademarks of Microsoft.

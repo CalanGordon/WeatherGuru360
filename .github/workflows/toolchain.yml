@@ -1,0 +1,272 @@
+name: Toolchain
+
+# Builds xSDK's cross toolchain (binutils, GCC and newlib for powerpc-xsdk-elf) and libxsdk.a at the xsdk commit that
+# .xsdk-version pins, and publishes them as one archive on the release "toolchain-<xsdk short sha>". build.yml fetches
+# that release on every push, in this repository and in every copy of the template, so this runs once for each xsdk
+# commit: Actions -> Toolchain -> Run workflow, or mac/toolchain.sh. Expect about an hour on a 4-core runner.
+#
+# A release, and not only actions/cache: a cache is evicted after 7 days unused, and another repository can't read
+# it. The cache below only spares a rebuild of GCC when a later step of this workflow fails and it is run again.
+#
+# The steps are xsdk's own, from its docs/GETTING_STARTED.md, sections 1, 2, 3, 5 and 8.
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build and replace the release even if it already exists
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: toolchain
+  cancel-in-progress: false
+
+env:
+  XSDK_URL: https://github.com/xenosworks/xsdk.git
+  # build.yml unpacks the archive at the same path, so nothing in it has to work from another place.
+  XSDK_HOME: /opt/xsdk
+  XSDK_PREFIX: /opt/xsdk/xsdk-gcc
+  XSDK_SDK: /opt/xsdk/xsdk
+  XSDK_WORK: /opt/xsdk/work
+  ASSET: xsdk-toolchain-linux-x86_64.tar.xz
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  pin:
+    name: Read the pin
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+      tag: ${{ steps.pin.outputs.tag }}
+      build: ${{ steps.pin.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read .xsdk-version
+        id: pin
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          sha=$(tr -d '[:space:]' < .xsdk-version)
+          if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error file=.xsdk-version::.xsdk-version must hold one full xsdk commit SHA, 40 hex digits"
+            exit 1
+          fi
+          tag="toolchain-$(printf '%s' "$sha" | cut -c1-7)"
+          build=true
+          if [ "$FORCE" != true ] &&
+            gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null | grep -Fxq "$ASSET"; then
+            build=false
+            echo "::notice::Release $tag already holds $ASSET, so there is nothing to build. Run again with 'force' to replace it."
+          fi
+          { echo "sha=$sha"; echo "tag=$tag"; echo "build=$build"; } >> "$GITHUB_OUTPUT"
+          echo "xsdk $sha -> release $tag (build: $build)"
+
+  toolchain:
+    name: Build and publish
+    needs: pin
+    if: needs.pin.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      XSDK_SHA: ${{ needs.pin.outputs.sha }}
+      TAG: ${{ needs.pin.outputs.tag }}
+    steps:
+      - name: Install what the toolchain and the builds need
+        run: |
+          # GETTING_STARTED.md, section 1. cmake and ninja only where the runner image has none of its own.
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y build-essential bison flex texinfo libgmp-dev libmpfr-dev libmpc-dev curl xz-utils \
+            patch python3 git file
+          command -v cmake >/dev/null || sudo apt-get install -y cmake
+          command -v ninja >/dev/null || sudo apt-get install -y ninja-build
+          nproc
+          df -h /
+          cmake --version | head -n 1
+          python3 --version
+
+      - name: Check out xsdk at the pinned commit
+        id: xsdk
+        run: |
+          # GETTING_STARTED.md, section 2, at one commit.
+          set -euo pipefail
+          sudo mkdir -p "$XSDK_HOME"
+          sudo chown "$(id -u):$(id -g)" "$XSDK_HOME"
+          git init -q "$XSDK_SDK"
+          cd "$XSDK_SDK"
+          git remote add origin "$XSDK_URL"
+          git fetch -q --depth 1 origin "$XSDK_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$XSDK_SHA"
+          git log -1 --format='xsdk %H, %cd: %s'
+          # The toolchain is the same for every xsdk commit that leaves its build script and patches alone.
+          echo "key=xsdk-gcc-1-${ImageOS:-linux}-$(cat tools/toolchain/* | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Look for the toolchain in this workflow's cache
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.XSDK_PREFIX }}
+          key: ${{ steps.xsdk.outputs.key }}
+
+      - name: Fetch the toolchain's sources
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          # build.sh downloads each archive once, with no second try, then checks its SHA-256. Fetching them here
+          # first, with retries and GNU's mirrors as a second source, leaves it nothing to download; it still checks
+          # every hash, and downloads for itself whatever this step couldn't.
+          set +e -uo pipefail
+          mkdir -p "$XSDK_WORK/src"
+          cd "$XSDK_WORK/src"
+          declare -a SOURCES=()
+          eval "$(grep -E '^(BINUTILS|GCC|NEWLIB)=' "$XSDK_SDK/tools/toolchain/build.sh")"
+          eval "$(sed -n '/^SOURCES=(/,/^)/p' "$XSDK_SDK/tools/toolchain/build.sh")"
+          for source in "${SOURCES[@]}"; do
+            read -r archive url sha256 <<<"$source"
+            got=no
+            for from in "$url" "${url/ftp.gnu.org\/gnu/ftpmirror.gnu.org}"; do
+              if curl -sSfL --retry 3 --retry-delay 5 --connect-timeout 30 -o "$archive" "$from" &&
+                echo "$sha256  $archive" | sha256sum -c --quiet; then
+                got=yes
+                break
+              fi
+              rm -f "$archive"
+            done
+            echo "$archive: $got"
+            [ "$got" = yes ] || echo "::warning::Couldn't fetch $archive ahead of the build; build.sh will try"
+          done
+          exit 0
+
+      - name: Build the toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          # GETTING_STARTED.md, section 3. The script isn't executable in the repository, so bash runs it.
+          set -euo pipefail
+          cd "$XSDK_SDK"
+          if ! PREFIX="$XSDK_PREFIX" WORK="$XSDK_WORK" JOBS="$(nproc)" bash tools/toolchain/build.sh; then
+            echo "::error::tools/toolchain/build.sh failed; the end of its newest log follows"
+            newest=$(ls -t "$XSDK_WORK"/logs/*.log 2>/dev/null | head -n 1 || true)
+            if [ -n "$newest" ]; then
+              echo "---- $newest"
+              tail -n 300 "$newest"
+            fi
+            exit 1
+          fi
+
+          # The licences of what the archive will hold, beside it.
+          for tree in "$XSDK_WORK"/src/*/; do
+            name=$(basename "$tree")
+            mkdir -p "$XSDK_PREFIX/share/licenses/$name"
+            cp "$tree"COPYING* "$XSDK_PREFIX/share/licenses/$name/" 2>/dev/null || true
+          done
+
+          # GCC installs cc1, cc1plus and lto1 with their debug information, most of the prefix's 1.5 GB. Strip the
+          # programs that run on the runner, and leave alone everything built for the console.
+          echo "before stripping: $(du -sh "$XSDK_PREFIX" | cut -f1)"
+          find "$XSDK_PREFIX/bin" "$XSDK_PREFIX/libexec" "$XSDK_PREFIX/powerpc-xsdk-elf/bin" -type f -print0 |
+            xargs -0 -r file | grep -E 'ELF 64-bit.*x86-64' | cut -d: -f1 |
+            xargs -r -d '\n' strip --strip-unneeded ||
+            echo "::warning::Stripping the toolchain's programs failed; they are published as they are"
+          echo "after stripping: $(du -sh "$XSDK_PREFIX" | cut -f1)"
+          rm -rf "$XSDK_WORK"
+
+      - name: Keep the toolchain in this workflow's cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.XSDK_PREFIX }}
+          key: ${{ steps.xsdk.outputs.key }}
+
+      - name: Check the compiler
+        run: |
+          set -euo pipefail
+          "$XSDK_PREFIX/bin/powerpc-xsdk-elf-gcc" --version
+          echo 'int main(void) { return 0; }' | "$XSDK_PREFIX/bin/powerpc-xsdk-elf-gcc" -x c -c - -o /dev/null
+          echo 'int main() { return 0; }' | "$XSDK_PREFIX/bin/powerpc-xsdk-elf-g++" -x c++ -c - -o /dev/null
+
+      - name: Build xsdk
+        run: |
+          # GETTING_STARTED.md, section 5: libxsdk.a, which titles link, and xsdk's test title and probes, which
+          # put the whole toolchain to work before it is published.
+          set -euo pipefail
+          cd "$XSDK_SDK"
+          make -j"$(nproc)" TOOLCHAIN="$XSDK_PREFIX/bin/powerpc-xsdk-elf-"
+          ls -l build/libxsdk.a build/libxsdk_plugin.a build/host/libxsc.so build/xsdk_test.xex
+
+      - name: Build xsdk's template title, as build.yml builds an app
+        run: |
+          # GETTING_STARTED.md, section 8.
+          set -euo pipefail
+          cp -r "$XSDK_SDK/samples/template" "$RUNNER_TEMP/title"
+          cmake -S "$RUNNER_TEMP/title" -B "$RUNNER_TEMP/title/build" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$XSDK_SDK/cmake/xsdk.cmake" -DXSDK_TOOLCHAIN="$XSDK_PREFIX" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build "$RUNNER_TEMP/title/build"
+          ls -l "$RUNNER_TEMP/title/build/title.xex"
+
+      - name: Pack the toolchain and the SDK
+        run: |
+          set -euo pipefail
+          # Of xsdk's build, a title needs the libraries and xost's compiler for the runner; of its checkout, not
+          # its history, nor the logs of its console runs.
+          cd "$XSDK_SDK"
+          keep=$(mktemp -d)
+          cp build/libxsdk.a build/libxsdk_plugin.a build/host/libxsc.so "$keep/"
+          rm -rf build .git results
+          find . -name __pycache__ -type d -prune -exec rm -rf {} +
+          mkdir -p build/host
+          mv "$keep/libxsdk.a" "$keep/libxsdk_plugin.a" build/
+          mv "$keep/libxsc.so" build/host/
+          rm -rf "$XSDK_WORK"
+
+          {
+            echo "xsdk commit: $XSDK_SHA"
+            echo "compiler: $("$XSDK_PREFIX/bin/powerpc-xsdk-elf-gcc" --version | head -n 1)"
+            echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ), on ${ImageOS:-?} ${ImageVersion:-?}"
+            echo "by: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "unpack at: $XSDK_HOME (xsdk-gcc/ is the toolchain's PREFIX, xsdk/ the SDK with build/libxsdk.a)"
+          } > "$XSDK_HOME/TOOLCHAIN-INFO.txt"
+          cat "$XSDK_HOME/TOOLCHAIN-INFO.txt"
+
+          cd "$RUNNER_TEMP"
+          tar -C "$XSDK_HOME" -cf - TOOLCHAIN-INFO.txt xsdk-gcc xsdk | xz -T0 -6 > "$ASSET"
+          sha256sum "$ASSET" > "$ASSET.sha256"
+          ls -l "$ASSET"
+          cat "$ASSET.sha256"
+
+      - name: Publish the release
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          {
+            echo "xSDK's toolchain and SDK for building Xbox 360 titles on GitHub's \`ubuntu-latest\` runners, as"
+            echo "\`.github/workflows/build.yml\` fetches them. Not for use on a Mac."
+            echo
+            echo "- xsdk: [\`$XSDK_SHA\`](https://github.com/xenosworks/xsdk/tree/$XSDK_SHA), with \`build/libxsdk.a\` built"
+            echo "- compiler: \`$("$XSDK_PREFIX/bin/powerpc-xsdk-elf-gcc" --version | head -n 1)\`, for \`powerpc-xsdk-elf\`"
+            echo "- built on ${ImageOS:-?} ${ImageVersion:-?} by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+            echo "- unpacks at \`$XSDK_HOME\`: \`xsdk-gcc/\` is the toolchain, \`xsdk/\` the SDK"
+            echo
+            echo "**Sources and licences.** The toolchain is binutils, GCC and newlib, built from their released sources"
+            echo "by xsdk's [\`tools/toolchain/build.sh\`](https://github.com/xenosworks/xsdk/tree/$XSDK_SHA/tools/toolchain)"
+            echo "with the patches beside it; the script names each source archive, where it comes from and its SHA-256."
+            echo "binutils and GCC are under the GNU GPL version 3, GCC's runtime libraries with the GCC Runtime Library"
+            echo "Exception, and newlib under its own BSD-style licences: their texts are in \`xsdk-gcc/share/licenses/\`."
+            echo "xsdk is under the MIT licence (\`xsdk/LICENSE\`, \`xsdk/THIRD_PARTY_NOTICES.md\`)."
+          } > notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" "$ASSET" "$ASSET.sha256" --target "$GITHUB_SHA" \
+              --title "xSDK toolchain ($TAG)" --notes-file notes.md --latest=false
+          fi
+          echo "Published $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" | tee -a "$GITHUB_STEP_SUMMARY"

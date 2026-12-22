@@ -1,0 +1,160 @@
+name: Build
+
+# Builds the app with xSDK and publishes default.xex on the rolling release "latest", replacing what was there.
+# mac/watch-build.sh follows this run from the Mac, and mac/deploy.sh fetches the release and copies it to the console.
+#
+# The toolchain isn't built here: it comes from the release "toolchain-<xsdk short sha>" that toolchain.yml published,
+# for the xsdk commit .xsdk-version pins.
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One build at a time, the newest: they all publish to the one release.
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+env:
+  # The repository whose releases hold the toolchain. Copies of the template keep this line, so they use the
+  # template's toolchain and never build their own. A toolchain release in the copy itself, made by running its
+  # Toolchain workflow, is taken first: that is how a copy moves to another xsdk commit by itself.
+  TOOLCHAIN_REPO: CalanGordon/x360-app-template
+  TOOLCHAIN_ASSET: xsdk-toolchain-linux-x86_64.tar.xz
+  # Where toolchain.yml built it.
+  XSDK_HOME: /opt/xsdk
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  build:
+    name: Build default.xex
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch the toolchain release
+        id: toolchain
+        run: |
+          set -euo pipefail
+          sha=$(tr -d '[:space:]' < .xsdk-version)
+          if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error file=.xsdk-version::.xsdk-version must hold one full xsdk commit SHA, 40 hex digits"
+            exit 1
+          fi
+          tag="toolchain-$(printf '%s' "$sha" | cut -c1-7)"
+          mkdir -p "$RUNNER_TEMP/toolchain"
+          cd "$RUNNER_TEMP/toolchain"
+          from=""
+          for repo in "$GITHUB_REPOSITORY" "$TOOLCHAIN_REPO"; do
+            if gh release download "$tag" --repo "$repo" --pattern "$TOOLCHAIN_ASSET" --pattern "$TOOLCHAIN_ASSET.sha256" \
+              --clobber 2>>gh.err; then
+              from=$repo
+              break
+            fi
+          done
+          if [ -z "$from" ]; then
+            cat gh.err
+            echo "::error title=No toolchain release yet::Release '$tag' with $TOOLCHAIN_ASSET isn't in $TOOLCHAIN_REPO. Run its Toolchain workflow once, about an hour: $GITHUB_SERVER_URL/$TOOLCHAIN_REPO/actions/workflows/toolchain.yml -> Run workflow. Then run this build again."
+            exit 1
+          fi
+          echo "Toolchain: release $tag of $from"
+          sha256sum -c "$TOOLCHAIN_ASSET.sha256"
+          sudo mkdir -p "$XSDK_HOME"
+          sudo chown "$(id -u):$(id -g)" "$XSDK_HOME"
+          tar -C "$XSDK_HOME" -I 'xz -T0 -d' -xf "$TOOLCHAIN_ASSET"
+          rm -f "$TOOLCHAIN_ASSET"
+          cat "$XSDK_HOME/TOOLCHAIN-INFO.txt"
+          echo "xsdk=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Check the tools run
+        run: |
+          set -euo pipefail
+          gcc="$XSDK_HOME/xsdk-gcc/bin/powerpc-xsdk-elf-gcc"
+          compiles() { echo 'int main(void) { return 0; }' | "$gcc" -x c -c - -o /dev/null; }
+          missing=""
+          command -v cmake >/dev/null || missing="$missing cmake"
+          command -v ninja >/dev/null || missing="$missing ninja-build"
+          command -v python3 >/dev/null || missing="$missing python3"
+          # The compiler was linked against the libraries of xsdk's docs/GETTING_STARTED.md, section 1.
+          compiles 2>/dev/null || missing="$missing libgmp-dev libmpfr-dev libmpc-dev"
+          if [ -n "$missing" ]; then
+            echo "::notice::This runner image lacks:$missing; installing"
+            sudo apt-get update
+            sudo apt-get install -y $missing
+            compiles
+          fi
+          "$gcc" --version | head -n 1
+
+      - name: Build the app
+        run: |
+          # xsdk's docs/GETTING_STARTED.md, section 8.
+          set -euo pipefail
+          cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$XSDK_HOME/xsdk/cmake/xsdk.cmake" \
+            -DXSDK_TOOLCHAIN="$XSDK_HOME/xsdk-gcc" -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build
+
+      - name: Collect what the release holds
+        env:
+          XSDK_SHA: ${{ steps.toolchain.outputs.xsdk }}
+        run: |
+          set -euo pipefail
+          set -- build/*.xex
+          if [ "$#" -ne 1 ] || [ ! -s "$1" ]; then
+            echo "::error::Expected exactly one .xex in build/, from one xsdk_add_xex target; found: $*"
+            exit 1
+          fi
+          mkdir -p out
+          cp "$1" out/default.xex
+          # What mac/deploy.sh checks the download against, and says it is deploying.
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "ref=$GITHUB_REF_NAME"
+            echo "run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "xsdk=$XSDK_SHA"
+            echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "size=$(stat -c %s out/default.xex)"
+            echo "sha256=$(sha256sum out/default.xex | cut -d' ' -f1)"
+          } > out/build.txt
+          cat out/build.txt
+          # libxsdk.a carries code from libxenon and Xenia, whose licence asks that a binary ship their notices: xsdk's
+          # THIRD_PARTY_NOTICES.md, "In every title built with xsdk".
+          {
+            echo "default.xex is built with xsdk (https://github.com/xenosworks/xsdk), commit $XSDK_SHA."
+            echo
+            cat "$XSDK_HOME/xsdk/LICENSE"
+            echo
+            cat "$XSDK_HOME/xsdk/THIRD_PARTY_NOTICES.md"
+          } > out/NOTICES.txt
+          {
+            echo "The newest build of this app, replaced by every push."
+            echo
+            echo "- commit: [\`$(printf '%s' "$GITHUB_SHA" | cut -c1-7)\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA) on \`$GITHUB_REF_NAME\`"
+            echo "- built: $(date -u '+%Y-%m-%d %H:%M UTC') by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+            echo "- xsdk: [\`$(printf '%s' "$XSDK_SHA" | cut -c1-7)\`](https://github.com/xenosworks/xsdk/tree/$XSDK_SHA)"
+            echo
+            echo "\`default.xex\` goes in \`Hdd1:\\Apps\\<name>\\\` on the console; \`mac/deploy.sh\` puts it there."
+            echo "\`NOTICES.txt\` holds the licences of the code xsdk links into it."
+          } > out/notes.md
+
+      - name: Publish on the release "latest"
+        run: |
+          set -euo pipefail
+          if gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # The release stays, so nobody is told of a new one at every push; its tag moves to this commit.
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null ||
+              gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/latest -f sha="$GITHUB_SHA" >/dev/null
+            gh release upload latest out/default.xex out/build.txt out/NOTICES.txt --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit latest --repo "$GITHUB_REPOSITORY" --title "Latest build" --notes-file out/notes.md --latest
+          else
+            gh release create latest out/default.xex out/build.txt out/NOTICES.txt --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --title "Latest build" --notes-file out/notes.md --latest
+          fi
+          {
+            echo "Published \`default.xex\` ($(stat -c %s out/default.xex) bytes) on the release"
+            echo "[latest]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/latest)."
+          } >> "$GITHUB_STEP_SUMMARY"

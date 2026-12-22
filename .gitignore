@@ -1,0 +1,9 @@
+# The console's address, and anything else local to this Mac. Never commit it.
+mac/.env
+
+# Build output. Builds run on GitHub Actions; these are here in case something is ever unpacked locally.
+build/
+out/
+*.xex
+
+.DS_Store
