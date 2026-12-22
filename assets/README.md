@@ -18,6 +18,10 @@ Browse Services (GIBS), part of NASA's Earth Science Data and Information System
 
 While it runs, the app fetches:
 
+- the ground's satellite tiles, from EOX's `s2cloudless` layer of 2016 (https://tiles.maps.eox.at): EOxCloudless
+  https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016), released under
+  the Creative Commons Attribution 4.0 International License (https://creativecommons.org/licenses/by/4.0/). The app
+  keeps the tiles it has fetched in `cache/s2/` beside the `.xex`, as EOX serves them, and shows that credit on screen.
 - the clouds, from NOAA nowCOAST's `global_longwave_imagery_mosaic`: the longwave infrared pictures of the world's
   geostationary weather satellites as one map, hourly. A work of the United States government.
 - the time, from the `Date` of an answer by Open-Meteo (https://open-meteo.com), whose weather data is under CC BY 4.0.

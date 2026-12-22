@@ -6,6 +6,7 @@
 
 #include "app_log.h"
 #include "stb_image_write.h"
+#include "threads.h"
 #include "xsdk/gpu.h"
 #include "xsdk/present.h"
 #include "xsdk/texture.h"
@@ -13,6 +14,8 @@
 enum {
 	FENCE_TIMEOUT_MS = 2000,
 	JPEG_QUALITY = 92,
+	// The hardware thread a shot is written on, off the drawing thread's core (threads.h).
+	WRITER_THREAD = 2,
 	// FATX names hold 42 characters; "shot_99.jpg" is 11.
 	SHOTS_MAX = 100,
 	NAME_MAX_BYTES = 32,
@@ -42,6 +45,7 @@ static void write_file(void *context, void *data, int size)
 static void *write_shot(void *context)
 {
 	Shot *const shot = context;
+	threads_move(WRITER_THREAD, "a screenshot's writing");
 	const size_t pixels = (size_t)shot->width * shot->height;
 	uint8_t *const rgb = (uint8_t *)shot->pixels;
 	for (size_t i = 0; i < pixels; i++) {

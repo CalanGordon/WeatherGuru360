@@ -9,11 +9,11 @@
 
 #include "image.h"
 
-// Starts the network thread. Once.
+// Starts the network thread. Once, after http_start.
 void net_start(void);
-// Has the thread stop and waits a few seconds for it; a thread still inside a name lookup then is left to the
-// title's exit.
-void net_stop(void);
+// After http_stop: waits a few seconds for the thread to end. False if it is still inside a name lookup, and so left
+// to the title's exit: libcurl must then be left as it is too.
+bool net_stop(void);
 // A clouds map that has arrived since the last call: a picture of the whole Earth, longitude 180 west at its left
 // edge, brighter the colder and so the higher the cloud top, and 0 where no satellite sees. The caller frees it.
 bool net_take_clouds(Gray *clouds);

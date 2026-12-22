@@ -26,6 +26,7 @@ void camera_update(Camera *camera, float aspect)
 	camera->view_projection = mat4_multiply(&projection, &view);
 
 	const Mat4 turn = mat4_view((Vec3){ 0, 0, 0 }, camera->right, camera->up, camera->forward);
+	camera->ground_projection = mat4_multiply(&projection, &turn);
 	const Mat4 sky = mat4_perspective(CAMERA_FOV_Y, aspect, SKY_NEAR, SKY_FAR);
 	camera->sky_projection = mat4_multiply(&sky, &turn);
 }

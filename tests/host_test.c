@@ -1,9 +1,10 @@
-// Checks of the code that needs no console: the camera, the sun, the meshes and the pictures. The build workflow
-// compiles and runs this on GitHub's machine before it builds the app, so a globe drawn mirrored, a sun on the wrong
-// side or a map that doesn't decode stops the build and never reaches the console.
+// Checks of the code that needs no console: the camera, the sun, the stars, the ground's tiles and the pictures. The
+// build workflow compiles and runs this on GitHub's machine before it builds the app, so a globe drawn mirrored, a
+// sun on the wrong side, a view with a hole in its tiles or a map that doesn't decode stops the build and never
+// reaches the console.
 //
 //   cc -std=gnu17 -isystem third_party/stb tests/host_test.c src/app_log.c src/camera.c src/image.c src/mesh.c
-//     src/sun.c stb_impl.o -lm -pthread
+//     src/sun.c src/tiles.c stb_impl.o -lm -pthread
 // It reads the maps from assets/ and tests/, so it runs from the repository's root.
 
 #include <math.h>
@@ -19,6 +20,7 @@
 #include "../src/image.h"
 #include "../src/mesh.h"
 #include "../src/sun.h"
+#include "../src/tiles.h"
 #include "../src/vecmath.h"
 
 static uint32_t failed;
@@ -128,50 +130,13 @@ static void check_sun(void)
 		near(sqrtf(vec3_dot(direction, direction)), 1.0f, 1e-5f) && direction.z > 0.9f && direction.y > 0.39f);
 }
 
-static void check_meshes(void)
+static void check_stars(void)
 {
-	float (*const sphere)[SPHERE_VERTEX_FLOATS] = malloc(sizeof(float[SPHERE_VERTICES][SPHERE_VERTEX_FLOATS]));
-	uint16_t *const indices = malloc(sizeof(uint16_t[SPHERE_INDICES]));
 	float (*const stars)[STAR_VERTEX_FLOATS] = malloc(sizeof(float[STARS][STAR_VERTEX_FLOATS]));
-	if (!sphere || !indices || !stars) {
-		check("meshes: memory", false);
+	if (!stars) {
+		check("stars: memory", false);
 		return;
 	}
-	mesh_sphere(sphere, indices);
-	bool on_sphere = true;
-	bool placed = true;
-	for (uint32_t i = 0; i < SPHERE_VERTICES; i++) {
-		const float *const v = sphere[i];
-		on_sphere = on_sphere && near(v[0] * v[0] + v[1] * v[1] + v[2] * v[2], 1.0f, 1e-5f);
-		// Each vertex is where its place in the maps says: u is the longitude and v the latitude.
-		const Vec3 point = sphere_point(APP_PI / 2.0f - v[4] * APP_PI, v[3] * 2.0f * APP_PI - APP_PI);
-		placed = placed && near(point.x, v[0], 1e-5f) && near(point.y, v[1], 1e-5f) && near(point.z, v[2], 1e-5f);
-	}
-	check("sphere: every vertex is on the unit sphere", on_sphere);
-	check("sphere: every vertex is where its map coordinates say", placed);
-	const float *const first = sphere[0];
-	const float *const last = sphere[SPHERE_VERTICES - 1];
-	check("sphere: the maps' corners are the poles at the 180th meridian",
-		first[3] == 0.0f && first[4] == 0.0f && near(first[1], 1.0f, 1e-6f) && last[3] == 1.0f && last[4] == 1.0f &&
-			near(last[1], -1.0f, 1e-6f));
-
-	bool in_range = true;
-	bool outward = true;
-	for (uint32_t i = 0; i < SPHERE_INDICES; i += 3) {
-		in_range = in_range && indices[i] < SPHERE_VERTICES && indices[i + 1] < SPHERE_VERTICES &&
-			indices[i + 2] < SPHERE_VERTICES;
-		if (!in_range)
-			break;
-		const Vec3 a = { sphere[indices[i]][0], sphere[indices[i]][1], sphere[indices[i]][2] };
-		const Vec3 b = { sphere[indices[i + 1]][0], sphere[indices[i + 1]][1], sphere[indices[i + 1]][2] };
-		const Vec3 c = { sphere[indices[i + 2]][0], sphere[indices[i + 2]][1], sphere[indices[i + 2]][2] };
-		const Vec3 normal = vec3_cross(vec3_sub(b, a), vec3_sub(c, a));
-		// A triangle at a pole has two corners in one place and no area; the others all face out.
-		outward = outward && vec3_dot(normal, vec3_add(a, vec3_add(b, c))) >= -1e-9f;
-	}
-	check("sphere: every index names a vertex", in_range);
-	check("sphere: every triangle is counter-clockwise seen from outside", in_range && outward);
-
 	mesh_stars(stars);
 	bool unit = true;
 	bool sized = true;
@@ -185,8 +150,322 @@ static void check_meshes(void)
 	check("stars: each is a direction, with a colour and a width of 1 to 3 pixels", unit && sized);
 	check("stars: few are bright", bright > STARS / 50 && bright < STARS / 4);
 	free(stars);
-	free(indices);
-	free(sphere);
+}
+
+static const double PI_D = 3.14159265358979323846;
+
+// A point of the unit sphere, in doubles: what the tiles' arithmetic in floats is held to.
+typedef struct {
+	double x;
+	double y;
+	double z;
+} Spot;
+
+static Spot spot_at(double lat, double lon)
+{
+	const double c = cos(lat);
+	return (Spot){ c * sin(lon), sin(lat), c * cos(lon) };
+}
+
+static void check_tile_keys(void)
+{
+	const TileKey deep = tile_key(TILE_Z_MAX, 8191, 16383);
+	check("tiles: a key keeps its level, row and column, to the last tile of the finest level",
+		tile_z(deep) == TILE_Z_MAX && tile_row(deep) == 8191 && tile_col(deep) == 16383 && deep != TILE_NONE &&
+			tile_z(TILE_NONE) > TILE_Z_MAX);
+	const TileKey parent = tile_parent(deep);
+	check("tiles: a tile's parent is the tile over it a level up",
+		tile_z(parent) == TILE_Z_MAX - 1 && tile_row(parent) == 4095 && tile_col(parent) == 8191);
+
+	const TileRect self = tile_rect_in(deep, deep);
+	const TileRect in_parent = tile_rect_in(deep, parent);
+	check("tiles: a tile fills its own texture, and a quarter of its parent's",
+		self.x == 0.0f && self.y == 0.0f && self.w == 1.0f && self.h == 1.0f && in_parent.x == 0.5f &&
+			in_parent.y == 0.5f && in_parent.w == 0.5f && in_parent.h == 0.5f);
+	// Row 13 of level 5 is the second of the four rows under level 3's row 3, and column 22 the third under column 5.
+	const TileRect in_far = tile_rect_in(tile_key(5, 13, 22), tile_key(3, 3, 5));
+	check("tiles: a tile two levels down is a sixteenth of the texture, at its place in it",
+		in_far.x == 0.5f && in_far.y == 0.25f && in_far.w == 0.25f && in_far.h == 0.25f);
+
+	const TileKey tile = tile_key(4, 5, 20);
+	const TileRect in_map = tile_rect_in_map(tile);
+	double lat = 0.0;
+	double lon = 0.0;
+	tile_center(tile, &lat, &lon);
+	// A map of the whole Earth has longitude across it from 180 west and latitude down it from the north pole.
+	const float u = (float)((lon + PI_D) / (2.0 * PI_D));
+	const float v = (float)((PI_D / 2.0 - lat) / PI_D);
+	check("tiles: a tile's place in a map of the whole Earth is its longitudes and latitudes",
+		near(in_map.x + in_map.w / 2.0f, u, 1e-6f) && near(in_map.y + in_map.h / 2.0f, v, 1e-6f) &&
+			near(in_map.w, 1.0f / 32.0f, 1e-7f) && near(in_map.h, 1.0f / 16.0f, 1e-7f));
+
+	char url[TILE_NAME_MAX];
+	char path[TILE_NAME_MAX];
+	char folder[TILE_NAME_MAX];
+	tile_url(deep, url);
+	tile_cache_path(deep, path);
+	tile_cache_folder(deep, folder);
+	check("tiles: a tile's address at EOX is its level, row and column",
+		strcmp(url, "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless/default/WGS84/13/8191/16383.jpg") == 0);
+	check("tiles: its file in the cache is in a folder of 64 rows and columns",
+		strcmp(path, "game:/cache/s2/13/127/255/63_63.jpg") == 0 && strcmp(folder, "game:/cache/s2/13/127/255") == 0);
+}
+
+// The furthest any vertex of a tile's patch, as the vertex shader's arithmetic places it from the camera, lies from
+// where the sphere has it; the skirts' lower edges hang below the sphere by the skirt's depth.
+static double patch_error(TileKey key, Vec3 eye)
+{
+	static float vertices[TILE_VERTICES][TILE_VERTEX_FLOATS];
+	tile_grid_vertices(tile_z(key), vertices);
+	TilePlace place;
+	tile_place(key, eye, &place);
+	const double span = tile_span(tile_z(key));
+	double lat = 0.0;
+	double lon = 0.0;
+	tile_center(key, &lat, &lon);
+	double worst = 0.0;
+	for (uint32_t i = 0; i < TILE_VERTICES; i++) {
+		const float *const vertex = vertices[i];
+		const Spot spot = spot_at(lat + (0.5 - (double)vertex[1]) * span, lon + ((double)vertex[0] - 0.5) * span);
+		const double hang = 1.0 - (double)vertex[2] * (double)place.skirt;
+		const Vec3 got = tile_vertex_from_eye(&place, vertex);
+		worst = fmax(worst, fabs(spot.x * hang - (double)eye.x - (double)got.x));
+		worst = fmax(worst, fabs(spot.y * hang - (double)eye.y - (double)got.y));
+		worst = fmax(worst, fabs(spot.z * hang - (double)eye.z - (double)got.z));
+	}
+	return worst;
+}
+
+static void check_tile_patches(void)
+{
+	// A tile of the coarsest level from far off, one at the pole, and one of the finest from 10 km above it: Vienna's.
+	const TileKey coarse = tile_key(TILE_Z_MIN, 1, 3);
+	const TileKey polar = tile_key(3, 0, 9);
+	const TileKey fine = tile_key(TILE_Z_MAX, 1902, 8938);
+	const Vec3 far_eye = vec3_scale(sphere_point(18.0f * APP_DEGREES, -40.0f * APP_DEGREES), 3.3f);
+	double lat = 0.0;
+	double lon = 0.0;
+	tile_center(fine, &lat, &lon);
+	const Vec3 low_eye = vec3_scale(sphere_point((float)lat, (float)lon), 1.0f + CAMERA_ALTITUDE_MIN);
+	const double coarse_error = patch_error(coarse, far_eye);
+	const double polar_error = patch_error(polar, far_eye);
+	const double fine_error = patch_error(fine, low_eye);
+	app_log("tiles: a patch's vertices are off the sphere by at most %.1e from far, %.1e at the pole, %.1e from 10 km",
+		coarse_error, polar_error, fine_error);
+	check("tiles: a coarse patch's vertices are on the sphere where the tile is", coarse_error < 3e-6);
+	check("tiles: a patch at the pole is too", polar_error < 3e-6);
+	// A radius is 6,371 km, so this is 13 mm: a position on the whole sphere in floats would be out by half a metre.
+	check("tiles: from 10 km up, a patch's vertices are right to a couple of centimetres", fine_error < 2e-9);
+
+	static float vertices[TILE_VERTICES][TILE_VERTEX_FLOATS];
+	static uint16_t indices[TILE_INDICES];
+	tile_grid_vertices(tile_z(coarse), vertices);
+	tile_grid_indices(indices);
+	TilePlace place;
+	tile_place(coarse, far_eye, &place);
+	bool in_range = true;
+	for (uint32_t i = 0; i < TILE_INDICES; i++)
+		in_range = in_range && indices[i] < TILE_VERTICES;
+	check("tiles: every index of a patch names a vertex", in_range);
+	bool outward = in_range;
+	for (uint32_t i = 0; i < TILE_SEGMENTS * TILE_SEGMENTS * 6 && outward; i += 3) {
+		const Vec3 a = vec3_add(tile_vertex_from_eye(&place, vertices[indices[i]]), far_eye);
+		const Vec3 b = vec3_add(tile_vertex_from_eye(&place, vertices[indices[i + 1]]), far_eye);
+		const Vec3 c = vec3_add(tile_vertex_from_eye(&place, vertices[indices[i + 2]]), far_eye);
+		const Vec3 normal = vec3_cross(vec3_sub(b, a), vec3_sub(c, a));
+		outward = vec3_dot(normal, vec3_add(a, vec3_add(b, c))) > 0.0f;
+	}
+	check("tiles: every triangle of a patch's grid is counter-clockwise seen from outside", outward);
+}
+
+static bool tile_holds(TileKey key, double lat, double lon)
+{
+	const double span = tile_span(tile_z(key));
+	const double top = PI_D / 2.0 - (double)tile_row(key) * span;
+	const double left = -PI_D + (double)tile_col(key) * span;
+	return lat <= top && lat > top - span && lon >= left && lon < left + span;
+}
+
+// Chooses a view's tiles and looks through a grid of the frame's pixels: each one that shows ground must show ground
+// of exactly one of the tiles. Returns how many tiles, or 0 if a pixel's ground is in none or in several, a level is
+// out of range, or the tiles ran out of room.
+static uint32_t view_tiles(float lat_degrees, float lon_degrees, float altitude, TileKey *under)
+{
+	enum { WIDTH = 1280, HEIGHT = 720, ACROSS = 31, DOWN = 17 };
+	Camera camera = { .lat = lat_degrees * APP_DEGREES, .lon = lon_degrees * APP_DEGREES, .altitude = altitude };
+	camera_update(&camera, (float)WIDTH / HEIGHT);
+	static TileSeen seen[TILE_PATCHES_MAX];
+	const uint32_t count = tiles_select(&camera, HEIGHT, seen, TILE_PATCHES_MAX);
+	bool ok = count > 0 && count < TILE_PATCHES_MAX;
+	for (uint32_t i = 0; i < count; i++)
+		ok = ok && tile_z(seen[i].key) >= TILE_Z_MIN && tile_z(seen[i].key) <= TILE_Z_MAX && seen[i].distance > 0.0f;
+	const Spot eye = { camera.eye.x, camera.eye.y, camera.eye.z };
+	uint32_t ground = 0;
+	for (uint32_t j = 0; j < DOWN && ok; j++) {
+		for (uint32_t i = 0; i < ACROSS && ok; i++) {
+			// The ray through the pixel, and where it first meets the sphere.
+			const double across = (((double)i + 0.37) / ACROSS * 2.0 - 1.0) * (double)camera.tan_half_fov_x;
+			const double up = (1.0 - ((double)j + 0.41) / DOWN * 2.0) * (double)camera.tan_half_fov_y;
+			const Spot ray = {
+				(double)camera.forward.x + across * (double)camera.right.x + up * (double)camera.up.x,
+				(double)camera.forward.y + across * (double)camera.right.y + up * (double)camera.up.y,
+				(double)camera.forward.z + across * (double)camera.right.z + up * (double)camera.up.z,
+			};
+			const double a = ray.x * ray.x + ray.y * ray.y + ray.z * ray.z;
+			const double b = 2.0 * (eye.x * ray.x + eye.y * ray.y + eye.z * ray.z);
+			const double c = eye.x * eye.x + eye.y * eye.y + eye.z * eye.z - 1.0;
+			const double root = b * b - 4.0 * a * c;
+			if (root <= 0.0)
+				continue;
+			const double along = (-b - sqrt(root)) / (2.0 * a);
+			const Spot hit = { eye.x + ray.x * along, eye.y + ray.y * along, eye.z + ray.z * along };
+			const double lat = asin(fmax(fmin(hit.y, 1.0), -1.0));
+			const double lon = atan2(hit.x, hit.z);
+			uint32_t holding = 0;
+			for (uint32_t k = 0; k < count; k++)
+				holding += tile_holds(seen[k].key, lat, lon);
+			ok = holding == 1;
+			ground++;
+		}
+	}
+	if (under) {
+		*under = TILE_NONE;
+		for (uint32_t k = 0; k < count; k++)
+			if (tile_holds(seen[k].key, (double)camera.lat, (double)camera.lon))
+				*under = seen[k].key;
+	}
+	app_log("tiles: from %.4f radii over %.1f, %.1f: %u tiles, %u of the pixels tried show ground%s", (double)altitude,
+		(double)lat_degrees, (double)lon_degrees, (unsigned)count, (unsigned)ground, ok ? "" : ", NOT each in one tile");
+	return ok && ground > 0 ? count : 0;
+}
+
+static void check_tile_views(void)
+{
+	check("tile views: from where the app starts, each pixel's ground is in one tile",
+		view_tiles(18.0f, -40.0f, 2.3f, NULL));
+	check("tile views: and from as high as the camera goes", view_tiles(0.1f, 0.1f, CAMERA_ALTITUDE_MAX, NULL));
+	check("tile views: and over the date line, near the pole", view_tiles(84.0f, 179.9f, 0.3f, NULL));
+	check("tile views: and from 130 km over Sydney", view_tiles(-33.9f, 151.2f, 0.02f, NULL));
+	check("tile views: and from as low as the camera goes, over Vienna",
+		view_tiles(48.2f, 16.4f, CAMERA_ALTITUDE_MIN, NULL));
+
+	// Coming down, the tile under the camera gets finer, from the coarsest level to the finest, and at each height one
+	// of its pixels covers about one of the screen's.
+	static const float altitudes[] = { CAMERA_ALTITUDE_MAX, 2.3f, 0.5f, 0.1f, 0.02f, 0.004f, CAMERA_ALTITUDE_MIN };
+	enum { ALTITUDES = sizeof altitudes / sizeof altitudes[0] };
+	const double pixel_angle = 2.0 * tan((double)CAMERA_FOV_Y / 2.0) / 720.0;
+	bool finer = true;
+	bool matched = true;
+	uint32_t z_before = 0;
+	uint32_t z_first = 0;
+	for (uint32_t i = 0; i < ALTITUDES; i++) {
+		TileKey under = TILE_NONE;
+		const bool chosen = view_tiles(18.3f, -40.7f, altitudes[i], &under) > 0 && under != TILE_NONE;
+		const uint32_t z = chosen ? tile_z(under) : 0;
+		const double pixels = chosen ? tile_span(z) / TILE_PIXELS / (double)altitudes[i] / pixel_angle : 0.0;
+		app_log("tiles: at %.4f radii up the ground below is level %u, %.2f screen pixels to one of its own",
+			(double)altitudes[i], (unsigned)z, pixels);
+		finer = finer && chosen && z >= z_before;
+		// The coarsest level is finer than a far view needs, and the finest coarser than a near one would like.
+		matched = matched && (z == TILE_Z_MIN || pixels > 0.55) && (z == TILE_Z_MAX || pixels <= 1.3);
+		z_before = z;
+		if (i == 0)
+			z_first = z;
+	}
+	check("tile views: the ground below gets finer as the camera comes down, from the coarsest level to the finest",
+		finer && z_first == TILE_Z_MIN && z_before == TILE_Z_MAX);
+	check("tile views: at each height a pixel of the tile below covers about a pixel of the screen", matched);
+
+	Camera camera = { .lat = 0.3f, .lon = 0.5f, .altitude = 0.5f };
+	camera_update(&camera, 1280.0f / 720.0f);
+	TileSeen few[8];
+	const uint32_t count = tiles_select(&camera, 720.0f, few, 8);
+	check("tile views: a view takes no more tiles than there is room for", count > 0 && count <= 8);
+}
+
+static void check_tile_cache(void)
+{
+	static TileCache cache;
+	tile_cache_init(&cache);
+	const bool empty = tile_cache_find(&cache, tile_key(9, 0, 100)) < 0 && cache.held == 0;
+	bool filled = true;
+	for (uint32_t i = 0; i < TILE_SLOTS; i++)
+		filled = filled && tile_cache_take(&cache, tile_key(9, i / 16, i % 16 + 100), 10, 1.0f) == (int32_t)i;
+	bool found = true;
+	for (uint32_t i = 0; i < TILE_SLOTS; i++)
+		found = found && tile_cache_find(&cache, tile_key(9, i / 16, i % 16 + 100)) == (int32_t)i;
+	check("tile cache: nothing is held at first, and each tile taken is then found in its slot",
+		empty && filled && found && cache.held == TILE_SLOTS);
+	check("tile cache: a tile that is held isn't taken again", tile_cache_take(&cache, tile_key(9, 0, 100), 11, 1.0f) < 0);
+	const TileKey newcomer = tile_key(9, 40, 7);
+	check("tile cache: when every slot was drawn in the last few frames, none is given up",
+		tile_cache_take(&cache, newcomer, 10 + TILE_KEEP_FRAMES - 1, 1.0f) < 0 && tile_cache_find(&cache, newcomer) < 0);
+
+	// All drawn again but slot 77, which is then the one given up.
+	enum { STALE = 77 };
+	for (uint32_t i = 0; i < TILE_SLOTS; i++)
+		if (i != STALE)
+			cache.slots[i].used_frame = 200;
+	const int32_t slot = tile_cache_take(&cache, newcomer, 201, 2.0f);
+	bool kept = true;
+	for (uint32_t i = 0; i < TILE_SLOTS; i++)
+		if (i != STALE)
+			kept = kept && tile_cache_find(&cache, tile_key(9, i / 16, i % 16 + 100)) == (int32_t)i;
+	check("tile cache: a new tile takes the slot drawn longest ago, and the others stay found",
+		slot == STALE && tile_cache_find(&cache, newcomer) == STALE &&
+			tile_cache_find(&cache, tile_key(9, STALE / 16, STALE % 16 + 100)) < 0 && kept && cache.held == TILE_SLOTS);
+}
+
+static void check_tile_plan(void)
+{
+	static TileCache cache;
+	tile_cache_init(&cache);
+	// Three patches over one tile of level 3: two of level 5, the second listed the nearer, and one of level 6.
+	const TileKey coarse_key = tile_key(3, 3, 5);
+	const TileKey far_key = tile_key(5, 13, 23);
+	const TileKey near_key = tile_key(5, 13, 22);
+	const TileKey fine_key = tile_key(6, 28, 44);
+	const TileSeen seen[3] = { { far_key, 0.9f }, { near_key, 0.5f }, { fine_key, 0.7f } };
+	TilePatch patches[3];
+	TileKey wanted[TILE_WANTED_MAX];
+	uint32_t wanted_count = 99;
+	tiles_plan(&cache, seen, 3, 1, 0.0f, true, patches, wanted, &wanted_count);
+	check("tile plan: the plain view shows the built-in map everywhere and asks for nothing",
+		wanted_count == 0 && patches[0].own < 0 && patches[1].own < 0 && patches[2].own < 0 &&
+			patches[2].key == fine_key);
+	tiles_plan(&cache, seen, 3, 1, 0.0f, false, patches, wanted, &wanted_count);
+	check("tile plan: with nothing held, the most blurred patch's tile is asked for first, then the nearest",
+		wanted_count == 3 && wanted[0] == fine_key && wanted[1] == near_key && wanted[2] == far_key &&
+			patches[1].own < 0 && patches[1].under < 0 && patches[1].fade == 1.0f);
+
+	// The tile over all three arrives, and a tenth of a second later is a quarter faded in over the built-in map.
+	const int32_t coarse_slot = tile_cache_take(&cache, coarse_key, 2, 10.0f);
+	tiles_plan(&cache, seen, 3, 3, 10.1f, false, patches, wanted, &wanted_count);
+	check("tile plan: a patch shows the nearest tile held above it, fading in, and its own is still asked for",
+		coarse_slot >= 0 && patches[0].own == coarse_slot && patches[2].own == coarse_slot && patches[0].under < 0 &&
+			near(patches[0].fade, 0.25f, 1e-3f) && wanted_count == 3 && wanted[0] == fine_key &&
+			cache.slots[coarse_slot].used_frame == 3);
+
+	// A patch's own tile arrives: it fades in over the one above, which the other patches show whole.
+	const int32_t near_slot = tile_cache_take(&cache, near_key, 3, 20.0f);
+	tiles_plan(&cache, seen, 3, 4, 20.2f, false, patches, wanted, &wanted_count);
+	check("tile plan: a patch's own tile fades in over the one that was there, and is asked for no more",
+		near_slot >= 0 && patches[1].own == near_slot && patches[1].under == coarse_slot &&
+			near(patches[1].fade, 0.5f, 1e-3f) && patches[0].own == coarse_slot && patches[0].under == coarse_slot &&
+			patches[0].fade == 1.0f && wanted_count == 2 && wanted[0] == fine_key && wanted[1] == far_key);
+
+	// More tiles wanted than are asked for at once, listed from the furthest: the nearest are the ones asked for.
+	enum { MANY = 40 };
+	TileSeen many[MANY];
+	TilePatch many_patches[MANY];
+	for (uint32_t i = 0; i < MANY; i++)
+		many[i] = (TileSeen){ tile_key(7, 100, i), (float)(MANY - i) };
+	tile_cache_init(&cache);
+	tiles_plan(&cache, many, MANY, 1, 0.0f, false, many_patches, wanted, &wanted_count);
+	bool nearest_first = wanted_count == TILE_WANTED_MAX;
+	for (uint32_t i = 0; i < TILE_WANTED_MAX && nearest_first; i++)
+		nearest_first = wanted[i] == tile_key(7, 100, MANY - 1 - i);
+	check("tile plan: of more tiles than are asked for at once, the nearest are asked for, nearest first", nearest_first);
 }
 
 // A whole file, from malloc, or NULL.
@@ -345,7 +624,12 @@ int main(void)
 	check_axes();
 	check_camera();
 	check_sun();
-	check_meshes();
+	check_stars();
+	check_tile_keys();
+	check_tile_patches();
+	check_tile_views();
+	check_tile_cache();
+	check_tile_plan();
 	check_pictures();
 	app_log_checks();
 	return failed ? 1 : 0;

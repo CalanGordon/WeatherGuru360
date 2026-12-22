@@ -1,5 +1,6 @@
 #include "globe.h"
 
+#include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,14 +10,18 @@
 #include "assets.h"
 #include "mesh.h"
 #include "sun.h"
+#include "threads.h"
+#include "tile_loader.h"
 #include "xsdk/shader.h"
 #include "xsdk/texture.h"
 
 enum {
-	SPHERE_STRIDE_BYTES = SPHERE_VERTEX_FLOATS * 4,
-	SPHERE_UV_OFFSET_BYTES = 12,
-	SPHERE_VERTICES_BYTES = SPHERE_VERTICES * SPHERE_STRIDE_BYTES,
-	SPHERE_INDICES_BYTES = SPHERE_INDICES * 2,
+	TILE_STRIDE_BYTES = TILE_VERTEX_FLOATS * 4,
+	TILE_ANGLES_OFFSET_BYTES = 12,
+	TILE_MESH_BYTES = TILE_VERTICES * TILE_STRIDE_BYTES,
+	TILE_MESH_LEVELS = TILE_Z_MAX - TILE_Z_MIN + 1,
+	TILE_INDICES_OFFSET_BYTES = TILE_MESH_LEVELS * TILE_MESH_BYTES,
+	TILE_INDICES_BYTES = TILE_INDICES * 2,
 	STAR_STRIDE_BYTES = STAR_VERTEX_FLOATS * 4,
 	STAR_COLOR_OFFSET_BYTES = 12,
 	STAR_VERTICES_BYTES = STARS * STAR_STRIDE_BYTES,
@@ -29,14 +34,22 @@ enum {
 	CLEAR_SKY_SIZE = 32,
 	MAX_ANISOTROPY = 4,
 	FENCE_TIMEOUT_MS = 2000,
+	// A texture starts on 4 KB (xsdk/texture.h).
+	TEXTURE_ALIGN_BYTES = 4096,
+	// The tiles made into textures in one frame: each takes the drawing thread a millisecond or two.
+	TILES_TAKEN_A_FRAME = 3,
+	// The hardware thread the night map is decoded on, while the drawing thread decodes the day map (threads.h).
+	DECODE_THREAD = 0,
 };
 
 // The shaders' constants are set as whole blocks below; a block that changes shape must change here too.
-_Static_assert(GLOBE_VERT_PUSH_REGISTERS == 4, "globe.vert's push constants are one mat4");
-_Static_assert(GLOBE_FRAG_PUSH_REGISTERS == 3, "globe.frag's push constants are three vec4");
+_Static_assert(TILE_VERT_PUSH_REGISTERS == 9, "tile.vert's push constants are one mat4 and five vec4");
+_Static_assert(GLOBE_FRAG_PUSH_REGISTERS == 4, "globe.frag's push constants are four vec4");
 _Static_assert(ATMO_VERT_PUSH_REGISTERS == 3, "atmo.vert's push constants are three vec4");
 _Static_assert(ATMO_FRAG_PUSH_REGISTERS == 2, "atmo.frag's push constants are two vec4");
 _Static_assert(STAR_VERT_PUSH_REGISTERS == 4, "star.vert's push constants are one mat4");
+_Static_assert(TILE_MESH_BYTES % 4 == 0 && TILE_INDICES_OFFSET_BYTES % 4 == 0,
+	"streams and index lists start on 4 bytes");
 
 // The clouds' height for their shadows, in Earth radii: far above the truth, about 25 km, so the shadows show from
 // space.
@@ -46,16 +59,25 @@ static const float CLOUD_HEIGHT = 0.004f;
 static const float CLOUD_CLEAR = 0.40f;
 static const float CLOUD_FULL = 0.86f;
 static const float CLOUD_FADE_SECONDS = 2.5f;
+// The clouds map shows 10 km a pixel, so close to the ground the clouds thin out to nothing, between these heights,
+// and leave the ground's own detail clear.
+static const float CLOUDS_FULL_ALTITUDE = 0.12f;
+static const float CLOUDS_GONE_ALTITUDE = 0.012f;
+// The air's glow from space, and the part of it left close to the ground, where little air is below the camera: it
+// thins between these heights.
 static const float AIR_STRENGTH = 0.95f;
+static const float AIR_LOW_PART = 0.3f;
+static const float AIR_FULL_ALTITUDE = 0.08f;
+static const float AIR_LOW_ALTITUDE = 0.002f;
 // Greenwich's sidereal time at the start of 2000 January 1, 12:00 UTC, in turns, and how far the stars turn a day.
 static const double SIDEREAL_TURNS_AT_J2000 = 18.697374558 / 24.0;
 static const double SIDEREAL_TURNS_A_DAY = 24.06570982441908 / 24.0;
 static const double J2000_UNIX_SECONDS = 946728000.0;
 
 // The vertex shaders' inputs, by location: 0 a position, 1 a colour, 2 the first texture coordinates.
-static const XsdkVertexElement sphere_layout[] = {
+static const XsdkVertexElement tile_layout[] = {
 	{ .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 0 },
-	{ .usage = XSDK_USAGE_TEXCOORD, .format = XSDK_VERTEX_FLOAT2, .offset_bytes = SPHERE_UV_OFFSET_BYTES },
+	{ .usage = XSDK_USAGE_TEXCOORD, .format = XSDK_VERTEX_FLOAT4, .offset_bytes = TILE_ANGLES_OFFSET_BYTES },
 };
 static const XsdkVertexElement star_layout[] = {
 	{ .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 0 },
@@ -96,33 +118,34 @@ static bool set_layout(
 
 static bool make_shaders(Globe *globe)
 {
-	return load_shader(&globe->globe_vertex, &globe_vert, "globe.vert") &&
+	return load_shader(&globe->tile_vertex, &tile_vert, "tile.vert") &&
 		load_shader(&globe->globe_pixel, &globe_frag, "globe.frag") &&
 		load_shader(&globe->atmo_vertex, &atmo_vert, "atmo.vert") &&
 		load_shader(&globe->atmo_pixel, &atmo_frag, "atmo.frag") &&
 		load_shader(&globe->star_vertex, &star_vert, "star.vert") &&
 		load_shader(&globe->star_pixel, &star_frag, "star.frag") &&
-		set_layout(&globe->globe_vertex, sphere_layout, 2, SPHERE_STRIDE_BYTES, "globe.vert") &&
+		set_layout(&globe->tile_vertex, tile_layout, 2, TILE_STRIDE_BYTES, "tile.vert") &&
 		set_layout(&globe->atmo_vertex, quad_layout, 1, QUAD_STRIDE_BYTES, "atmo.vert") &&
 		set_layout(&globe->star_vertex, star_layout, 2, STAR_STRIDE_BYTES, "star.vert");
 }
 
 static bool make_meshes(Globe *globe)
 {
-	globe->sphere_vertices = xsdk_gpu_alloc(SPHERE_VERTICES_BYTES);
-	globe->sphere_indices = xsdk_gpu_alloc(SPHERE_INDICES_BYTES);
+	globe->tile_meshes = xsdk_gpu_alloc(TILE_INDICES_OFFSET_BYTES + TILE_INDICES_BYTES);
 	globe->star_vertices = xsdk_gpu_alloc(STAR_VERTICES_BYTES);
 	globe->quad_vertices = xsdk_gpu_alloc(QUAD_VERTICES_BYTES);
-	float (*const sphere)[SPHERE_VERTEX_FLOATS] = malloc(SPHERE_VERTICES_BYTES);
-	uint16_t *const indices = malloc(SPHERE_INDICES_BYTES);
+	float (*const patch)[TILE_VERTEX_FLOATS] = malloc(TILE_MESH_BYTES);
+	uint16_t *const indices = malloc(TILE_INDICES_BYTES);
 	float (*const stars)[STAR_VERTEX_FLOATS] = malloc(STAR_VERTICES_BYTES);
-	const bool got = globe->sphere_vertices && globe->sphere_indices && globe->star_vertices && globe->quad_vertices &&
-		sphere && indices && stars;
+	const bool got = globe->tile_meshes && globe->star_vertices && globe->quad_vertices && patch && indices && stars;
 	if (got) {
-		mesh_sphere(sphere, indices);
+		for (uint32_t level = 0; level < TILE_MESH_LEVELS; level++) {
+			tile_grid_vertices(TILE_Z_MIN + level, patch);
+			write_gpu(globe->tile_meshes + level * (TILE_MESH_BYTES / 4), patch, TILE_MESH_BYTES);
+		}
+		tile_grid_indices(indices);
+		write_gpu(globe->tile_meshes + TILE_INDICES_OFFSET_BYTES / 4, indices, TILE_INDICES_BYTES);
 		mesh_stars(stars);
-		write_gpu(globe->sphere_vertices, sphere, SPHERE_VERTICES_BYTES);
-		write_gpu(globe->sphere_indices, indices, SPHERE_INDICES_BYTES);
 		write_gpu(globe->star_vertices, stars, STAR_VERTICES_BYTES);
 		// The frame's corners in clip space, as a strip.
 		static const float quad[QUAD_VERTICES][2] = { { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } };
@@ -132,8 +155,36 @@ static bool make_meshes(Globe *globe)
 	}
 	free(stars);
 	free(indices);
-	free(sphere);
+	free(patch);
 	return got;
+}
+
+// The textures the tiles are made into, all alike, their memory in a few blocks.
+static bool make_tile_textures(Globe *globe)
+{
+	XsdkTexture first;
+	const NTSTATUS status =
+		xsdk_texture_init(&first, XSDK_FORMAT_A8R8G8B8, TILE_PIXELS, TILE_PIXELS, TILE_LEVELS, true);
+	if (!NT_SUCCESS(status)) {
+		app_log("globe: xsdk_texture_init failed for the tile textures: 0x%08X", (unsigned)status);
+		return false;
+	}
+	const uint32_t slot_bytes = (first.size_bytes + TEXTURE_ALIGN_BYTES - 1) / TEXTURE_ALIGN_BYTES * TEXTURE_ALIGN_BYTES;
+	for (uint32_t block = 0; block < GLOBE_TILE_BLOCKS; block++) {
+		globe->tile_memory[block] = xsdk_gpu_alloc(slot_bytes * GLOBE_TILE_BLOCK_SLOTS);
+		if (!globe->tile_memory[block]) {
+			app_log("globe: no memory for tile textures, block %u of %u, %u bytes each", (unsigned)block,
+				(unsigned)GLOBE_TILE_BLOCKS, (unsigned)(slot_bytes * GLOBE_TILE_BLOCK_SLOTS));
+			return false;
+		}
+		for (uint32_t i = 0; i < GLOBE_TILE_BLOCK_SLOTS; i++) {
+			XsdkTexture *const texture = &globe->tile_textures[block * GLOBE_TILE_BLOCK_SLOTS + i];
+			*texture = first;
+			xsdk_texture_attach(texture, globe->tile_memory[block] + i * (slot_bytes / 4));
+		}
+	}
+	app_log("globe: %u tile textures of %u bytes each", (unsigned)TILE_SLOTS, (unsigned)slot_bytes);
+	return true;
 }
 
 // A texture of the picture with every mip level down to 1 by 1, each half the one before. With `small`, the level
@@ -234,12 +285,16 @@ typedef struct {
 	const char *name;
 	Image image;
 	bool decoded;
+	// Whether it decodes on a thread of its own, which then moves off the drawing thread's core.
+	bool on_thread;
 	double seconds;
 } MapLoad;
 
 static void *decode_map(void *context)
 {
 	MapLoad *const load = context;
+	if (load->on_thread)
+		threads_move(DECODE_THREAD, "the night map's decoding");
 	const double start = seconds_now();
 	load->decoded = image_decode(&load->image, load->asset->bytes, load->asset->size_bytes, load->name);
 	load->seconds = seconds_now() - start;
@@ -250,14 +305,16 @@ static void *decode_map(void *context)
 static bool load_maps(Globe *globe)
 {
 	MapLoad day = { .asset = &asset_earth_day, .name = "the day map" };
-	MapLoad night = { .asset = &asset_earth_night, .name = "the night map" };
+	MapLoad night = { .asset = &asset_earth_night, .name = "the night map", .on_thread = true };
 	pthread_t night_thread;
 	const bool threaded = pthread_create(&night_thread, NULL, decode_map, &night) == 0;
 	decode_map(&day);
-	if (threaded)
+	if (threaded) {
 		pthread_join(night_thread, NULL);
-	else
+	} else {
+		night.on_thread = false;
 		decode_map(&night);
+	}
 	const double start = seconds_now();
 	const bool made = day.decoded && night.decoded &&
 		make_texture(&globe->day, &day.image, &globe->day_small, day.name) &&
@@ -291,15 +348,17 @@ static bool make_clear_sky(Globe *globe)
 bool globe_create(Globe *globe)
 {
 	memset(globe, 0, sizeof *globe);
-	if (!make_shaders(globe) || !make_meshes(globe) || !load_maps(globe) || !make_clear_sky(globe))
+	tile_cache_init(&globe->cache);
+	if (!make_shaders(globe) || !make_meshes(globe) || !make_tile_textures(globe) || !load_maps(globe) ||
+		!make_clear_sky(globe))
 		return false;
 	if (!globe->day_small.argb) {
 		app_log("globe: the day map has no level %u wide for the check", (unsigned)SMALL_WIDTH);
 		return false;
 	}
 
-	// The maps wrap round the Earth and stop at the poles.
-	const XsdkSampler sampler = {
+	// The maps wrap round the Earth and stop at the poles; a tile stops at its edges.
+	XsdkSampler sampler = {
 		.mag_filter = XSDK_FILTER_LINEAR,
 		.min_filter = XSDK_FILTER_LINEAR,
 		.mip_filter = XSDK_FILTER_LINEAR,
@@ -308,9 +367,19 @@ bool globe_create(Globe *globe)
 		.max_anisotropy = MAX_ANISOTROPY,
 	};
 	xsdk_texture_sampler_state(&globe->map_sampler, &sampler);
-	const XsdkDepthStencil depth_on = { .depth_test = true, .depth_write = true, .depth_compare = XSDK_COMPARE_LESS_EQUAL };
+	sampler.address_u = XSDK_ADDRESS_CLAMP;
+	xsdk_texture_sampler_state(&globe->tile_sampler, &sampler);
+	const XsdkDepthStencil depth_on = {
+		.depth_test = true,
+		.depth_write = true,
+		.depth_compare = XSDK_COMPARE_LESS_EQUAL,
+	};
 	xsdk_gpu_depth_stencil_state(&globe->depth_on, &depth_on);
-	const XsdkDepthStencil depth_off = { .depth_test = false, .depth_write = false, .depth_compare = XSDK_COMPARE_ALWAYS };
+	const XsdkDepthStencil depth_off = {
+		.depth_test = false,
+		.depth_write = false,
+		.depth_compare = XSDK_COMPARE_ALWAYS,
+	};
 	xsdk_gpu_depth_stencil_state(&globe->depth_off, &depth_off);
 	const XsdkBlend add = {
 		.color_source = XSDK_BLEND_ONE,
@@ -351,25 +420,72 @@ static void draw_stars(const Globe *globe, const Camera *camera, time_t utc)
 	xsdk_gpu_draw(XSDK_PRIMITIVE_POINT_LIST, STARS);
 }
 
-static void draw_sphere(const Globe *globe, const Camera *camera, Vec3 sun, bool plain)
+// 0 below `low`, 1 above `high`, and smooth between.
+static float smooth_step(float low, float high, float value)
 {
-	const float constants[GLOBE_FRAG_PUSH_REGISTERS * 4] = {
+	const float part = fminf(fmaxf((value - low) / (high - low), 0.0f), 1.0f);
+	return part * part * (3.0f - 2.0f * part);
+}
+
+// A patch's texture, the sampler it is read with, and where the patch lies in it: a tile's, or the built-in map's.
+static void patch_texture(const Globe *globe, TileKey key, int32_t slot, const XsdkTexture **texture,
+	const XsdkSamplerState **sampler, float rect[4])
+{
+	const TileRect in = slot >= 0 ? tile_rect_in(key, globe->cache.slots[slot].key) : tile_rect_in_map(key);
+	*texture = slot >= 0 ? &globe->tile_textures[slot] : &globe->day;
+	*sampler = slot >= 0 ? &globe->tile_sampler : &globe->map_sampler;
+	rect[0] = in.x;
+	rect[1] = in.y;
+	rect[2] = in.w;
+	rect[3] = in.h;
+}
+
+static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, bool plain)
+{
+	const float clouds = globe->cloud_amount * smooth_step(CLOUDS_GONE_ALTITUDE, CLOUDS_FULL_ALTITUDE, camera->altitude);
+	const float pixel_constants[GLOBE_FRAG_PUSH_REGISTERS * 4] = {
 		sun.x, sun.y, sun.z, plain ? 1.0f : 0.0f,
 		camera->eye.x, camera->eye.y, camera->eye.z, 0.0f,
-		globe->cloud_amount, CLOUD_HEIGHT, CLOUD_CLEAR, 1.0f / (CLOUD_FULL - CLOUD_CLEAR),
+		clouds, CLOUD_HEIGHT, CLOUD_CLEAR, 1.0f / (CLOUD_FULL - CLOUD_CLEAR),
+		1.0f, 0.0f, 0.0f, 0.0f,
 	};
 	xsdk_gpu_set_depth_stencil(&globe->depth_on);
-	xsdk_gpu_set_shaders(&globe->globe_vertex, &globe->globe_pixel);
-	xsdk_built_shader_set_literals(&globe_vert);
+	xsdk_gpu_set_shaders(&globe->tile_vertex, &globe->globe_pixel);
+	xsdk_built_shader_set_literals(&tile_vert);
 	xsdk_built_shader_set_literals(&globe_frag);
-	xsdk_gpu_set_vertex_constants(GLOBE_VERT_PUSH, camera->view_projection.m, GLOBE_VERT_PUSH_REGISTERS);
-	xsdk_gpu_set_pixel_constants(GLOBE_FRAG_PUSH, constants, GLOBE_FRAG_PUSH_REGISTERS);
-	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_0, &globe->day, &globe->map_sampler);
+	xsdk_gpu_set_pixel_constants(GLOBE_FRAG_PUSH, pixel_constants, GLOBE_FRAG_PUSH_REGISTERS);
 	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_1, &globe->night, &globe->map_sampler);
 	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_2, &globe->clouds, &globe->map_sampler);
-	xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->sphere_vertices), SPHERE_VERTICES_BYTES);
-	xsdk_gpu_draw_indexed(
-		XSDK_PRIMITIVE_TRIANGLE_LIST, xsdk_gpu_address(globe->sphere_indices), SPHERE_INDICES, false);
+
+	const uint32_t meshes = xsdk_gpu_address(globe->tile_meshes);
+	// The vertex shader's block: the matrix, then five vec4, of which the patch's place fills two.
+	float vertex_constants[TILE_VERT_PUSH_REGISTERS * 4];
+	memcpy(vertex_constants, camera->ground_projection.m, sizeof camera->ground_projection.m);
+	_Static_assert(sizeof(TilePlace) == 8 * sizeof(float), "a patch's place is two vec4");
+	for (uint32_t i = 0; i < globe->patch_count; i++) {
+		const TilePatch *const patch = &globe->patches[i];
+		TilePlace place;
+		tile_place(patch->key, camera->eye, &place);
+		memcpy(&vertex_constants[16], &place, sizeof place);
+		const TileRect in_map = tile_rect_in_map(patch->key);
+		vertex_constants[24] = in_map.x;
+		vertex_constants[25] = in_map.y;
+		vertex_constants[26] = in_map.w;
+		vertex_constants[27] = in_map.h;
+		const XsdkTexture *own;
+		const XsdkTexture *under;
+		const XsdkSamplerState *own_sampler;
+		const XsdkSamplerState *under_sampler;
+		patch_texture(globe, patch->key, patch->own, &own, &own_sampler, &vertex_constants[28]);
+		patch_texture(globe, patch->key, patch->under, &under, &under_sampler, &vertex_constants[32]);
+		xsdk_gpu_set_vertex_constants(TILE_VERT_PUSH, vertex_constants, TILE_VERT_PUSH_REGISTERS);
+		const float fade[4] = { patch->fade, 0.0f, 0.0f, 0.0f };
+		xsdk_gpu_set_pixel_constants(GLOBE_FRAG_PUSH + 3, fade, 1);
+		xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_0, own, own_sampler);
+		xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_3, under, under_sampler);
+		xsdk_gpu_set_vertices(0, meshes + (tile_z(patch->key) - TILE_Z_MIN) * TILE_MESH_BYTES, TILE_MESH_BYTES);
+		xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, meshes + TILE_INDICES_OFFSET_BYTES, TILE_INDICES, false);
+	}
 	xsdk_gpu_set_depth_stencil(&globe->depth_off);
 }
 
@@ -382,9 +498,11 @@ static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun)
 		right.x, right.y, right.z, 0.0f,
 		up.x, up.y, up.z, 0.0f,
 	};
+	const float strength = AIR_STRENGTH *
+		(AIR_LOW_PART + (1.0f - AIR_LOW_PART) * smooth_step(AIR_LOW_ALTITUDE, AIR_FULL_ALTITUDE, camera->altitude));
 	const float pixel_constants[ATMO_FRAG_PUSH_REGISTERS * 4] = {
 		camera->eye.x, camera->eye.y, camera->eye.z, 0.0f,
-		sun.x, sun.y, sun.z, AIR_STRENGTH,
+		sun.x, sun.y, sun.z, strength,
 	};
 	xsdk_gpu_set_blend(&globe->blend_add);
 	xsdk_gpu_set_shaders(&globe->atmo_vertex, &globe->atmo_pixel);
@@ -396,12 +514,51 @@ static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun)
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
 }
 
+void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame)
+{
+	// The tiles that have arrived become textures, a few a frame. A tile with no slot to take is dropped, and is
+	// asked for again if it is still wanted.
+	TileLoaded loaded;
+	for (uint32_t taken = 0; taken < TILES_TAKEN_A_FRAME && tile_loader_take(&loaded); taken++) {
+		const double start = seconds_now();
+		const int32_t slot = tile_cache_take(&globe->cache, loaded.key, frame->number, frame->seconds);
+		if (slot >= 0) {
+			XsdkTexture *const texture = &globe->tile_textures[slot];
+			for (uint32_t level = 0; level < TILE_LEVELS; level++)
+				xsdk_texture_upload(texture, level, loaded.levels[level].argb, loaded.levels[level].width * 4);
+			xsdk_gpu_invalidate(texture->address, texture->size_bytes);
+			globe->tiles_taken++;
+		}
+		tile_loader_free(&loaded);
+		globe->take_seconds += seconds_now() - start;
+	}
+
+	static TileSeen seen[TILE_PATCHES_MAX];
+	globe->patch_count = tiles_select(camera, frame->height, seen, TILE_PATCHES_MAX);
+	TileKey wanted[TILE_WANTED_MAX];
+	uint32_t wanted_count = 0;
+	tiles_plan(&globe->cache, seen, globe->patch_count, frame->number, frame->seconds, frame->plain, globe->patches,
+		wanted, &wanted_count);
+	tile_loader_want(wanted, wanted_count);
+
+	globe->patches_sharp = 0;
+	globe->finest_shown = 0;
+	for (uint32_t i = 0; i < globe->patch_count; i++) {
+		const TilePatch *const patch = &globe->patches[i];
+		if (patch->own < 0)
+			continue;
+		const TileKey shown = globe->cache.slots[patch->own].key;
+		globe->patches_sharp += shown == patch->key;
+		globe->finest_shown = tile_z(shown) > globe->finest_shown ? tile_z(shown) : globe->finest_shown;
+	}
+}
+
 void globe_draw(const Globe *globe, const Camera *camera, const GlobeFrame *frame)
 {
 	const Vec3 sun = sun_direction(frame->utc);
 	if (!frame->plain)
 		draw_stars(globe, camera, frame->utc);
-	draw_sphere(globe, camera, sun, frame->plain);
+	draw_ground(globe, camera, sun, frame->plain);
 	if (!frame->plain)
 		draw_air(globe, camera, sun);
 }
@@ -438,14 +595,15 @@ void globe_destroy(Globe *globe)
 	xsdk_texture_free(&globe->clouds);
 	xsdk_texture_free(&globe->night);
 	xsdk_texture_free(&globe->day);
+	for (uint32_t block = 0; block < GLOBE_TILE_BLOCKS; block++)
+		xsdk_gpu_free(globe->tile_memory[block]);
 	xsdk_gpu_free(globe->quad_vertices);
 	xsdk_gpu_free(globe->star_vertices);
-	xsdk_gpu_free(globe->sphere_indices);
-	xsdk_gpu_free(globe->sphere_vertices);
+	xsdk_gpu_free(globe->tile_meshes);
 	xsdk_shader_free(&globe->star_pixel);
 	xsdk_shader_free(&globe->star_vertex);
 	xsdk_shader_free(&globe->atmo_pixel);
 	xsdk_shader_free(&globe->atmo_vertex);
 	xsdk_shader_free(&globe->globe_pixel);
-	xsdk_shader_free(&globe->globe_vertex);
+	xsdk_shader_free(&globe->tile_vertex);
 }

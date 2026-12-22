@@ -1,5 +1,6 @@
 // WeatherGuru 360: the Earth as it is now, on an Xbox 360. A globe with the sun, the night's city lights, the stars
-// and the air where they really are, and the live clouds once they have arrived over the network.
+// and the air where they really are, the live clouds once they have arrived over the network, and the ground in
+// satellite tiles that sharpen as the camera comes down, to 10 m a pixel.
 //
 // The left stick flies over the globe and the triggers change height. A stops and starts its slow turn, X hides the
 // text, Y takes a screenshot, the D-pad moves the clock (left and right) and puts it back (up). Back ends the app, as
@@ -17,9 +18,12 @@
 #include "app_log.h"
 #include "camera.h"
 #include "globe.h"
+#include "http.h"
 #include "net.h"
 #include "shot.h"
 #include "sun.h"
+#include "threads.h"
+#include "tile_loader.h"
 #include "xsdk/gpu.h"
 #include "xsdk/kernel.h"
 #include "xsdk/present.h"
@@ -45,6 +49,9 @@ enum {
 	CHECK_DISTINCT = 60,
 	TEXT_LINE_MAX = 128,
 	EARTH_RADIUS_KM = 6371,
+	EARTH_AROUND_M = 40075017,
+	// The heights below which a screenshot is taken by itself, the first time the ground there is sharp.
+	LOW_SHOTS = 2,
 };
 
 // Colours stay out of the enum (xsdk:docs/PITFALLS.md, "Colours in an enum").
@@ -73,6 +80,8 @@ static const float CLOCK_SPEED_UP = 1.5f;
 static const float SHOT_AT_SECONDS = 4.0f;
 static const float SHOT_AFTER_CLOUDS_SECONDS = 5.0f;
 static const float FRAME_SECONDS_MAX = 0.1f;
+// About 300 km and 25 km up.
+static const float low_shot_altitudes[LOW_SHOTS] = { 0.05f, 0.004f };
 
 // Where the app starts: a third of the way round from the sun, so the day, the terminator and the night all show.
 static const float START_LAT = 18.0f * APP_DEGREES;
@@ -119,6 +128,12 @@ typedef struct {
 	double clouds_at;
 	bool shot_first;
 	bool shot_clouds;
+	bool shot_low[LOW_SHOTS];
+	// Of the ground's tiles: the frames in which every patch showed its own tile, the finest level shown, and the
+	// most patches a frame drew.
+	uint32_t sharp_frames;
+	uint32_t finest_shown;
+	uint32_t patches_most;
 } App;
 
 static double seconds_now(void)
@@ -261,6 +276,23 @@ static void draw_hud(const App *app, time_t utc)
 	net_status(text, sizeof text);
 	xsdk_text_draw(left, top + big_line + line * 7 / 2, 1, DIM_ARGB, text);
 
+	const Globe *const globe = &app->globe;
+	if (globe->finest_shown == 0) {
+		(void)snprintf(text, sizeof text, "Ground: NASA Blue Marble, satellite tiles on the way");
+	} else {
+		// A level's tiles are 256 pixels each, twice as many round the equator a level.
+		const float metres = (float)EARTH_AROUND_M / (float)(512u << globe->finest_shown);
+		const uint32_t to_come = globe->patch_count - globe->patches_sharp;
+		char sharpening[40] = "";
+		if (to_come > 0)
+			(void)snprintf(sharpening, sizeof sharpening, ", sharpening (%u to come)", (unsigned)to_come);
+		if (metres >= 1000.0f)
+			(void)snprintf(text, sizeof text, "Ground: Sentinel-2, %.1f km a pixel%s", metres / 1000.0f, sharpening);
+		else
+			(void)snprintf(text, sizeof text, "Ground: Sentinel-2, %.0f m a pixel%s", metres, sharpening);
+	}
+	xsdk_text_draw(left, top + big_line + line * 5, 1, DIM_ARGB, text);
+
 	uint32_t text_width = 0;
 	uint32_t text_height = 0;
 	(void)snprintf(text, sizeof text, "%.0f fps", app->frame_seconds > 0.0f ? 1.0f / app->frame_seconds : 0.0f);
@@ -268,8 +300,12 @@ static void draw_hud(const App *app, time_t utc)
 	xsdk_text_draw((int32_t)(app->width - text_width) - left, top, 1, DIM_ARGB, text);
 
 	const int32_t bottom = (int32_t)app->height - top - line;
-	xsdk_text_draw(left, bottom - line * 3 / 2, 1, DIM_ARGB,
+	xsdk_text_draw(left, bottom - line * 3, 1, DIM_ARGB,
 		"Left stick: fly   Triggers: height   A: turn   D-pad: clock   X: text   Y: screenshot   Back: exit");
+	// EOX's licence asks for these words.
+	xsdk_text_draw(left, bottom - line * 3 / 2, 1, DIM_ARGB,
+		"Ground: EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH"
+		" (Contains modified Copernicus Sentinel data 2016)");
 	xsdk_text_draw(left, bottom, 1, DIM_ARGB,
 		"Maps: NASA Blue Marble and Black Marble, through GIBS.   Clouds: NOAA nowCOAST.   Time: Open-Meteo.");
 }
@@ -400,6 +436,21 @@ static void run(App *app)
 			gray_free(&clouds);
 		}
 		camera_update(&app->camera, aspect);
+		const time_t utc = shown_time(app);
+		const GlobeFrame globe_frame = {
+			.utc = utc,
+			.plain = checking,
+			.number = frame,
+			.seconds = (float)app->seconds,
+			.height = (float)app->height,
+		};
+		globe_prepare(&app->globe, &app->camera, &globe_frame);
+		const bool sharp = !checking && app->globe.patches_sharp == app->globe.patch_count;
+		app->sharp_frames += sharp;
+		if (app->globe.finest_shown > app->finest_shown)
+			app->finest_shown = app->globe.finest_shown;
+		if (app->globe.patch_count > app->patches_most)
+			app->patches_most = app->globe.patch_count;
 
 		uint32_t address;
 		const NTSTATUS status = xsdk_present_begin(&address, BEGIN_TIMEOUT_MS);
@@ -407,7 +458,6 @@ static void run(App *app)
 			app_log("app: xsdk_present_begin failed at frame %u: 0x%08X", (unsigned)frame, (unsigned)status);
 			return;
 		}
-		const time_t utc = shown_time(app);
 		if (frame == 0) {
 			// eDRAM holds whatever was drawn last, depth too, until the first resolve clears it; this one's copy is
 			// drawn over by the frame's own, below.
@@ -415,7 +465,7 @@ static void run(App *app)
 			xsdk_gpu_resolve(address, app->width, app->height, SPACE_ARGB);
 		}
 		xsdk_gpu_set_target(app->width, app->height);
-		globe_draw(&app->globe, &app->camera, &(GlobeFrame){ .utc = utc, .plain = checking });
+		globe_draw(&app->globe, &app->camera, &globe_frame);
 		if (app->hud && !checking)
 			draw_hud(app, utc);
 		// The resolve copies eDRAM into the front buffer, then clears eDRAM for the next frame.
@@ -433,11 +483,32 @@ static void run(App *app)
 			app->seconds >= app->clouds_at + SHOT_AFTER_CLOUDS_SECONDS) {
 			app->shot_clouds = true;
 			why = "a few seconds after the clouds arrived";
+		} else if (sharp) {
+			static const char *const low_shot_names[LOW_SHOTS] = {
+				"the ground first sharp from under 300 km",
+				"the ground first sharp from under 25 km",
+			};
+			for (uint32_t i = 0; i < LOW_SHOTS && !why; i++) {
+				if (!app->shot_low[i] && app->camera.altitude < low_shot_altitudes[i]) {
+					app->shot_low[i] = true;
+					why = low_shot_names[i];
+				}
+			}
 		}
 		if (why)
 			(void)shot_take(address, app->width, app->height, why);
 		xsdk_present_end();
 	}
+}
+
+// Ends the network's threads, and libcurl with them unless one is still busy, which the title's exit then ends.
+static void stop_network(void)
+{
+	http_stop();
+	const bool net_ended = net_stop();
+	const bool tiles_ended = tile_loader_stop();
+	if (net_ended && tiles_ended)
+		http_finish();
 }
 
 int main(void)
@@ -457,7 +528,13 @@ int main(void)
 		app_log("app: xsdk_text_open failed: 0x%08X", (unsigned)status);
 		return 1;
 	}
-	net_start();
+	threads_init();
+	// The network's threads start now, so the clouds and the first tiles are on their way while the maps load.
+	const bool http = http_start();
+	if (http) {
+		net_start();
+		tile_loader_start();
+	}
 	static App app;
 	app.hud = true;
 	app.turning = true;
@@ -468,7 +545,7 @@ int main(void)
 	app.camera = (Camera){ .lat = CHECK_LAT, .lon = CHECK_LON, .altitude = CHECK_ALTITUDE };
 	const double start = seconds_now();
 	if (!globe_create(&app.globe)) {
-		net_stop();
+		stop_network();
 		return 1;
 	}
 	app_log("app: the globe was ready in %.2f s", seconds_now() - start);
@@ -476,7 +553,7 @@ int main(void)
 	status = xsdk_present_open(XSDK_DISPLAY_720P, BUFFERS, SWAP_INTERVAL, &app.width, &app.height);
 	if (!NT_SUCCESS(status)) {
 		app_log("app: xsdk_present_open failed: 0x%08X", (unsigned)status);
-		net_stop();
+		stop_network();
 		return 1;
 	}
 	app_log("app: the display is %ux%u", (unsigned)app.width, (unsigned)app.height);
@@ -484,12 +561,24 @@ int main(void)
 	// The clouds come over HTTPS, so this is also the whole of the network working: an address, a name looked up, a
 	// certificate checked, a picture decoded. It fails when the app is left before they arrive, about ten seconds.
 	app_check("app: the live clouds map reached the globe", app.clouds_at >= 0.0);
+	// The same for the ground: tiles fetched or read from the cache, decoded, made into textures and drawn, until
+	// every patch in view had its own. It fails without a network the first time, and when the app is left at once.
+	TileLoaderCounts tiles;
+	tile_loader_counts(&tiles);
+	app_log("app: %u tiles from the cache, %u from the network in %u KB, %u failed; %u made into textures in %.2f ms each",
+		(unsigned)tiles.from_cache, (unsigned)tiles.from_network, (unsigned)(tiles.network_bytes / 1024),
+		(unsigned)tiles.failed, (unsigned)app.globe.tiles_taken,
+		app.globe.tiles_taken ? app.globe.take_seconds * 1000.0 / app.globe.tiles_taken : 0.0);
+	app_log("app: the finest tiles shown were level %u; at most %u patches a frame; %u frames with every patch sharp",
+		(unsigned)app.finest_shown, (unsigned)app.patches_most, (unsigned)app.sharp_frames);
+	app_check("app: satellite tiles reached the globe as textures", app.globe.tiles_taken > 0);
+	app_check("app: every patch of ground in view came to show its own tile", app.sharp_frames > 0);
 
 	XsdkPresentStats stats;
 	xsdk_present_stats(&stats);
 	app_log("app: %u frames shown in %.1f s, %u vblanks missed", (unsigned)stats.flips, app.seconds,
 		(unsigned)stats.missed);
-	net_stop();
+	stop_network();
 	shot_finish();
 	xsdk_present_close();
 	globe_destroy(&app.globe);

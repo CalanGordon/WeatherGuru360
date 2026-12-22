@@ -48,13 +48,19 @@ to be agreed with the user first.
 ## This app: WeatherGuru 360
 
 A live globe: the Earth as it is now, with the sun, the night's city lights, the stars and the air where they really
-are, and the clouds as the weather satellites see them this hour. The graphics are the point of it.
+are, the clouds as the weather satellites see them this hour, and the ground in satellite tiles that sharpen as the
+camera comes down, to 10 m a pixel. The graphics are the point of it.
 
 - `src/main.c`: the frame loop, the controls, the text on screen, and the check of the first frames.
-- `src/globe.c` and `src/shaders/`: the maps as textures, the sphere, the stars and the air; `src/mesh.c` builds the
-  meshes, `src/camera.c` the view, `src/sun.c` the sun's place. Axes and matrix conventions are in `src/vecmath.h`.
-- `src/net.c`: a thread that asks the time over plain HTTP and fetches the clouds over HTTPS with libcurl, so no
-  frame waits for the network. `src/image.c` decodes pictures with stb (`third_party/stb`).
+- `src/globe.c` and `src/shaders/`: the maps and the tiles as textures, the ground, the stars and the air;
+  `src/camera.c` the view, `src/sun.c` the sun's place, `src/mesh.c` the stars. Axes and matrix conventions are in
+  `src/vecmath.h`.
+- `src/tiles.c`: the ground as a quadtree of tiles, with no xsdk call in it: which tiles a view needs, the patch of
+  sphere each is drawn as, which are held as textures, and what a patch shows until its own arrives.
+  `src/tile_loader.c` fetches them on four threads, from `cache/s2/` beside the `.xex` or from EOX.
+- `src/http.c`: libcurl for every thread that asks the network anything. `src/net.c`: a thread that asks the time
+  over plain HTTP and fetches the clouds over HTTPS, so no frame waits for the network. `src/threads.c` puts each
+  thread on a core. `src/image.c` decodes pictures with stb (`third_party/stb`).
 - `src/shot.c`: screenshots, written beside the `.xex` (see "The console is the real test").
 - `assets/`: the day and night maps built into the `.xex` with `#embed`; `assets/README.md` says where each came from
   and whom to credit. Anything the app shows from someone else's data is credited on screen and in `NOTICES.txt`.
@@ -82,6 +88,13 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
 - **Shaders are GLSL 4.50 through xost, a subset** (xsdk's `docs/PITFALLS.md`, "xost's GLSL subset", and
   `xenos-toolchain/docs/xsc.md`): angles for `sin` and `cos` within -pi to pi, no `atan` of two arguments, no bitwise
   operations, 64 registers a shader.
+- **A thread starts on its creator's hardware thread** (xsdk's `docs/GUIDE.md`), so every thread the app starts moves
+  itself off the drawing thread's core with `threads_move` (`src/threads.h`).
+- **Close to the ground, floats run out.** A position on the unit sphere in floats is good to half a metre, so the
+  ground is drawn from the camera: `src/tiles.c` works out each tile's middle from the camera in doubles, and
+  `src/shaders/tile.vert` adds each vertex's small step from that middle. `tests/host_test.c` holds the arithmetic to
+  the sphere.
+- **A FATX folder is kept small:** the tile cache puts a square of 64 by 64 tiles in a folder, 4,096 files at most.
 
 ## Where to look in xsdk
 
@@ -152,8 +165,9 @@ emulator in the loop, and Xenia has no display controller and gets much else wro
 - **The log is how you see it.** After the user leaves the app, `mac/log.sh` prints it. xsdk writes the first and
   last lines; a log without `exit: status <n>` at its end hung or crashed where it stops.
 - **Screenshots are how you see the picture.** The app writes a frame as `shot_<n>.jpg` beside the `.xex` when Y is
-  pressed, and by itself a few seconds after it starts and after the clouds arrive; `mac/shots.sh` fetches them
-  into `shots/`. Look at them before asking the user what the screen showed.
+  pressed, and by itself a few seconds after it starts, after the clouds arrive, and the first time the ground is
+  sharp from under 300 km and from under 25 km; `mac/shots.sh` fetches them into `shots/`. Look at them before asking
+  the user what the screen showed.
 - **Have the app check itself.** `src/main.c` reads its first frame back and logs `PASS:` or `FAIL:` for what it can
   tell, then `checks: <n> passed, <m> failed`. Add a check for each thing a change must get right, and make each one
   able to fail.

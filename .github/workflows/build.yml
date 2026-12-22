@@ -4,7 +4,8 @@ name: Build
 # mac/watch-build.sh follows this run from the Mac, and mac/deploy.sh fetches the release and copies it to the console.
 #
 # The toolchain isn't built here: it comes from the release "toolchain-<xsdk short sha>" that toolchain.yml published,
-# for the xsdk commit .xsdk-version pins.
+# for the xsdk commit .xsdk-version pins. What that release doesn't hold and this app needs, the shader compiler and
+# libcurl on Mbed TLS, is built here once and kept in the Actions cache (CLAUDE.md, "What this app adds to the build").
 
 on:
   push:
@@ -193,12 +194,13 @@ jobs:
 
       - name: Test what runs anywhere
         run: |
-          # The camera, the sun, the meshes and the pictures are plain C, so this machine checks them before the
-          # console has to (tests/host_test.c).
+          # The camera, the sun, the stars, the ground's tiles and the pictures are plain C, so this machine checks
+          # them before the console has to (tests/host_test.c).
           set -euo pipefail
           cc -std=gnu17 -O2 -w -Ithird_party/stb -c src/stb_impl.c -o "$RUNNER_TEMP/stb_impl.o"
           cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tests/host_test.c src/app_log.c \
-            src/camera.c src/image.c src/mesh.c src/sun.c "$RUNNER_TEMP/stb_impl.o" -lm -pthread -o "$RUNNER_TEMP/host_test"
+            src/camera.c src/image.c src/mesh.c src/sun.c src/tiles.c "$RUNNER_TEMP/stb_impl.o" -lm -pthread \
+            -o "$RUNNER_TEMP/host_test"
           "$RUNNER_TEMP/host_test"
 
       - name: Build the app

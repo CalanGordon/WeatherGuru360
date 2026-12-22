@@ -2,7 +2,8 @@
 
 A live weather globe for the Xbox 360: the whole Earth as it is now. The sun is where it really is, so day, dusk and
 night fall where they do, with the cities' lights in the dark; the stars turn with the hour; the air glows at the
-limb; and the clouds are the ones the world's weather satellites saw this hour.
+limb; and the clouds are the ones the world's weather satellites saw this hour. Come down toward the ground and it
+sharpens, tile by tile of Sentinel-2 satellite imagery, until a pixel is 10 metres of the Earth.
 
 | Control | What it does |
 |---|---|
@@ -14,10 +15,15 @@ limb; and the clouds are the ones the world's weather satellites saw this hour.
 | Y | take a screenshot (`mac/shots.sh` fetches them) |
 | Back | leave, as Xbox Home in the Guide does |
 
-It needs the console on a network with a way out to the internet for the clouds and the time; without one it still
-draws the globe from the maps built into it. The maps are NASA's Blue Marble and Black Marble, through NASA's GIBS;
-the clouds are NOAA nowCOAST's mosaic of the geostationary satellites' infrared pictures; the time is asked of
-Open-Meteo (`assets/README.md`).
+It needs the console on a network with a way out to the internet for the clouds, the time and the satellite tiles;
+without one it still draws the globe from the maps built into it, and whatever tiles it has kept. The maps are NASA's
+Blue Marble and Black Marble, through NASA's GIBS; the tiles are EOX's Sentinel-2 cloudless of 2016; the clouds are
+NOAA nowCOAST's mosaic of the geostationary satellites' infrared pictures; the time is asked of Open-Meteo
+(`assets/README.md`).
+
+The tiles it fetches are kept in `Hdd1:\Apps\WeatherGuru360\cache\`, so a place seen once comes back at once, and
+without a network. The folder grows with every new place looked at, stops growing when the drive has less than 1 GB
+free, and can be deleted at any time.
 
 Made from [x360-app-template](https://github.com/CalanGordon/x360-app-template), and what follows is the template's
 own account of how it is built and shipped, which holds here too. This app adds two things to the template's build,

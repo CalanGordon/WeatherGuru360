@@ -2,40 +2,6 @@
 
 #include "vecmath.h"
 
-void mesh_sphere(float vertices[][SPHERE_VERTEX_FLOATS], uint16_t *indices)
-{
-	for (uint32_t j = 0; j <= SPHERE_LAT_SEGMENTS; j++) {
-		const float v = (float)j / SPHERE_LAT_SEGMENTS;
-		const float lat = APP_PI / 2.0f - v * APP_PI;
-		for (uint32_t i = 0; i <= SPHERE_LON_SEGMENTS; i++) {
-			const float u = (float)i / SPHERE_LON_SEGMENTS;
-			const Vec3 point = sphere_point(lat, u * 2.0f * APP_PI - APP_PI);
-			float *const vertex = vertices[j * (SPHERE_LON_SEGMENTS + 1) + i];
-			vertex[0] = point.x;
-			vertex[1] = point.y;
-			vertex[2] = point.z;
-			vertex[3] = u;
-			vertex[4] = v;
-		}
-	}
-	for (uint32_t j = 0; j < SPHERE_LAT_SEGMENTS; j++) {
-		for (uint32_t i = 0; i < SPHERE_LON_SEGMENTS; i++) {
-			// Seen from outside with north up: a is the cell's top left, b its top right, c and d below them.
-			const uint16_t a = (uint16_t)(j * (SPHERE_LON_SEGMENTS + 1) + i);
-			const uint16_t b = (uint16_t)(a + 1);
-			const uint16_t c = (uint16_t)(a + SPHERE_LON_SEGMENTS + 1);
-			const uint16_t d = (uint16_t)(c + 1);
-			uint16_t *const cell = indices + (j * SPHERE_LON_SEGMENTS + i) * 6;
-			cell[0] = a;
-			cell[1] = c;
-			cell[2] = b;
-			cell[3] = b;
-			cell[4] = c;
-			cell[5] = d;
-		}
-	}
-}
-
 // A number from 0 up to 1, the next of a fixed sequence (Numerical Recipes' linear congruential generator).
 static float next_random(uint32_t *state)
 {
