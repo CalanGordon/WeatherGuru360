@@ -144,6 +144,13 @@ typedef struct {
 void terrain_relief(Terrain *terrain, TileKey patch, uint32_t *words, TerrainPatch *made);
 // What a vertex of a relief holds: its height in Earth radii, and the slopes.
 void terrain_relief_vertex(const uint32_t *words, float *lift, float *slope_east, float *slope_north);
+// What src/shaders/tile.vert is given for the reliefs after a patch's place and rects, two vec4: the unit vector
+// to the sun, and the Earth radii to a step of a relief's height; then how much is made of a step of slope near
+// the camera, 1 over how far from it that holds, the power of the distance past there that more is made of it
+// by, and 0, where the caller puts the height of a patch that has no relief yet. `plain` makes nothing of the
+// slopes, for the app's check of its first frame.
+enum { TERRAIN_LIT_CONSTANTS = 8 };
+void terrain_lit(const float sun[3], bool plain, float constants[TERRAIN_LIT_CONSTANTS]);
 // The coarsest zoom terrain_relief would now take any of a patch's heights from.
 uint32_t terrain_coarsest(const Terrain *terrain, TileKey patch);
 // The tiles the patches' reliefs are made of, the coarsest first, as they are the fewest and show the most, each

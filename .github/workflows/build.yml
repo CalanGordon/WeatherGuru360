@@ -203,11 +203,20 @@ jobs:
             src/sun.c src/terrain.c src/tiles.c "$RUNNER_TEMP/stb_impl.o" -lm -pthread -o "$RUNNER_TEMP/host_test"
           "$RUNNER_TEMP/host_test"
 
+      - name: Look for the heights of the land the previews show
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/dem
+          key: preview-dem-${{ hashFiles('tests/preview.cc', 'src/tiles.c', 'src/terrain.c', 'src/camera.c') }}
+          restore-keys: preview-dem-
+
       - name: Draw the previews
         run: |
           # Nothing here can run the app, so this machine draws a few frames with the app's own pixel shaders,
           # compiled as C++ (tests/preview.cc): how the clouds, the ground, the air and the buildings look, seen
-          # before the console shows it, and whether the buildings' vertex shader puts them where they are.
+          # before the console shows it, and whether the buildings' vertex shader and the ground's put them where
+          # they are. The frames of the land as it stands want its heights, which are fetched here as the app
+          # fetches them, from Mapzen's Terrain Tiles at Amazon, and kept in the cache from a build to the next.
           # The release publishes them, and mac/previews.sh fetches them.
           set -euo pipefail
           work="$RUNNER_TEMP/preview"
@@ -216,12 +225,23 @@ jobs:
             sed 1d "src/shaders/$name.frag" > "$work/$name.frag.h"
           done
           sed 1d src/shaders/city.vert > "$work/city.vert.h"
-          for name in app_log camera city clouds gzip image sun; do
+          sed 1d src/shaders/tile.vert > "$work/tile.vert.h"
+          for name in app_log camera city clouds gzip image sun terrain tiles; do
             cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb -c "src/$name.c" -o "$work/$name.o"
           done
           c++ -std=gnu++20 -O2 -fopenmp -I"$work" -isystem third_party/stb tests/preview.cc "$work"/*.o \
             "$RUNNER_TEMP/stb_impl.o" -lm -pthread -o "$work/preview"
-          "$work/preview" "$RUNNER_TEMP/previews"
+          # The tiles of heights the frames want and the folder hasn't, a few times over, as tiles that arrive can
+          # ask for finer ones. A tile that doesn't arrive leaves its land coarser in the picture, no more.
+          mkdir -p "$RUNNER_TEMP/dem"
+          for pass in 1 2 3 4 5 6; do
+            "$work/preview" --wants "$RUNNER_TEMP/dem" > "$work/wants.txt"
+            [ -s "$work/wants.txt" ] || break
+            echo "pass $pass: $(grep -c '^url' "$work/wants.txt") tiles of heights to fetch"
+            curl -sSf --retry 3 --max-time 120 --parallel --parallel-max 8 -K "$work/wants.txt" ||
+              echo "some of the heights didn't arrive"
+          done
+          "$work/preview" "$RUNNER_TEMP/previews" "$RUNNER_TEMP/dem"
 
       - name: Build the app
         run: |

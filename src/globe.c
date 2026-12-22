@@ -115,12 +115,6 @@ static const float CLOUDS_LOST_UNDER_FIELD = 0.6f;
 static const double SIDEREAL_TURNS_AT_J2000 = 18.697374558 / 24.0;
 static const double SIDEREAL_TURNS_A_DAY = 24.06570982441908 / 24.0;
 static const double J2000_UNIX_SECONDS = 946728000.0;
-// How much the ground's light makes of the land's slopes: as they are within RELIEF_NEAR of the camera, in Earth
-// radii, 16 km, and past it more by this power of how many times further, as far ground is drawn with fewer
-// vertices, which smooth its slopes away: from space a mountain range's are a few hundredths.
-static const float RELIEF_SLOPE = 1.0f;
-static const float RELIEF_NEAR = 0.0025f;
-static const float RELIEF_POWER = 0.4f;
 
 // The vertex shaders' inputs, by location: 0 a position, 1 a colour, 2 the first texture coordinates.
 static const XsdkVertexElement tile_layout[] = {
@@ -781,10 +775,9 @@ static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, cons
 	// frame is of a plain sphere.
 	float vertex_constants[TILE_VERT_PUSH_REGISTERS * 4];
 	memcpy(vertex_constants, camera->ground_projection.m, sizeof camera->ground_projection.m);
-	const float lit[8] = {
-		sun.x, sun.y, sun.z, 1.0f / (TERRAIN_HEIGHT_STEPS * (float)TERRAIN_EARTH_RADIUS_M),
-		frame->plain ? 0.0f : RELIEF_SLOPE / TERRAIN_SLOPE_STEPS, 1.0f / RELIEF_NEAR, RELIEF_POWER, 0.0f,
-	};
+	const float to_sun[3] = { sun.x, sun.y, sun.z };
+	float lit[TERRAIN_LIT_CONSTANTS];
+	terrain_lit(to_sun, frame->plain, lit);
 	memcpy(&vertex_constants[36], lit, sizeof lit);
 	_Static_assert(sizeof(TilePlace) == 8 * sizeof(float), "a patch's place is two vec4");
 	for (uint32_t i = 0; i < globe->patch_count; i++) {

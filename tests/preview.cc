@@ -23,8 +23,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <cstring>
 #include <ctime>
+#include <functional>
+#include <string>
 #include <vector>
 
 extern "C" {
@@ -34,6 +37,8 @@ extern "C" {
 #include "../src/gzip.h"
 #include "../src/image.h"
 #include "../src/sun.h"
+#include "../src/terrain.h"
+#include "../src/tiles.h"
 #include "stb_image_write.h"
 }
 
@@ -66,6 +71,10 @@ struct vec2 {
 
 struct vec3 {
 	union {
+		struct {
+			parts2 xy;
+			float after_xy;
+		};
 		struct {
 			float x, y, z;
 		};
@@ -121,6 +130,13 @@ struct vec4 {
 		z = c_;
 		w = d_;
 	}
+	vec4(vec2 a_, vec2 b_)
+	{
+		x = a_.x;
+		y = a_.y;
+		z = b_.x;
+		w = b_.y;
+	}
 	vec4(vec3 v, float d_)
 	{
 		x = v.x;
@@ -134,6 +150,7 @@ inline vec2 operator+(vec2 a, vec2 b) { return vec2(a.x + b.x, a.y + b.y); }
 inline vec2 operator-(vec2 a, vec2 b) { return vec2(a.x - b.x, a.y - b.y); }
 inline vec2 operator*(vec2 a, float s) { return vec2(a.x * s, a.y * s); }
 inline vec2 operator*(vec2 a, vec2 b) { return vec2(a.x * b.x, a.y * b.y); }
+inline vec2 operator/(vec2 a, float s) { return vec2(a.x / s, a.y / s); }
 inline vec3 operator+(vec3 a, vec3 b) { return vec3(a.x + b.x, a.y + b.y, a.z + b.z); }
 inline vec3 operator-(vec3 a, vec3 b) { return vec3(a.x - b.x, a.y - b.y, a.z - b.z); }
 inline vec3 operator-(vec3 a) { return vec3(-a.x, -a.y, -a.z); }
@@ -330,6 +347,9 @@ namespace atmo_frag {
 }
 namespace over_frag {
 #include "over.frag.h"
+}
+namespace tile_vert {
+#include "tile.vert.h"
 }
 namespace city_vert {
 #include "city.vert.h"
@@ -630,6 +650,275 @@ static CityDrawn draw_city(const City &city, const Camera &camera, Vec3 sun, flo
 	return drawn;
 }
 
+enum { SAMPLE_X = 8937, SAMPLE_Y = 5681 };
+
+// The land's heights for the frames that show it: the whole Earth's, built into the app, and the tiles the build
+// fetched for these views, each a file `<zoom>_<x>_<y>.png` in a folder.
+struct Land {
+	Terrain terrain;
+	std::string folder;
+};
+
+// Holds those of the tiles that are in the folder and aren't yet held. Returns whether any was added; the rest go
+// to `missing`, if there is one, each once.
+static bool land_load(Land &land, const TerrainKey *keys, uint32_t count, std::vector<TerrainKey> *missing)
+{
+	bool added = false;
+	for (uint32_t i = 0; i < count; i++) {
+		if (terrain_holds(&land.terrain, keys[i]))
+			continue;
+		char path[640];
+		snprintf(path, sizeof path, "%s/%u_%u_%u.png", land.folder.c_str(), (unsigned)terrain_zoom(keys[i]),
+			(unsigned)terrain_x(keys[i]), (unsigned)terrain_y(keys[i]));
+		const std::vector<uint8_t> bytes = read_file(path);
+		Image picture;
+		int16_t *heights = NULL;
+		if (!bytes.empty() && image_decode(&picture, bytes.data(), bytes.size(), path)) {
+			heights = terrain_decode(picture.argb, picture.width, picture.height);
+			image_free(&picture);
+		}
+		if (heights && terrain_put(&land.terrain, keys[i], heights))
+			added = true;
+		else if (missing && std::find(missing->begin(), missing->end(), keys[i]) == missing->end())
+			missing->push_back(keys[i]);
+	}
+	return added;
+}
+
+// What the ground's tiles are chosen with: how low and how high a tile's land is, as the app's reliefs say.
+static bool land_between(void *context, TileKey key, float *low, float *high)
+{
+	static thread_local uint32_t words[TERRAIN_RELIEF_WORDS];
+	TerrainPatch made;
+	terrain_relief((Terrain *)context, key, words, &made);
+	*low = made.low;
+	*high = made.high;
+	return true;
+}
+
+// Stands the camera on the land as src/main.c does, once it has settled, and chooses the ground's tiles for it,
+// with the heights they want held where the folder has them. Those it hasn't go to `missing`.
+static std::vector<TileSeen> ground_for(Land &land, Camera &camera, std::vector<TerrainKey> *missing)
+{
+	const float metre = 1.0f / (float)TERRAIN_EARTH_RADIUS_M;
+	const float aspect = (float)WIDTH / (float)HEIGHT;
+	std::vector<TileSeen> seen(TILE_PATCHES_MAX);
+	uint32_t count = 0;
+	for (int pass = 0; pass < 8; pass++) {
+		for (int settle = 0; settle < 4; settle++) {
+			camera_update(&camera, aspect);
+			const double *const eye = camera.eye_exact;
+			const double distance = sqrt(eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2]);
+			const float looked_at =
+				terrain_height(&land.terrain, camera.lat, camera.lon, TERRAIN_ZOOM_MAX, NULL) * metre;
+			const float under = terrain_height(
+				&land.terrain, asin(eye[1] / distance), atan2(eye[0], eye[2]), TERRAIN_ZOOM_MAX, NULL) * metre;
+			camera.ground = std::fmax(looked_at, under + 6.3e-6f - camera.altitude * std::cos(camera.tilt));
+			camera.under = under;
+		}
+		camera_update(&camera, aspect);
+		count = tiles_select(&camera, (float)HEIGHT, TERRAIN_HIGHEST, land_between, &land.terrain, seen.data(),
+			TILE_PATCHES_MAX, NULL);
+		std::vector<TileKey> keys(count);
+		for (uint32_t i = 0; i < count; i++)
+			keys[i] = seen[i].key;
+		TerrainKey wanted[TERRAIN_HELD - 8];
+		const uint32_t wanted_count = terrain_wanted(keys.data(), count, wanted, TERRAIN_HELD - 8);
+		terrain_touch(&land.terrain, wanted, wanted_count);
+		if (!land_load(land, wanted, wanted_count, missing))
+			break;
+	}
+	seen.resize(count);
+	return seen;
+}
+
+// A corner of a triangle of the ground as tile.vert leaves it.
+struct GroundCorner {
+	vec4 clip;
+	vec2 uv;
+	vec3 normal;
+	vec4 day_uv;
+	vec2 relief;
+};
+
+static GroundCorner between(const GroundCorner &a, const GroundCorner &b, float t)
+{
+	GroundCorner c;
+	c.clip = a.clip + (b.clip - a.clip) * t;
+	c.uv = a.uv + (b.uv - a.uv) * t;
+	c.normal = a.normal + (b.normal - a.normal) * t;
+	c.day_uv = a.day_uv + (b.day_uv - a.day_uv) * t;
+	c.relief = a.relief + (b.relief - a.relief) * t;
+	return c;
+}
+
+// Draws the triangle's part in rows row_from to row_to with globe.frag, where it is no further than what `depth`
+// holds.
+static void fill_ground(const GroundCorner corner[3], uint32_t row_from, uint32_t row_to, std::vector<vec3> &colour,
+	std::vector<float> &depth)
+{
+	using namespace glsl::globe_frag;
+	float x[3];
+	float y[3];
+	float z[3];
+	float over_w[3];
+	for (int i = 0; i < 3; i++) {
+		over_w[i] = 1.0f / corner[i].clip.w;
+		x[i] = (corner[i].clip.x * over_w[i] * 0.5f + 0.5f) * (float)WIDTH;
+		y[i] = (0.5f - corner[i].clip.y * over_w[i] * 0.5f) * (float)HEIGHT;
+		z[i] = corner[i].clip.z * over_w[i];
+	}
+	const float area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+	if (std::fabs(area) < 1e-6f)
+		return;
+	const float left = std::fmin(x[0], std::fmin(x[1], x[2]));
+	const float right = std::fmax(x[0], std::fmax(x[1], x[2]));
+	const float top = std::fmin(y[0], std::fmin(y[1], y[2]));
+	const float bottom = std::fmax(y[0], std::fmax(y[1], y[2]));
+	if (right < 0.0f || left > (float)WIDTH || bottom < (float)row_from || top > (float)row_to)
+		return;
+	const uint32_t x_from = (uint32_t)std::fmax(std::floor(left), 0.0f);
+	const uint32_t x_to = (uint32_t)std::fmin(std::ceil(right), (float)WIDTH);
+	const uint32_t y_from = (uint32_t)std::fmax(std::floor(top), (float)row_from);
+	const uint32_t y_to = (uint32_t)std::fmin(std::ceil(bottom), (float)row_to);
+	for (uint32_t row = y_from; row < y_to; row++) {
+		for (uint32_t column = x_from; column < x_to; column++) {
+			const float px = (float)column + 0.5f;
+			const float py = (float)row + 0.5f;
+			const float b0 = ((x[1] - px) * (y[2] - py) - (x[2] - px) * (y[1] - py)) / area;
+			const float b1 = ((x[2] - px) * (y[0] - py) - (x[0] - px) * (y[2] - py)) / area;
+			const float b2 = 1.0f - b0 - b1;
+			if (b0 < 0.0f || b1 < 0.0f || b2 < 0.0f)
+				continue;
+			const size_t at = (size_t)row * WIDTH + column;
+			const float far = b0 * z[0] + b1 * z[1] + b2 * z[2];
+			if (far > depth[at])
+				continue;
+			const float q0 = b0 * over_w[0];
+			const float q1 = b1 * over_w[1];
+			const float q2 = b2 * over_w[2];
+			const float q = 1.0f / (q0 + q1 + q2);
+			v_uv = (corner[0].uv * q0 + corner[1].uv * q1 + corner[2].uv * q2) * q;
+			v_normal = (corner[0].normal * q0 + corner[1].normal * q1 + corner[2].normal * q2) * q;
+			v_day_uv = (corner[0].day_uv * q0 + corner[1].day_uv * q1 + corner[2].day_uv * q2) * q;
+			v_relief = (corner[0].relief * q0 + corner[1].relief * q1 + corner[2].relief * q2) * q;
+			glsl::gl_FragCoord = vec4(px, py, 0.0f, 1.0f);
+			glsl::globe_frag::main();
+			depth[at] = far;
+			colour[at] = vec3(o_color.r, o_color.g, o_color.b);
+		}
+	}
+}
+
+// What comes of drawing the ground: how far, in pixels, the worst of its vertices in the frame is from where the
+// land has it, how many were in it, how many patches there were, and the highest land among them, metres.
+struct GroundDrawn {
+	double worst_pixels;
+	uint32_t in_frame;
+	uint32_t patches;
+	float highest_m;
+};
+
+// Draws the ground's patches as the console does: tile.vert for every vertex, with the constants src/globe.c gives
+// it and the patch's relief in a second stream, each triangle cut at the near plane, and globe.frag for every
+// pixel of it that is nearest. The satellites' tiles aren't here, so each patch shows the map of the whole Earth.
+// `inputs` gives a thread globe.frag's constants and textures. `depth` is left under 2 where the ground is.
+static GroundDrawn draw_ground(Land &land, const std::vector<TileSeen> &seen, const Camera &camera, Vec3 sun,
+	const std::function<void()> &inputs, std::vector<vec3> &colour, std::vector<float> &depth)
+{
+	static uint16_t indices[TILE_INDICES];
+	tile_grid_indices(indices);
+	static float vertices[TILE_VERTICES][TILE_VERTEX_FLOATS];
+	static uint32_t words[TERRAIN_RELIEF_WORDS];
+	GroundDrawn drawn = { 0.0, 0, (uint32_t)seen.size(), 0.0f };
+	std::vector<GroundCorner> corners(seen.size() * (size_t)TILE_VERTICES);
+	const float *const m = camera.ground_projection.m;
+	const float to_sun[3] = { sun.x, sun.y, sun.z };
+	for (size_t p = 0; p < seen.size(); p++) {
+		using namespace glsl::tile_vert;
+		const TileKey key = seen[p].key;
+		tile_grid_vertices(tile_z(key), vertices);
+		TerrainPatch made;
+		terrain_relief(&land.terrain, key, words, &made);
+		drawn.highest_m = std::fmax(drawn.highest_m, made.high * (float)TERRAIN_EARTH_RADIUS_M);
+		TilePlace place;
+		tile_place_exact(key, camera.eye_exact, &place);
+		const TileRect in_map = tile_rect_in_map(key);
+		float lit[TERRAIN_LIT_CONSTANTS];
+		terrain_lit(to_sun, false, lit);
+		static_assert(sizeof pc == sizeof camera.ground_projection.m + 7 * 4 * sizeof(float), "tile.vert's constants");
+		memcpy(&pc.ground_projection, m, sizeof camera.ground_projection.m);
+		memcpy(&pc.centre, &place, sizeof place);
+		pc.map_rect = pc.own_rect = pc.under_rect = vec4(in_map.x, in_map.y, in_map.w, in_map.h);
+		memcpy(&pc.sun, lit, sizeof lit);
+		for (uint32_t i = 0; i < TILE_VERTICES; i++) {
+			const float *const v = vertices[i];
+			const uint32_t *const relief = words + (size_t)i * TERRAIN_VERTEX_WORDS;
+			a_place = vec3(v[0], v[1], v[2]);
+			a_angles = vec4(v[3], v[4], v[5], v[6]);
+			// As the console unpacks the second stream: four signed 16-bit numbers.
+			a_relief = vec4((float)(int16_t)(relief[0] & 0xFFFFu), (float)(int16_t)(relief[0] >> 16),
+				(float)(int16_t)(relief[1] & 0xFFFFu), (float)(int16_t)(relief[1] >> 16));
+			glsl::tile_vert::main();
+			GroundCorner &corner = corners[p * TILE_VERTICES + i];
+			corner.clip = glsl::gl_Position;
+			corner.uv = v_uv;
+			corner.normal = v_normal;
+			corner.day_uv = v_day_uv;
+			corner.relief = v_relief;
+
+			// Where the land has that vertex, by src/tiles.c's arithmetic, which the build's checks hold to the
+			// sphere: so many Earth radii above the sphere's place for it.
+			float lift = 0.0f;
+			float slope_east = 0.0f;
+			float slope_north = 0.0f;
+			terrain_relief_vertex(relief, &lift, &slope_east, &slope_north);
+			const Vec3 from_eye = tile_vertex_from_eye(&place, v, lift);
+			const double clip_x = (double)m[0] * from_eye.x + (double)m[4] * from_eye.y + (double)m[8] * from_eye.z + m[12];
+			const double clip_y = (double)m[1] * from_eye.x + (double)m[5] * from_eye.y + (double)m[9] * from_eye.z + m[13];
+			const double clip_w = (double)m[3] * from_eye.x + (double)m[7] * from_eye.y + (double)m[11] * from_eye.z + m[15];
+			if (clip_w <= 0.0 || std::fabs(clip_x) > clip_w || std::fabs(clip_y) > clip_w)
+				continue;
+			const double across = ((double)corner.clip.x / (double)corner.clip.w - clip_x / clip_w) * 0.5 * (double)WIDTH;
+			const double down = ((double)corner.clip.y / (double)corner.clip.w - clip_y / clip_w) * 0.5 * (double)HEIGHT;
+			const double off = sqrt(across * across + down * down);
+			if (!(off <= drawn.worst_pixels))
+				drawn.worst_pixels = off == off ? off : 1e9;
+			drawn.in_frame++;
+		}
+	}
+
+	const int32_t bands = 24;
+#pragma omp parallel for schedule(dynamic, 1)
+	for (int32_t band = 0; band < bands; band++) {
+		inputs();
+		const uint32_t row_from = (uint32_t)band * HEIGHT / (uint32_t)bands;
+		const uint32_t row_to = ((uint32_t)band + 1) * HEIGHT / (uint32_t)bands;
+		for (size_t p = 0; p < seen.size(); p++) {
+			const GroundCorner *const patch = &corners[p * TILE_VERTICES];
+			for (uint32_t i = 0; i + 2 < TILE_INDICES; i += 3) {
+				const GroundCorner *const triangle[3] = {
+					&patch[indices[i]], &patch[indices[i + 1]], &patch[indices[i + 2]] };
+				GroundCorner kept[4];
+				int count = 0;
+				for (int k = 0; k < 3; k++) {
+					const GroundCorner &a = *triangle[k];
+					const GroundCorner &b = *triangle[(k + 1) % 3];
+					if (a.clip.z >= 0.0f)
+						kept[count++] = a;
+					if ((a.clip.z >= 0.0f) != (b.clip.z >= 0.0f))
+						kept[count++] = between(a, b, a.clip.z / (a.clip.z - b.clip.z));
+				}
+				for (int k = 1; k + 1 < count; k++) {
+					const GroundCorner fan[3] = { kept[0], kept[k], kept[k + 1] };
+					fill_ground(fan, row_from, row_to, colour, depth);
+				}
+			}
+		}
+	}
+	return drawn;
+}
+
 struct View {
 	const char *name;
 	// Where the camera looks, in degrees, from how far, in Earth radii, tipped up and turned by how many degrees.
@@ -642,6 +931,8 @@ struct View {
 	float hours;
 	// Whether it is over the buildings' tile, low enough to show them.
 	bool city;
+	// Whether the land shows as it stands, drawn as the app draws the ground.
+	bool terrain;
 };
 
 struct Scene {
@@ -667,7 +958,8 @@ static float level_for(const Camera &camera, float texels_round, float frame_hei
 	return fmaxf(log2f(pixel / texel), 0.0f);
 }
 
-static CityDrawn draw(const Scene &scene, const View &view, const char *path)
+// A view's camera, before anything is worked out for it.
+static Camera camera_for(const View &view)
 {
 	Camera camera = {};
 	camera.lat = view.lat * APP_DEGREES;
@@ -675,7 +967,21 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path)
 	camera.altitude = view.altitude;
 	camera.tilt = view.tilt * APP_DEGREES;
 	camera.heading = view.heading * APP_DEGREES;
+	return camera;
+}
+
+// Draws a view into a file. With `land`, a view of the land has the ground as the app draws it, standing at the
+// land's heights, the camera on it, and `ground` says what came of that; `on_land` is then the buildings
+// it shows, made on that land.
+static CityDrawn draw(const Scene &scene, const View &view, const char *path, Land *land = nullptr,
+	const City *on_land = nullptr, GroundDrawn *ground = nullptr)
+{
+	Camera camera = camera_for(view);
 	camera_update(&camera, (float)WIDTH / (float)HEIGHT);
+	const bool stands = view.terrain && land;
+	std::vector<TileSeen> seen;
+	if (stands)
+		seen = ground_for(*land, camera, nullptr);
 	const time_t utc = (time_t)(1797940800.0 + (double)view.hours * 3600.0);
 	const Vec3 sun = sun_direction(utc);
 	CloudsLayer layer;
@@ -735,30 +1041,46 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path)
 	if (view.city) {
 		city_colour.resize((size_t)WIDTH * HEIGHT);
 		city_depth.assign((size_t)WIDTH * HEIGHT, 2.0f);
-		city_drawn = draw_city(scene.city, camera, sun, 1.0f, city_colour, city_depth);
+		city_drawn = draw_city(on_land ? *on_land : scene.city, camera, sun, 1.0f, city_colour, city_depth);
 	}
 	const bool under_clouds = camera.height < layer.base;
 
+	// What globe.frag is given, for each thread that draws with it.
+	const auto globe_inputs = [&]() {
+		using namespace glsl::globe_frag;
+		pc.sun = vec4(to_glsl(sun), 0.0f);
+		pc.eye = vec4(eye, 0.0f);
+		pc.clouds = vec4(CLOUDS_SHADOW, clouds_shadow_height(&layer), CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR));
+		pc.fade = vec4(1.0f, camera_low(&camera), 0.0f, 0.0f);
+		pc.field = vec4(0.0f, 0.0f, 0.0f, 0.0f);
+		u_day.levels = u_under.levels = &scene.day;
+		u_day.wraps = u_under.wraps = true;
+		u_day.level = u_under.level = level_for(camera, (float)scene.day[0].width, (float)HEIGHT);
+		u_night.levels = &scene.night;
+		u_night.wraps = true;
+		u_night.level = level_for(camera, (float)scene.night[0].width, (float)HEIGHT);
+		u_cover.cube = &scene.cube;
+		u_cover.level = level_for(camera, 4.0f * (float)CLOUDS_FACE_SIZE, (float)HEIGHT);
+		u_field_before.levels = u_field_after.levels = u_ramp.levels = &scene.none;
+	};
+	// The ground as it stands, into a frame of its own, nearest first by its depth.
+	std::vector<vec3> ground_colour;
+	std::vector<float> ground_depth;
+	if (stands) {
+		ground_colour.resize((size_t)WIDTH * HEIGHT);
+		ground_depth.assign((size_t)WIDTH * HEIGHT, 2.0f);
+		const GroundDrawn drawn = draw_ground(*land, seen, camera, sun, globe_inputs, ground_colour, ground_depth);
+		if (ground)
+			*ground = drawn;
+	}
+	// A building shows where it is nearer than the land.
+	const auto city_shows = [&](size_t at) {
+		return city_depth[at] < 2.0f && (!stands || city_depth[at] <= ground_depth[at]);
+	};
 	std::vector<uint8_t> frame((size_t)WIDTH * HEIGHT * 3);
 #pragma omp parallel for schedule(dynamic, 8)
 	for (int32_t y = 0; y < (int32_t)HEIGHT; y++) {
-		{
-			using namespace glsl::globe_frag;
-			pc.sun = vec4(to_glsl(sun), 0.0f);
-			pc.eye = vec4(eye, 0.0f);
-			pc.clouds = vec4(CLOUDS_SHADOW, clouds_shadow_height(&layer), CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR));
-			pc.fade = vec4(1.0f, camera_low(&camera), 0.0f, 0.0f);
-			pc.field = vec4(0.0f, 0.0f, 0.0f, 0.0f);
-			u_day.levels = u_under.levels = &scene.day;
-			u_day.wraps = u_under.wraps = true;
-			u_day.level = u_under.level = level_for(camera, (float)scene.day[0].width, (float)HEIGHT);
-			u_night.levels = &scene.night;
-			u_night.wraps = true;
-			u_night.level = level_for(camera, (float)scene.night[0].width, (float)HEIGHT);
-			u_cover.cube = &scene.cube;
-			u_cover.level = level_for(camera, 4.0f * (float)CLOUDS_FACE_SIZE, (float)HEIGHT);
-			u_field_before.levels = u_field_after.levels = u_ramp.levels = &scene.none;
-		}
+		globe_inputs();
 		{
 			using namespace glsl::atmo_frag;
 			pc.eye = vec4(eye, 0.0f);
@@ -780,7 +1102,10 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path)
 			vec3 colour = vec3(0.0f, 0.0f, 0.0f);
 			const float toward = glsl::dot(eye, unit);
 			const float miss = glsl::dot(eye, eye) - toward * toward;
-			if (toward < 0.0f && miss < 1.0f) {
+			if (stands) {
+				if (ground_depth[(size_t)y * WIDTH + x] < 2.0f)
+					colour = ground_colour[(size_t)y * WIDTH + x];
+			} else if (toward < 0.0f && miss < 1.0f) {
 				using namespace glsl::globe_frag;
 				const vec3 ground = eye + unit * (-toward - std::sqrt(1.0f - miss));
 				const float lat = std::asin(glsl::clamp(ground.y, -1.0f, 1.0f));
@@ -792,7 +1117,7 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path)
 				colour = o_color.rgb;
 			}
 			const size_t at = (size_t)y * WIDTH + x;
-			if (view.city && !under_clouds && city_depth[at] < 2.0f)
+			if (view.city && !under_clouds && city_shows(at))
 				colour = city_colour[at];
 			{
 				// The clouds over it: their colour is already multiplied by their cover.
@@ -801,7 +1126,7 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path)
 				glsl::over_frag::main();
 				colour = colour * (1.0f - o_color.a) + o_color.rgb;
 			}
-			if (view.city && under_clouds && city_depth[at] < 2.0f)
+			if (view.city && under_clouds && city_shows(at))
 				colour = city_colour[at];
 			{
 				using namespace glsl::atmo_frag;
@@ -833,8 +1158,73 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path)
 	return city_drawn;
 }
 
+// The views of the land as it stands: mountains by a low sun, and the buildings' tile on its own land.
+static std::vector<View> land_views(float city_lat, float city_lon)
+{
+	const float km = 1000.0f / (float)TERRAIN_EARTH_RADIUS_M;
+	return {
+		{ "the Alps from 60 km, looking north, the afternoon sun low", 46.0f, 8.0f, 60.0f * km, 60.0f, 0.0f, 2.5f,
+			false, true },
+		{ "Mont Blanc from 9 km, toward the north-east, in the morning", 45.83f, 6.86f, 9.0f * km, 70.0f, 20.0f,
+			-2.5f, false, true },
+		{ "the Himalaya from 300 km, in the morning", 28.5f, 86.0f, 300.0f * km, 50.0f, 0.0f, -8.5f, false, true },
+		{ "Vienna on its own land from 1,200 m", city_lat, city_lon, 1.2f * km, 60.0f, 300.0f, -1.0f, true, true },
+	};
+}
+
+// preview <folder> [<heights>] draws the frames into a folder, the land's from the tiles of heights in another.
+// preview --wants <heights> draws nothing, and says which tiles of heights the frames want that the folder hasn't,
+// as a file of options for curl: run again once they are fetched, as tiles that arrive can ask for finer ones.
 int main(int argc, char **argv)
 {
+	const bool wants = argc > 2 && strcmp(argv[1], "--wants") == 0;
+	Land land;
+	terrain_init(&land.terrain);
+	land.folder = argc > 2 ? argv[2] : "dem";
+	{
+		const std::vector<uint8_t> bytes = read_file("assets/land_0.png");
+		Image picture;
+		int16_t *heights = NULL;
+		if (!bytes.empty() && image_decode(&picture, bytes.data(), bytes.size(), "assets/land_0.png")) {
+			heights = terrain_decode(picture.argb, picture.width, picture.height);
+			image_free(&picture);
+		}
+		if (!heights || !terrain_put(&land.terrain, terrain_key(0, 0, 0), heights)) {
+			fprintf(stderr, "preview: assets/land_0.png isn't the whole Earth's heights\n");
+			return 1;
+		}
+	}
+	const double pi = 3.14159265358979323846;
+	double sample_lat = 0.0;
+	double sample_lon = 0.0;
+	double sample_width_m = 0.0;
+	city_tile_middle(SAMPLE_X, SAMPLE_Y, &sample_lat, &sample_lon, &sample_width_m);
+	const std::vector<View> lands = land_views((float)(sample_lat * 180.0 / pi), (float)(sample_lon * 180.0 / pi));
+	// The land under the buildings' tile: the ground's own heights at the corners of its finest cells.
+	const double cell = tile_span(TILE_Z_MAX) / TILE_SEGMENTS;
+	int64_t first_row = 0;
+	int64_t first_column = 0;
+	uint32_t ground_rows = 0;
+	uint32_t ground_columns = 0;
+	city_ground_cells(SAMPLE_X, SAMPLE_Y, cell, &first_row, &first_column, &ground_rows, &ground_columns);
+	TerrainKey under[4];
+	const uint32_t under_count =
+		terrain_ground_tiles(first_row, first_column, ground_rows, ground_columns, under, 4);
+	if (wants) {
+		std::vector<TerrainKey> missing;
+		land_load(land, under, under_count, &missing);
+		for (const View &view : lands) {
+			Camera camera = camera_for(view);
+			ground_for(land, camera, &missing);
+		}
+		for (const TerrainKey key : missing) {
+			char url[TERRAIN_NAME_MAX];
+			terrain_url(key, url);
+			printf("url = \"%s\"\noutput = \"%s/%u_%u_%u.png\"\n", url, land.folder.c_str(),
+				(unsigned)terrain_zoom(key), (unsigned)terrain_x(key), (unsigned)terrain_y(key));
+		}
+		return 0;
+	}
 	const char *const folder = argc > 1 ? argv[1] : ".";
 	Scene scene;
 	if (!load_map("assets/earth_day.jpg", scene.day) || !load_map("assets/earth_night.jpg", scene.night)) {
@@ -863,7 +1253,6 @@ int main(int argc, char **argv)
 	clouds_noise(scene.noise.data());
 
 	// The buildings: the tile of them the build's checks use, made into a mesh as the app makes one.
-	enum { SAMPLE_X = 8937, SAMPLE_Y = 5681 };
 	const std::vector<uint8_t> packed = read_file("tests/osm_sample.pbf.gz");
 	uint8_t *tile = NULL;
 	size_t tile_bytes = 0;
@@ -974,6 +1363,49 @@ int main(int argc, char **argv)
 			all_shown ? "PASS" : "FAIL");
 		failed = failed || !all_shown;
 		city_mesh_free(&sloped.mesh);
+	}
+	// The land as it stands, drawn as the app draws the ground, and the buildings' tile made on its own land.
+	{
+		City on_land = {};
+		on_land.lat = scene.city.lat;
+		on_land.lon = scene.city.lon;
+		land_load(land, under, under_count, nullptr);
+		static float heights[CITY_GROUND_SIDE * CITY_GROUND_SIDE];
+		const uint32_t land_zoom =
+			terrain_ground(&land.terrain, first_row, first_column, ground_rows, ground_columns, heights);
+		CityGround city_ground = {};
+		city_ground.heights = heights;
+		city_ground.rows = ground_rows;
+		city_ground.columns = ground_columns;
+		city_ground.north = pi / 2.0 - (double)first_row * cell;
+		city_ground.west = -pi + (double)first_column * cell;
+		city_ground.cell = cell;
+		const bool made = city_mesh_make(&on_land.mesh, tile, tile_bytes, SAMPLE_X, SAMPLE_Y, &city_ground, why);
+		printf("preview: Vienna's buildings stand on land %.0f m high at their tile's middle, from %.0f m to %.0f m "
+			"about it, by heights of zoom %u\n", made ? (double)on_land.mesh.ground_m : 0.0,
+			made ? (double)on_land.mesh.lowest_m : 0.0, made ? (double)on_land.mesh.highest_m : 0.0,
+			(unsigned)land_zoom);
+		const size_t before = sizeof views / sizeof views[0] + sizeof city_views / sizeof city_views[0];
+		for (size_t i = 0; i < lands.size(); i++) {
+			char path[512];
+			snprintf(path, sizeof path, "%s/preview_%u.jpg", folder, (unsigned)(i + before));
+			GroundDrawn ground = { 1e9, 0, 0, 0.0f };
+			const CityDrawn drawn = draw(scene, lands[i], path, &land, made ? &on_land : nullptr, &ground);
+			// A test: tile.vert, with the constants the app gives it and a relief in its second stream, puts
+			// every vertex of the ground where the land has it.
+			const bool placed = ground.in_frame > 1000 && ground.worst_pixels < 0.5;
+			printf("%s: preview: tile.vert puts the ground's vertices where the land has them: %s: %u of them in "
+				"%u patches, to %.2f pixels, the land up to %.0f m\n", placed ? "PASS" : "FAIL", lands[i].name,
+				(unsigned)ground.in_frame, (unsigned)ground.patches, ground.worst_pixels, (double)ground.highest_m);
+			failed = failed || !placed;
+			if (lands[i].city) {
+				const bool stood = made && drawn.in_frame > 1000 && drawn.worst_pixels < 1.0;
+				printf("%s: preview: city.vert puts the buildings where their own land has them, to a pixel: %s\n",
+					stood ? "PASS" : "FAIL", lands[i].name);
+				failed = failed || !stood;
+			}
+		}
+		city_mesh_free(&on_land.mesh);
 	}
 	free(tile);
 	city_mesh_free(&scene.city.mesh);

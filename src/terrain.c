@@ -345,6 +345,22 @@ void terrain_relief_vertex(const uint32_t *words, float *lift, float *slope_east
 	*slope_north = (float)(int16_t)(words[1] & 0xFFFF) / TERRAIN_SLOPE_STEPS;
 }
 
+// How much the ground's light makes of the land's slopes: as they are within RELIEF_NEAR of the camera, in Earth
+// radii, 16 km, and past it more by this power of how many times further, as far ground is drawn with fewer
+// vertices, which smooth its slopes away: from space a mountain range's are a few hundredths.
+static const float RELIEF_SLOPE = 1.0f;
+static const float RELIEF_NEAR = 0.0025f;
+static const float RELIEF_POWER = 0.4f;
+
+void terrain_lit(const float sun[3], bool plain, float constants[TERRAIN_LIT_CONSTANTS])
+{
+	const float lit[TERRAIN_LIT_CONSTANTS] = {
+		sun[0], sun[1], sun[2], 1.0f / (TERRAIN_HEIGHT_STEPS * (float)TERRAIN_EARTH_RADIUS_M),
+		plain ? 0.0f : RELIEF_SLOPE / TERRAIN_SLOPE_STEPS, 1.0f / RELIEF_NEAR, RELIEF_POWER, 0.0f,
+	};
+	memcpy(constants, lit, sizeof lit);
+}
+
 // The tiles of the patch's zoom that its grid, with the cell more all round it, takes heights from: columns x[0]
 // to x[1], going east and round past 180 if x[1] is the lesser, and rows y[0] to y[1].
 static uint32_t tiles_under(TileKey patch, uint32_t x[2], uint32_t y[2])
