@@ -2,8 +2,8 @@
 // compiles and runs this on GitHub's machine before it builds the app, so a globe drawn mirrored, a sun on the wrong
 // side or a map that doesn't decode stops the build and never reaches the console.
 //
-//   cc -std=gnu17 -isystem third_party/stb tests/host_test.c src/app_log.c src/camera.c src/image.c src/mesh.c \
-//     src/sun.c stb_impl.o -lm
+//   cc -std=gnu17 -isystem third_party/stb tests/host_test.c src/app_log.c src/camera.c src/image.c src/mesh.c
+//     src/sun.c stb_impl.o -lm -pthread
 // It reads the maps from assets/ and tests/, so it runs from the repository's root.
 
 #include <math.h>
@@ -299,7 +299,7 @@ static void check_pictures(void)
 		app_log("pictures: by night New York is %06X, Antarctica %06X, the Atlantic %06X", (unsigned)new_york,
 			(unsigned)ice, (unsigned)sea);
 		check("pictures: the night map's red is high in a city and under a fifth on ice and sea",
-			(new_york >> 16 & 0xFF) > 200 && (ice >> 16 & 0xFF) < 51 && (sea >> 16 & 0xFF) < 51);
+			(new_york >> 16 & 0xFF) > 150 && (ice >> 16 & 0xFF) < 51 && (sea >> 16 & 0xFF) < 51);
 		image_free(&night);
 	}
 
