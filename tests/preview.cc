@@ -128,6 +128,7 @@ struct vec4 {
 inline vec2 operator+(vec2 a, vec2 b) { return vec2(a.x + b.x, a.y + b.y); }
 inline vec2 operator-(vec2 a, vec2 b) { return vec2(a.x - b.x, a.y - b.y); }
 inline vec2 operator*(vec2 a, float s) { return vec2(a.x * s, a.y * s); }
+inline vec2 operator*(vec2 a, vec2 b) { return vec2(a.x * b.x, a.y * b.y); }
 inline vec3 operator+(vec3 a, vec3 b) { return vec3(a.x + b.x, a.y + b.y, a.z + b.z); }
 inline vec3 operator-(vec3 a, vec3 b) { return vec3(a.x - b.x, a.y - b.y, a.z - b.z); }
 inline vec3 operator-(vec3 a) { return vec3(-a.x, -a.y, -a.z); }
@@ -499,6 +500,8 @@ static void draw(const Scene &scene, const View &view, const char *path)
 			using namespace glsl::atmo_frag;
 			pc.eye = vec4(eye, 0.0f);
 			pc.sun = vec4(to_glsl(sun), 0.95f);
+			pc.clouds = vec4(1.0f / (float)WIDTH, 1.0f / (float)HEIGHT, clouds_hide_air(&layer, camera.height), 0.0f);
+			u_clouds.levels = &clouds_picture;
 		}
 		glsl::over_frag::u_picture.levels = &clouds_picture;
 		glsl::over_frag::pc.reach =
@@ -508,6 +511,7 @@ static void draw(const Scene &scene, const View &view, const char *path)
 			const float cx = ((float)x + 0.5f) / (float)WIDTH * 2.0f - 1.0f;
 			const float cy = 1.0f - ((float)y + 0.5f) / (float)HEIGHT * 2.0f;
 			const vec3 ray = forward + right * cx + up * cy;
+			glsl::gl_FragCoord = vec4((float)x + 0.5f, (float)y + 0.5f, 0.0f, 1.0f);
 			const vec3 unit = glsl::normalize(ray);
 			// Space, or the ground where the ray meets the sphere.
 			vec3 colour = vec3(0.0f, 0.0f, 0.0f);

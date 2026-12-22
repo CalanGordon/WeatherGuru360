@@ -24,9 +24,10 @@ enum {
 };
 
 // The map's value where the sky is clear, and where the cloud is full: it is infrared, brighter the colder, and
-// clear ground and sea read from about 0.2 in the tropics to 0.45 where it is cold.
-#define CLOUDS_CLEAR 0.40f
-#define CLOUDS_FULL 0.86f
+// clear ground and sea read from about 0.2 in the tropics to 0.45 where it is cold. Only where the map is white is
+// the cloud taken as full, so of two clouds the colder, which is the higher, stands the higher here too.
+#define CLOUDS_CLEAR 0.36f
+#define CLOUDS_FULL 1.00f
 // How much of the sunlight full cloud keeps from the ground under it.
 #define CLOUDS_SHADOW 0.55f
 
@@ -80,6 +81,9 @@ typedef struct {
 void clouds_layer(float camera_height, CloudsLayer *layer);
 // How high above the ground the clouds are taken to be for the shadows they throw on it.
 float clouds_shadow_height(const CloudsLayer *layer);
+// How much of the air's glow the clouds hide where they cover the frame, for a camera at a height: all of it from
+// under their top, as most of the air a ray goes through is then behind them, and none from twice as high.
+float clouds_hide_air(const CloudsLayer *layer, float camera_height);
 // The part of a width by height frame the layer can show in, for a camera outside it: rect holds its left, top,
 // width and height in pixels. False if none of the layer is in the frame.
 bool clouds_bounds(const CloudsLayer *layer, const Camera *camera, uint32_t width, uint32_t height, uint32_t rect[4]);

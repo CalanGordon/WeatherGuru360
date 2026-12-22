@@ -1110,6 +1110,9 @@ static void check_clouds(void)
 	check("clouds: crisp cloud is thicker than soft, stops shorter, and needs more of the map's value",
 		low.crisp[3] > 4.0f * low.soft[3] && low.crisp[2] > low.soft[2] && low.crisp[0] > 0.1f && low.soft[0] == 0.0f &&
 			far.crisp[3] == low.crisp[3] && low.amount > 0.1f && low.frequency > 10.0f);
+	check("clouds: from under their top they hide the air behind them, and from far over it none of it",
+		clouds_hide_air(&low, low.top * 0.5f) == 1.0f && clouds_hide_air(&low, low.top * 1.5f) > 0.4f &&
+			clouds_hide_air(&low, low.top * 1.5f) < 0.6f && clouds_hide_air(&far, 3.0f) == 0.0f);
 	check("clouds: their shadows fall from inside the layer",
 		clouds_shadow_height(&far) > far.base && clouds_shadow_height(&far) < far.top);
 

@@ -40,9 +40,9 @@ layout(push_constant) uniform Push {
 // The map's finest texels along an Earth radius: 1024 to a quarter of the way round.
 const float TEXELS = 652.0;
 // What a step can show, by its length in Earth radii, or a pixel's width there if that is more: all of the
-// billows under 3 km and none of them past 9, and from 3 km to 14 the cloud goes from crisp to soft.
-const float SHOWS_ALL = 1.5;
-const float SHOWS_PER_LENGTH = 1062.0;
+// billows under 2 km and none of them past 7, and from 3 km to 14 the cloud goes from crisp to soft.
+const float SHOWS_ALL = 1.4;
+const float SHOWS_PER_LENGTH = 1274.0;
 const float SOFT_PER_LENGTH = 579.0;
 const float SOFT_FROM = 0.27;
 
@@ -84,7 +84,7 @@ void main()
 	float facing = max(dot(ray, pc.sun.xyz), 0.0);
 	facing = facing * facing;
 	vec3 sunlight = mix(vec3(1.0, 0.97, 0.92), vec3(1.0, 0.50, 0.26), dusk) *
-		(0.78 * daylight * (1.0 + 1.4 * facing * facing * facing));
+		(0.70 * daylight * (1.0 + 1.4 * facing * facing * facing));
 	vec3 skylight = mix(vec3(0.016, 0.020, 0.032), vec3(0.50, 0.60, 0.76), daylight);
 
 	// The map is read at the level whose texels are as large as a pixel is there, or as half a step's way over the
@@ -108,8 +108,7 @@ void main()
 	// time, so the steps show neither as bands nor as grain.
 	float across = fract(floor(gl_FragCoord.x) * 0.5) * 2.0;
 	float down = fract(floor(gl_FragCoord.y) * 0.5) * 2.0;
-	float grain = (2.0 * across + 3.0 * down - 4.0 * across * down +
-		fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) * 0.25;
+	float grain = (2.0 * across + 3.0 * down - 4.0 * across * down + 0.5) * 0.25;
 	// How much of the layer's thickness a step of the average length goes through.
 	float through = stride * pc.shell.w;
 	vec3 colour = vec3(0.0, 0.0, 0.0);
@@ -138,7 +137,9 @@ void main()
 		float lit = 0.25 +
 			0.75 * exp(-6.5 * clamp(deep + gains + (sunward - billow) * shows - form.y * rises, 0.0, 0.4));
 		float covers = 1.0 - exp(-cloud * through * longer * form.w);
-		colour += (sunlight * (lit * (0.5 + 0.5 * height)) + skylight * (0.30 + 0.45 * height)) * (covers * clear);
+		// A cloud is lighter toward its top, and its billows' crowns lighter than the folds between them.
+		colour += (sunlight * (lit * (0.5 + 0.5 * height + 0.5 * (billow - 0.5) * shows)) +
+			skylight * (0.18 + 0.25 * height)) * (covers * clear);
 		clear *= 1.0 - covers;
 	}
 	o_color = vec4(colour, 1.0 - clear) * pc.eye.w;

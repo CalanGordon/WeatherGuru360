@@ -6,11 +6,16 @@
 // tests/preview.cc compiles this file as C++ and draws with it, so it keeps to what GLSL and C++ both take.
 layout(location = 0) in vec3 v_ray;
 layout(location = 0) out vec4 o_color;
+layout(set = 0, binding = 0) uniform sampler2D u_clouds;
 layout(push_constant) uniform Push {
 	// xyz: where the camera is.
 	vec4 eye;
 	// xyz: the unit vector to the sun. w: how strong the glow is.
 	vec4 sun;
+	// xy: 1 over the frame's width and height in pixels. z: how much of the air the clouds hide where they cover
+	// the frame: all of it from under their top, as most of the air a ray goes through is then behind them, and
+	// none from far over it.
+	vec4 clouds;
 } pc;
 
 void main()
@@ -42,5 +47,6 @@ void main()
 	// Brighter looking toward the sun, as air scatters most light forward.
 	float forward = max(dot(ray, pc.sun.xyz), 0.0);
 	float glow = haze * halo * thin * lit * (1.0 + 1.5 * forward * forward) * pc.sun.w;
-	o_color = vec4(air * glow, 1.0);
+	float hidden = texture(u_clouds, gl_FragCoord.xy * pc.clouds.xy).a * pc.clouds.z;
+	o_color = vec4(air * (glow * (1.0 - hidden)), 1.0);
 }

@@ -16,8 +16,8 @@ static const float TALLEST = 4.0f;
 static const float NOISE_FREQUENCY = 64.0f;
 static const float NOISE_AMOUNT = 0.60f;
 // The two forms of cloud (CloudsLayer in clouds.h): none under a value, the rise, the sharpness, the depth.
-static const float CRISP[4] = { 0.28f, 0.62f, 8.0f, 40.0f };
-static const float SOFT[4] = { 0.0f, 0.90f, 3.0f, 5.0f };
+static const float CRISP[4] = { 0.22f, 0.62f, 8.0f, 40.0f };
+static const float SOFT[4] = { 0.0f, 0.90f, 3.0f, 7.0f };
 // Where no satellite sees, the mosaic is white: past about 72 degrees of latitude, and at times a sector short of
 // that. Cloud tops that cold aren't found so far from the equator, so white poleward of this latitude and at
 // least this bright is dropped, with the pixels within this many of it, which the JPEG smeared.
@@ -227,7 +227,7 @@ void clouds_noise(uint8_t *values)
 				const float large = 1.0f - fminf(nearest_point(x, y, z, 4, 1), 1.0f);
 				const float lesser = 1.0f - fminf(nearest_point(x, y, z, 8, 2), 1.0f);
 				const float least_of = 1.0f - fminf(nearest_point(x, y, z, 16, 3), 1.0f);
-				const float value = 0.55f * large + 0.30f * lesser + 0.15f * least_of;
+				const float value = 0.58f * large + 0.30f * lesser + 0.12f * least_of;
 				billows[(k * side + j) * side + i] = value;
 				least = fminf(least, value);
 				most = fmaxf(most, value);
@@ -248,6 +248,11 @@ void clouds_layer(float camera_height, CloudsLayer *layer)
 	layer->light_reach = (layer->top - layer->base) * 0.30f;
 	memcpy(layer->crisp, CRISP, sizeof layer->crisp);
 	memcpy(layer->soft, SOFT, sizeof layer->soft);
+}
+
+float clouds_hide_air(const CloudsLayer *layer, float camera_height)
+{
+	return fminf(fmaxf(2.0f - camera_height / layer->top, 0.0f), 1.0f);
 }
 
 float clouds_shadow_height(const CloudsLayer *layer)

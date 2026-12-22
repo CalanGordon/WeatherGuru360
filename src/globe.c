@@ -95,7 +95,7 @@ static const float CHECK_ALTITUDE = 2.2f;
 static const float CHECK_STEP = 6.0f * APP_DEGREES;
 static const float CHECK_ABOUT = 1.5f * APP_DEGREES;
 static const float CHECK_MARGIN = 0.03f;
-static const float CHECK_THICK = 0.66f;
+static const float CHECK_THICK = 0.72f;
 static const float CHECK_INSIDE_ALTITUDE = 0.002f;
 static const float CHECK_INSIDE_TILT = 70.0f * APP_DEGREES;
 // The air's glow.
@@ -780,11 +780,16 @@ static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, cons
 	xsdk_gpu_set_depth_stencil(&globe->depth_off);
 }
 
-static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun)
+static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun, const GlobeFrame *frame)
 {
+	// Where the clouds cover the frame, they hide the air behind them: their frame says where, if it was drawn.
+	CloudsLayer layer;
+	clouds_layer(camera->height, &layer);
+	const bool clouds = clouds_shown(globe, frame) > 0.0f;
 	const float pixel_constants[ATMO_FRAG_PUSH_REGISTERS * 4] = {
 		camera->eye.x, camera->eye.y, camera->eye.z, 0.0f,
 		sun.x, sun.y, sun.z, AIR_STRENGTH,
+		1.0f / frame->width, 1.0f / frame->height, clouds ? clouds_hide_air(&layer, camera->height) : 0.0f, 0.0f,
 	};
 	xsdk_gpu_set_blend(&globe->blend_add);
 	xsdk_gpu_set_shaders(&globe->atmo_vertex, &globe->atmo_pixel);
@@ -792,6 +797,8 @@ static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun)
 	xsdk_built_shader_set_literals(&atmo_frag);
 	set_rays(camera);
 	xsdk_gpu_set_pixel_constants(ATMO_FRAG_PUSH, pixel_constants, ATMO_FRAG_PUSH_REGISTERS);
+	xsdk_gpu_set_texture(
+		ATMO_FRAG_SAMPLER_0_0, clouds ? &globe->clouds_frame : &globe->night, &globe->frame_sampler);
 	xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->quad_vertices), QUAD_VERTICES_BYTES);
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
 }
@@ -902,7 +909,7 @@ void globe_draw(const Globe *globe, const Camera *camera, const GlobeFrame *fram
 	if (clouds_shown(globe, frame) > 0.0f)
 		draw_clouds_over(globe);
 	if (!frame->plain)
-		draw_air(globe, camera, sun);
+		draw_air(globe, camera, sun, frame);
 	draw_legend(globe, frame);
 }
 
