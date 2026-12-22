@@ -65,7 +65,7 @@ enum {
 _Static_assert(TILE_VERT_PUSH_REGISTERS == 9, "tile.vert's push constants are one mat4 and five vec4");
 _Static_assert(GLOBE_FRAG_PUSH_REGISTERS == 5, "globe.frag's push constants are five vec4");
 _Static_assert(ATMO_VERT_PUSH_REGISTERS == 3, "atmo.vert's push constants are three vec4");
-_Static_assert(ATMO_FRAG_PUSH_REGISTERS == 2, "atmo.frag's push constants are two vec4");
+_Static_assert(ATMO_FRAG_PUSH_REGISTERS == 3, "atmo.frag's push constants are three vec4");
 _Static_assert(STAR_VERT_PUSH_REGISTERS == 4, "star.vert's push constants are one mat4");
 _Static_assert(BAR_VERT_PUSH_REGISTERS == 1 && BAR_FRAG_PUSH_REGISTERS == 1, "the bar's shaders take a vec4 each");
 _Static_assert(CLOUD_FRAG_PUSH_REGISTERS * 4 == CLOUDS_CONSTANTS, "cloud.frag's push constants are clouds.h's");
