@@ -49,7 +49,8 @@ to be agreed with the user first.
 
 A live globe: the Earth as it is now, with the sun, the night's city lights, the stars and the air where they really
 are, the clouds as the weather satellites see them this hour, a layer of the air with depth to it, and the ground
-in satellite tiles that sharpen as the camera comes down, to 10 m a pixel, with the buildings of the place
+in satellite tiles that sharpen as the camera comes down, to 10 m a pixel, standing up at the land's real
+heights, mountains and valleys, with the buildings of the place
 standing on it from a few kilometres up, and over it the forecast for the next 48 hours: temperature, humidity
 or rain. The graphics are the point of it.
 
@@ -69,6 +70,16 @@ or rain. The graphics are the point of it.
   `src/tile_loader.c` fetches them on four threads, from `cache/s2/` beside the `.xex` or from EOX.
   `src/files.c` reads and keeps the files of both caches, and asks whether one is there before it opens it,
   as xsdk logs every open that fails.
+- `src/terrain.c`: the land's heights, with no xsdk call in it: Mapzen's Terrain Tiles as Amazon keeps them,
+  PNGs whose colours are metres; the height at a place; and a patch's relief, for each vertex of the ground's
+  grid its height and its slope. `src/shaders/tile.vert` takes the relief in a second stream, lifts the vertex
+  off the sphere by it and has `globe.frag` light the slope by the sun. Patches of a level give the vertices
+  they share the same numbers, so the ground has no cracks. `src/terrain_loader.c` fetches the tiles on two
+  threads, from `cache/dem/` beside the `.xex` or from Amazon, with the whole Earth's built in
+  (`assets/land_0.png`). `src/globe.c` holds the reliefs in one block of GPU memory and makes a few a frame,
+  a patch drawn level at its land's height until its own is made; `src/tiles.c` draws a tile only if its land,
+  as high as it stands, reaches the view; and `src/camera.c` stands the camera on the land it looks at, over
+  the land under it.
 - `src/city.c`: the buildings, with no xsdk call in it: a place's vector tile from OpenFreeMap (a protobuf of
   OpenStreetMap's outlines and heights) made into a mesh of walls and roofs, each roof with its courtyards cut
   out of it, the tiles near a place, and the
@@ -78,6 +89,9 @@ or rain. The graphics are the point of it.
   `src/shaders/city.vert` and `city.frag`: each from its
   tile's middle, as the ground is drawn from the camera, with windows that mirror the sky by day and are lit
   by night. A part holds buildings that stand together, and only the parts the view has any of are drawn.
+  Each building stands on the land: `src/city_loader.c` waits for the heights under a tile, the ground's own
+  at the corners of its finest cells, and `src/city.c` puts a roof at its height over the land between its
+  outline's corners and each wall's foot a little under the land at its own corner.
 - `src/http.c`: libcurl for every thread that asks the network anything. `src/net.c`: a thread that asks the time
   over plain HTTP and fetches the clouds over HTTPS, so no frame waits for the network. `src/threads.c` puts each
   thread on a core. `src/image.c` decodes pictures with stb (`third_party/stb`).
@@ -87,7 +101,8 @@ or rain. The graphics are the point of it.
   (`src/gzip.c`), and again when the next three hours start. `src/globe.c` holds each step as a texture and
   `src/shaders/globe.frag` paints the field between the two steps about the moment shown.
 - `src/shot.c`: screenshots, written beside the `.xex` (see "The console is the real test").
-- `assets/`: the day and night maps built into the `.xex` with `#embed`; `assets/README.md` says where each came from
+- `assets/`: the day and night maps and the whole Earth's heights, built into the `.xex` with `#embed`;
+  `assets/README.md` says where each came from
   and whom to credit. Anything the app shows from someone else's data is credited on screen and in `NOTICES.txt`.
 - `tests/host_test.c`: checks of everything that needs no console, compiled and run by the build on GitHub's own
   machine before the app is built, with a sample of the forecast server's answer beside it. Code that touches no
@@ -96,8 +111,12 @@ or rain. The graphics are the point of it.
   the build publishes them beside the `.xex` (see "The console is the real test"). The buildings it draws as
   the console does, triangle by triangle, from the tile `tests/osm_sample.pbf.gz`, and fails the build if
   `city.vert` puts a vertex anywhere but where the sphere has its place, or if a part left undrawn as out of
-  the view has a vertex in the frame. The shaders it takes, `cloud.frag`,
-  `globe.frag`, `atmo.frag`, `over.frag`, `city.vert` and `city.frag`, keep to what GLSL and C++ both take:
+  the view has a vertex in the frame. The land it draws as the console does too, in frames of its own: each
+  patch through `tile.vert` with its relief, from the tiles of heights the build fetches for those frames
+  (`preview --wants` says which), and it fails the build if `tile.vert` puts a vertex anywhere but where the
+  land has it. The shaders it takes, `cloud.frag`,
+  `globe.frag`, `atmo.frag`, `over.frag`, `tile.vert`, `city.vert` and `city.frag`, keep to what GLSL and C++
+  both take:
   of swizzles only `.xy`, `.zw`, `.xyz` and `.rgb`, read and never stored to.
 
 ### What this app adds to the build
@@ -111,7 +130,11 @@ The template's toolchain release holds neither glslang nor an HTTPS library, and
   gathered, with curl's headers and Mozilla's certificate roots, in `/opt/xsdk/cache/deps`, which the app's
   `CMakeLists.txt` takes as `APP_DEPS`.
 
-Each is pinned to one commit in `build.yml`'s `env` and kept in the Actions cache, so only the first build after a
+- **The heights of the land the previews show**, a few megabytes of Terrain Tiles fetched from Amazon as the
+  app fetches them, and kept in the Actions cache from one build to the next.
+
+The first two are each pinned to one commit in `build.yml`'s `env` and kept in the Actions cache, so only the
+first build after a
 pin changes pays for it, a few minutes. Nothing of this is in the template, and none of it is ever built on the Mac.
 
 ### What the console has taught so far
