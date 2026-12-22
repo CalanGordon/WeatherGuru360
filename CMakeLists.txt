@@ -22,6 +22,7 @@ add_executable(app
 	src/app_log.c
 	src/assets.c
 	src/camera.c
+	src/clouds.c
 	src/files.c
 	src/forecast.c
 	src/globe.c
@@ -63,11 +64,13 @@ xsdk_add_shaders(app
 	src/shaders/atmo.vert
 	src/shaders/bar.frag
 	src/shaders/bar.vert
+	src/shaders/cloud.frag
 	src/shaders/globe.frag
+	src/shaders/over.frag
 	src/shaders/star.frag
 	src/shaders/star.vert
 	src/shaders/tile.vert
 )
 
 # A title ID of its own, "WG36", keeps the app apart from other titles on the dashboard.
-xsdk_add_xex(app TITLE_ID 0x57473336 NAME "WeatherGuru 360" VERSION 0.3.0.0)
+xsdk_add_xex(app TITLE_ID 0x57473336 NAME "WeatherGuru 360" VERSION 0.4.0.0)

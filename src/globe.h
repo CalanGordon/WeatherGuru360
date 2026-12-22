@@ -9,6 +9,7 @@
 #include <time.h>
 
 #include "camera.h"
+#include "clouds.h"
 #include "image.h"
 #include "tiles.h"
 #include "weather.h"
@@ -21,6 +22,9 @@ enum {
 	// The forecast's colours are one texture: a band of rows for each field, and one to spare.
 	GLOBE_RAMP_BANDS = 4,
 	GLOBE_RAMP_BAND_ROWS = 8,
+	// The clouds are drawn into a frame of their own, a quarter of the screen's pixels, and laid over the ground.
+	GLOBE_CLOUDS_WIDTH = 640,
+	GLOBE_CLOUDS_HEIGHT = 360,
 };
 
 // A field of the forecast as textures: a map for each of its steps.
@@ -44,17 +48,27 @@ typedef struct {
 	XsdkShader star_pixel;
 	XsdkShader bar_vertex;
 	XsdkShader bar_pixel;
+	XsdkShader cloud_pixel;
+	XsdkShader over_pixel;
 	XsdkTexture day;
 	XsdkTexture night;
-	XsdkTexture clouds;
+	// The clouds: the satellites' map on a cube, the noise that gives them billows, and the frame they are drawn
+	// into, which is then a texture.
+	XsdkTexture cover;
+	XsdkTexture noise;
+	XsdkTexture clouds_frame;
 	XsdkTexture ramp;
 	XsdkSamplerState map_sampler;
 	XsdkSamplerState tile_sampler;
 	XsdkSamplerState ramp_sampler;
+	XsdkSamplerState cover_sampler;
+	XsdkSamplerState noise_sampler;
+	XsdkSamplerState frame_sampler;
 	XsdkDepthStencilState depth_on;
 	XsdkDepthStencilState depth_off;
 	XsdkBlendState blend_add;
 	XsdkBlendState blend_over;
+	XsdkBlendState blend_cover;
 	// Each level's patch mesh, then the indices they share.
 	volatile uint32_t *tile_meshes;
 	volatile uint32_t *star_vertices;
@@ -82,6 +96,10 @@ typedef struct {
 	double take_seconds;
 	// A small copy of the day map, for the app's check of what it drew.
 	Image day_small;
+	// Where in eDRAM the clouds' frame is drawn, past the screen's own frame and its depth, and how many tiles it
+	// takes; none if eDRAM has no room for it, and then no clouds are drawn.
+	uint32_t clouds_tile;
+	uint32_t clouds_tiles;
 	// How much of the clouds shows, 0 until a clouds map arrives, then rising to 1.
 	float cloud_amount;
 	bool has_clouds;
@@ -104,20 +122,49 @@ typedef struct {
 	// Where the field's colours are drawn as a bar, in pixels from the frame's top left: x, y, width and height.
 	// No bar with no width.
 	float legend[4];
+	// How much of the clouds shows, 0 to 1: the app's to turn off.
+	float clouds;
 } GlobeFrame;
 
 // Loads the shaders, builds the meshes and decodes the maps built into the .xex into textures. The GPU open; drawing
 // thread. False, with the reason logged, if anything fails.
 bool globe_create(Globe *globe);
+// Once the display's size is known: makes the frame the clouds are drawn into, which lies past the display's own in
+// eDRAM. Drawing thread. False if its texture can't be made; where eDRAM has no room for it, true, and no clouds
+// are drawn.
+bool globe_make_clouds_frame(Globe *globe, uint32_t width, uint32_t height);
 // Before a frame is drawn: chooses the patches of ground the camera sees, makes textures of the tiles and of the
 // forecast's maps that have arrived, and asks for the tiles still wanted. Drawing thread.
 void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame);
-// Draws the frame into the target that's set: the stars, the ground, the air, then the forecast's bar of colours.
-// Drawing thread. It leaves the depth test off.
+// Draws the frame's clouds into their own frame and makes a texture of it, for globe_draw to lay over the ground.
+// Before the frame's own target is set: it sets another, and resolves it. Drawing thread.
+void globe_draw_clouds(const Globe *globe, const Camera *camera, const GlobeFrame *frame);
+// Draws the frame into the target that's set: the stars, the ground, the clouds over it, the air, then the
+// forecast's bar of colours. Drawing thread. It leaves the depth test off.
 void globe_draw(const Globe *globe, const Camera *camera, const GlobeFrame *frame);
-// Takes a new clouds map: a picture of the whole Earth, brighter the higher the cloud. Drawing thread; it waits for the
-// GPU to finish with the old one.
-bool globe_set_clouds(Globe *globe, const Gray *clouds);
+// Takes a new map of the clouds, on a cube. Drawing thread; it waits for the GPU to finish with the old one.
+bool globe_set_clouds(Globe *globe, const CloudsCube *clouds);
+// What globe_check_clouds found of the clouds drawn from far out over the equator.
+typedef struct {
+	// The longitude it looked from over, radians.
+	float lon;
+	// The places looked at where the map is thick with cloud all about, and how many of them the frame covers;
+	// those where the map is clear all about, and how many of them the frame leaves clear.
+	uint32_t thick;
+	uint32_t thick_covered;
+	uint32_t clear;
+	uint32_t clear_left;
+	// The cover in the frame's corner, off the Earth: 0 for none, to 255.
+	uint32_t corner;
+	// The milliseconds the GPU takes over a frame's clouds from there, and from inside the layer.
+	float far_ms;
+	float near_ms;
+} GlobeCloudsCheck;
+// Draws the clouds, all of them showing, from far out over the equator, where the map has both thick cloud and
+// clear sky, and reads their frame back against the map; then times a few frames of them. Drawing thread,
+// between frames: it waits for the GPU several times. False, with the reason logged, if the frame can't be
+// drawn or read.
+bool globe_check_clouds(const Globe *globe, const CloudsCube *clouds, time_t utc, GlobeCloudsCheck *found);
 // Whether every step of a field of the forecast is a texture, so the field can be shown, and the moments its steps
 // run between.
 bool globe_field_ready(const Globe *globe, ForecastField field);

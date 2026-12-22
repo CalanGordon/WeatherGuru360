@@ -10,3 +10,5 @@ out/
 
 # Screenshots mac/shots.sh fetched from the console.
 shots/
+# The frames mac/previews.sh fetched from the latest build.
+previews/

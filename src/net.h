@@ -7,16 +7,16 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "image.h"
+#include "clouds.h"
 
 // Starts the network thread. Once, after http_start.
 void net_start(void);
 // After http_stop: waits a few seconds for the thread to end. False if it is still inside a name lookup, and so left
 // to the title's exit: libcurl must then be left as it is too.
 bool net_stop(void);
-// A clouds map that has arrived since the last call: a picture of the whole Earth, longitude 180 west at its left
-// edge, brighter the colder and so the higher the cloud top, and 0 where no satellite sees. The caller frees it.
-bool net_take_clouds(Gray *clouds);
+// The clouds that have arrived since the last call: the satellites' map of the whole Earth, brighter the colder and
+// so the higher the cloud top, and 0 where no satellite sees, wrapped onto a cube. The caller frees it.
+bool net_take_clouds(CloudsCube *clouds);
 // Seconds to add to the console's clock for the true time, from the network's own; 0 until it has been heard, and
 // where the two agree to within a minute.
 double net_clock_correction(void);

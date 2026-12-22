@@ -48,7 +48,7 @@ enum {
 // What the drawing thread reads, under the lock. The lock is never destroyed (xsdk:docs/PITFALLS.md, "A mutex locked
 // after it's freed").
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static Gray waiting_clouds;
+static CloudsCube waiting_clouds;
 static bool clouds_waiting;
 static double clock_correction;
 static char status_line[STATUS_MAX] = "Network: starting";
@@ -137,8 +137,19 @@ static bool fetch_clouds(CURL *curl, char shown[HTTP_HEADER_MAX], bool first)
 	(void)gray_drop_near_white(&clouds, clouds.height - rows, rows, UNSEEN_WHITE, UNSEEN_REACH);
 	struct timespec end;
 	clock_gettime(CLOCK_MONOTONIC, &end);
-	app_log("net: the clouds map is %ux%u, decoded and cleaned in %.2f s", (unsigned)clouds.width,
-		(unsigned)clouds.height, (double)(end.tv_sec - start.tv_sec) + (double)(end.tv_nsec - start.tv_nsec) / 1e9);
+	const double cleaned = (double)(end.tv_sec - start.tv_sec) + (double)(end.tv_nsec - start.tv_nsec) / 1e9;
+	// Onto a cube, which the shaders look up by direction.
+	CloudsCube cube;
+	const bool wrapped = clouds_cube_make(&cube, &clouds);
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	app_log("net: the clouds map is %ux%u, decoded and cleaned in %.2f s, and wrapped onto a cube in %.2f s",
+		(unsigned)clouds.width, (unsigned)clouds.height, cleaned,
+		(double)(start.tv_sec - end.tv_sec) + (double)(start.tv_nsec - end.tv_nsec) / 1e9);
+	gray_free(&clouds);
+	if (!wrapped) {
+		set_status("Clouds: no memory for NOAA's map");
+		return false;
+	}
 
 	// The header reads "99 Default value used: time=2026-12-22T11:00:00.000Z ISO8601 (...)".
 	const char *const time_at = strstr(answer.warning, "time=");
@@ -149,8 +160,8 @@ static bool fetch_clouds(CURL *curl, char shown[HTTP_HEADER_MAX], bool first)
 	memcpy(shown, answer.warning, HTTP_HEADER_MAX);
 	pthread_mutex_lock(&lock);
 	if (clouds_waiting)
-		gray_free(&waiting_clouds);
-	waiting_clouds = clouds;
+		clouds_cube_free(&waiting_clouds);
+	waiting_clouds = cube;
 	clouds_waiting = true;
 	pthread_mutex_unlock(&lock);
 	return true;
@@ -218,7 +229,7 @@ bool net_stop(void)
 	return ended;
 }
 
-bool net_take_clouds(Gray *clouds)
+bool net_take_clouds(CloudsCube *clouds)
 {
 	pthread_mutex_lock(&lock);
 	const bool waiting = clouds_waiting;

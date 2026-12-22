@@ -59,6 +59,10 @@ enum {
 	LEGEND_WIDTH = 360,
 	LEGEND_HEIGHT = 14,
 	LEGEND_LINE_HALVES = 21,
+	// The clouds' check wants at least this many places of each kind, thick with cloud and clear, to judge by, and
+	// this many in a hundred of each drawn as the map has them.
+	CLOUD_PLACES_MIN = 3,
+	CLOUD_PLACES_RIGHT = 85,
 };
 
 // Colours stay out of the enum (xsdk:docs/PITFALLS.md, "Colours in an enum").
@@ -95,7 +99,7 @@ static const float SHOT_AFTER_CLOUDS_SECONDS = 5.0f;
 static const float SHOT_AFTER_FIELD_SECONDS = 1.5f;
 // Start plays the forecast's hours: three of them a second, so its 48 take 16 seconds.
 static const float PLAY_RATE = 3.0f * 3600.0f;
-// A field of the forecast fades in and out over this long.
+// A field of the forecast fades in and out over this long, and so do the clouds when B turns them off and on.
 static const float FIELD_FADE_SECONDS = 0.3f;
 static const float FRAME_SECONDS_MAX = 0.1f;
 // About 300 km and 25 km up.
@@ -152,6 +156,9 @@ typedef struct {
 	bool shot_clouds;
 	bool shot_low[LOW_SHOTS];
 	bool shot_field[FORECAST_FIELDS];
+	// Whether the clouds are to show, which B changes, and how much of them does, 0 to 1.
+	bool clouds_on;
+	float clouds_amount;
 	// The forecast's field chosen, or -1 for none; the one drawn, which follows it once it has faded out; how much
 	// of that shows, 0 to 1; and how long it has shown in full.
 	int32_t field;
@@ -268,6 +275,11 @@ static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float se
 	app->buttons_before = buttons;
 	if (pressed & INPUT_GAMEPAD_A)
 		app->turning = !app->turning;
+	if (pressed & INPUT_GAMEPAD_B)
+		app->clouds_on = !app->clouds_on;
+	const float clouds_step = seconds / FIELD_FADE_SECONDS;
+	app->clouds_amount = app->clouds_on ? fminf(app->clouds_amount + clouds_step, 1.0f)
+		: fmaxf(app->clouds_amount - clouds_step, 0.0f);
 	if (pressed & INPUT_GAMEPAD_X)
 		app->hud = !app->hud;
 	steer_forecast(app, pressed, buttons, seconds);
@@ -478,7 +490,7 @@ static void draw_hud(const App *app, time_t utc)
 
 	const int32_t bottom = (int32_t)app->height - top - line;
 	xsdk_text_draw(left, bottom - line * 9 / 2, 1, DIM_ARGB,
-		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: spin   X: text");
+		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: spin   B: clouds   X: text");
 	xsdk_text_draw(left, bottom - line * 7 / 2, 1, DIM_ARGB,
 		"LB/RB: forecast   Start: play 48 hours   D-pad: clock (up: now)   Y: screenshot   Back: exit");
 	// EOX's licence asks for these words.
@@ -567,6 +579,28 @@ static void check_frame(const App *app, uint32_t address)
 	app_check("app: the frame's corner, off the globe, is black space", got && corner == 0);
 }
 
+// When the clouds first arrive: has the globe draw them from far out and compare their frame with the map, and
+// logs how long the GPU takes over a frame of them.
+static void check_clouds(const App *app, const CloudsCube *clouds)
+{
+	GlobeCloudsCheck found;
+	const bool drawn = globe_check_clouds(&app->globe, clouds, shown_time(app), &found);
+	if (drawn) {
+		app_log("app: from over %.0f\xC2\xB0 east, the clouds' frame covers %u of %u places the map has thick with cloud and "
+			"leaves clear %u of %u it has clear; its corner, off the Earth, holds %u of 255",
+			(double)(found.lon / APP_DEGREES), (unsigned)found.thick_covered, (unsigned)found.thick,
+			(unsigned)found.clear_left, (unsigned)found.clear, (unsigned)found.corner);
+		app_log("app: a frame's clouds take the GPU %.1f ms from far out and %.1f ms from inside them",
+			(double)found.far_ms, (double)found.near_ms);
+	}
+	// A cube turned or mirrored on the GPU, a layer drawn off its place or a frame not cleared fails one of these.
+	const bool enough = found.thick >= CLOUD_PLACES_MIN && found.clear >= CLOUD_PLACES_MIN;
+	app_check("app: the clouds are drawn where the satellites' map has them",
+		drawn && enough && found.thick_covered * 100 >= found.thick * CLOUD_PLACES_RIGHT);
+	app_check("app: no cloud is drawn where the map is clear, nor off the Earth",
+		drawn && enough && found.clear_left * 100 >= found.clear * CLOUD_PLACES_RIGHT && found.corner == 0);
+}
+
 // Each frame, of the forecast: how far from now its last hour is, for Start's run through its hours, and whether all
 // of it has reached the globe.
 static void follow_forecast(App *app)
@@ -625,15 +659,18 @@ static void run(App *app)
 			steer(app, &pad, buttons, seconds);
 			globe_advance(&app->globe, seconds);
 		}
-		Gray clouds;
+		CloudsCube clouds;
 		if (net_take_clouds(&clouds)) {
 			const double start = seconds_now();
 			if (globe_set_clouds(&app->globe, &clouds)) {
+				app_log("app: the clouds are on the globe as a cube, %u texels a side, after %.2f s of this frame",
+					(unsigned)CLOUDS_FACE_SIZE, seconds_now() - start);
+				// The first time, the globe draws them for the check, before the frame's own.
+				if (app->clouds_at < 0.0)
+					check_clouds(app, &clouds);
 				app->clouds_at = app->seconds;
-				app_log("app: the clouds map is on the globe, %ux%u, after %.2f s of this frame", (unsigned)clouds.width,
-					(unsigned)clouds.height, seconds_now() - start);
 			}
-			gray_free(&clouds);
+			clouds_cube_free(&clouds);
 		}
 		camera_update(&app->camera, aspect);
 		const time_t utc = shown_time(app);
@@ -646,6 +683,7 @@ static void run(App *app)
 			.height = (float)app->height,
 			.field = checking ? -1 : app->field_drawn,
 			.field_amount = app->field_amount,
+			.clouds = app->clouds_amount,
 		};
 		if (app->hud && !checking)
 			legend_place(app, globe_frame.legend);
@@ -669,6 +707,8 @@ static void run(App *app)
 			xsdk_gpu_set_target(app->width, app->height);
 			xsdk_gpu_resolve(address, app->width, app->height, SPACE_ARGB);
 		}
+		// The clouds go into a frame of their own first, which the frame then lays over its ground.
+		globe_draw_clouds(&app->globe, &app->camera, &globe_frame);
 		xsdk_gpu_set_target(app->width, app->height);
 		globe_draw(&app->globe, &app->camera, &globe_frame);
 		if (app->hud && !checking)
@@ -757,6 +797,8 @@ int main(void)
 	// Turning from the start, not after a wait as it does once the sticks have been touched.
 	app.idle_seconds = TURN_AFTER_SECONDS * 2.0f;
 	app.clouds_at = -1.0;
+	app.clouds_on = true;
+	app.clouds_amount = 1.0f;
 	app.field = -1;
 	app.field_drawn = -1;
 	app.frame_seconds = 1.0f / 60.0f;
@@ -775,6 +817,8 @@ int main(void)
 		return 1;
 	}
 	app_log("app: the display is %ux%u", (unsigned)app.width, (unsigned)app.height);
+	if (!globe_make_clouds_frame(&app.globe, app.width, app.height))
+		app_log("app: no clouds will be drawn");
 	run(&app);
 	// The clouds come over HTTPS, so this is also the whole of the network working: an address, a name looked up, a
 	// certificate checked, a picture decoded. It fails when the app is left before they arrive, about ten seconds.

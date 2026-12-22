@@ -1,0 +1,291 @@
+#include "clouds.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+// The clouds' true base and top, about 1.3 and 12.7 km, in Earth radii.
+static const float TRUE_BASE = 0.00020f;
+static const float TRUE_TOP = 0.00200f;
+// The layer is drawn at its true heights from under this height, and from above it as many times higher as the
+// camera is, to no more than this many times.
+static const float TRUE_UNDER = 0.06f;
+static const float TALLEST = 4.0f;
+// The noise repeats every 240 km for the large billows and every 21 km for the small.
+static const float SHAPE_FREQUENCY = 26.5f;
+static const float DETAIL_FREQUENCY = 300.0f;
+
+Vec3 clouds_face_direction(uint32_t face, float s, float t)
+{
+	switch (face) {
+	case 0:
+		return (Vec3){ 1.0f, -t, -s };
+	case 1:
+		return (Vec3){ -1.0f, -t, s };
+	case 2:
+		return (Vec3){ s, 1.0f, t };
+	case 3:
+		return (Vec3){ s, -1.0f, -t };
+	case 4:
+		return (Vec3){ s, -t, 1.0f };
+	default:
+		return (Vec3){ -s, -t, -1.0f };
+	}
+}
+
+uint32_t clouds_face_of(Vec3 direction, float *s, float *t)
+{
+	const float ax = fabsf(direction.x);
+	const float ay = fabsf(direction.y);
+	const float az = fabsf(direction.z);
+	if (ax >= ay && ax >= az) {
+		*s = (direction.x > 0.0f ? -direction.z : direction.z) / ax;
+		*t = -direction.y / ax;
+		return direction.x > 0.0f ? 0 : 1;
+	}
+	if (ay >= az) {
+		*s = direction.x / ay;
+		*t = (direction.y > 0.0f ? direction.z : -direction.z) / ay;
+		return direction.y > 0.0f ? 2 : 3;
+	}
+	*s = (direction.z > 0.0f ? direction.x : -direction.x) / az;
+	*t = -direction.y / az;
+	return direction.z > 0.0f ? 4 : 5;
+}
+
+// The map's value toward a direction, 0 to 255, between the four pixels around it; across wraps round the Earth.
+static float map_toward(const Gray *map, Vec3 direction)
+{
+	const float length = sqrtf(vec3_dot(direction, direction));
+	const float lat = asinf(fminf(fmaxf(direction.y / length, -1.0f), 1.0f));
+	const float lon = atan2f(direction.x, direction.z);
+	const float x = (lon + APP_PI) / (2.0f * APP_PI) * (float)map->width - 0.5f;
+	const float y = fminf(fmaxf((APP_PI / 2.0f - lat) / APP_PI * (float)map->height - 0.5f, 0.0f),
+		(float)(map->height - 1));
+	const float x_floor = floorf(x);
+	const uint32_t y0 = (uint32_t)y;
+	const uint32_t y1 = y0 + 1 < map->height ? y0 + 1 : y0;
+	const uint32_t x0 = (uint32_t)((int32_t)x_floor + (int32_t)map->width) % map->width;
+	const uint32_t x1 = (x0 + 1) % map->width;
+	const float fx = x - x_floor;
+	const float fy = y - (float)y0;
+	const uint8_t *const top = map->pixels + (size_t)y0 * map->width;
+	const uint8_t *const bottom = map->pixels + (size_t)y1 * map->width;
+	const float above = (float)top[x0] + ((float)top[x1] - (float)top[x0]) * fx;
+	const float below = (float)bottom[x0] + ((float)bottom[x1] - (float)bottom[x0]) * fx;
+	return above + (below - above) * fy;
+}
+
+bool clouds_cube_make(CloudsCube *cube, const Gray *map)
+{
+	memset(cube, 0, sizeof *cube);
+	bool got = true;
+	for (uint32_t level = 0; level < CLOUDS_FACE_LEVELS && got; level++) {
+		const size_t side = CLOUDS_FACE_SIZE >> level;
+		cube->levels[level] = malloc(CLOUDS_FACES * side * side);
+		got = cube->levels[level] != NULL;
+	}
+	if (!got) {
+		clouds_cube_free(cube);
+		return false;
+	}
+
+	const uint32_t side = CLOUDS_FACE_SIZE;
+	for (uint32_t face = 0; face < CLOUDS_FACES; face++) {
+		uint8_t *const texels = cube->levels[0] + (size_t)face * side * side;
+		for (uint32_t j = 0; j < side; j++) {
+			const float t = (2.0f * (float)j + 1.0f) / (float)side - 1.0f;
+			for (uint32_t i = 0; i < side; i++) {
+				const float s = (2.0f * (float)i + 1.0f) / (float)side - 1.0f;
+				texels[(size_t)j * side + i] = (uint8_t)(map_toward(map, clouds_face_direction(face, s, t)) + 0.5f);
+			}
+		}
+	}
+	// Each smaller level's texel is the average of the four it covers, a face at a time.
+	for (uint32_t level = 1; level < CLOUDS_FACE_LEVELS; level++) {
+		const uint32_t fine = CLOUDS_FACE_SIZE >> (level - 1);
+		const uint32_t coarse = fine / 2;
+		for (uint32_t face = 0; face < CLOUDS_FACES; face++) {
+			const uint8_t *const from = cube->levels[level - 1] + (size_t)face * fine * fine;
+			uint8_t *const to = cube->levels[level] + (size_t)face * coarse * coarse;
+			for (uint32_t j = 0; j < coarse; j++) {
+				const uint8_t *const upper = from + (size_t)(2 * j) * fine;
+				const uint8_t *const lower = upper + fine;
+				for (uint32_t i = 0; i < coarse; i++)
+					to[(size_t)j * coarse + i] =
+						(uint8_t)((upper[2 * i] + upper[2 * i + 1] + lower[2 * i] + lower[2 * i + 1] + 2) / 4);
+			}
+		}
+	}
+	return true;
+}
+
+void clouds_cube_free(CloudsCube *cube)
+{
+	for (uint32_t level = 0; level < CLOUDS_FACE_LEVELS; level++)
+		free(cube->levels[level]);
+	memset(cube, 0, sizeof *cube);
+}
+
+float clouds_cube_at(const CloudsCube *cube, Vec3 direction, uint32_t level)
+{
+	float s = 0.0f;
+	float t = 0.0f;
+	const uint32_t face = clouds_face_of(direction, &s, &t);
+	const uint32_t side = CLOUDS_FACE_SIZE >> level;
+	const uint32_t i = (uint32_t)fminf(fmaxf((s + 1.0f) / 2.0f * (float)side, 0.0f), (float)(side - 1));
+	const uint32_t j = (uint32_t)fminf(fmaxf((t + 1.0f) / 2.0f * (float)side, 0.0f), (float)(side - 1));
+	return (float)cube->levels[level][((size_t)face * side + j) * side + i] / 255.0f;
+}
+
+// A number from three, well mixed.
+static uint32_t mix3(uint32_t x, uint32_t y, uint32_t z)
+{
+	uint32_t h = x * 0x8DA6B343u ^ y * 0xD8163841u ^ z * 0xCB1AB31Fu;
+	h ^= h >> 15;
+	h *= 0x2C1B3C6Du;
+	h ^= h >> 12;
+	h *= 0x297A2D39u;
+	h ^= h >> 15;
+	return h;
+}
+
+// How far a point of the unit cube is from the nearest of the points scattered one to a cell, `cells` cells a side,
+// in cells: 0 at a point, up to about 1 between them. The cells repeat from each face to the one opposite.
+static float nearest_point(float x, float y, float z, uint32_t cells, uint32_t seed)
+{
+	const float fx = x * (float)cells;
+	const float fy = y * (float)cells;
+	const float fz = z * (float)cells;
+	const int32_t cx = (int32_t)fx;
+	const int32_t cy = (int32_t)fy;
+	const int32_t cz = (int32_t)fz;
+	float nearest = 4.0f;
+	for (int32_t k = -1; k <= 1; k++) {
+		for (int32_t j = -1; j <= 1; j++) {
+			for (int32_t i = -1; i <= 1; i++) {
+				const uint32_t wx = (uint32_t)(cx + i + (int32_t)cells) % cells;
+				const uint32_t wy = (uint32_t)(cy + j + (int32_t)cells) % cells;
+				const uint32_t wz = (uint32_t)(cz + k + (int32_t)cells) % cells;
+				const uint32_t h = mix3(wx + seed, wy + seed * 7, wz + seed * 13);
+				const float px = (float)(cx + i) + (float)(h & 0x3FF) / 1024.0f;
+				const float py = (float)(cy + j) + (float)(h >> 10 & 0x3FF) / 1024.0f;
+				const float pz = (float)(cz + k) + (float)(h >> 20 & 0x3FF) / 1024.0f;
+				const float d = (px - fx) * (px - fx) + (py - fy) * (py - fy) + (pz - fz) * (pz - fz);
+				nearest = d < nearest ? d : nearest;
+			}
+		}
+	}
+	return sqrtf(nearest);
+}
+
+void clouds_noise(uint8_t *values)
+{
+	static float billows[CLOUDS_NOISE_SIZE * CLOUDS_NOISE_SIZE * CLOUDS_NOISE_SIZE];
+	const uint32_t side = CLOUDS_NOISE_SIZE;
+	float least = 1e9f;
+	float most = -1e9f;
+	for (uint32_t k = 0; k < side; k++) {
+		for (uint32_t j = 0; j < side; j++) {
+			for (uint32_t i = 0; i < side; i++) {
+				const float x = ((float)i + 0.5f) / (float)side;
+				const float y = ((float)j + 0.5f) / (float)side;
+				const float z = ((float)k + 0.5f) / (float)side;
+				// A blob about each scattered point, large ones and ones half their size on them.
+				const float large = 1.0f - fminf(nearest_point(x, y, z, 3, 1), 1.0f);
+				const float lesser = 1.0f - fminf(nearest_point(x, y, z, 6, 2), 1.0f);
+				const float value = 0.65f * large + 0.35f * lesser;
+				billows[(k * side + j) * side + i] = value;
+				least = fminf(least, value);
+				most = fmaxf(most, value);
+			}
+		}
+	}
+	for (uint32_t i = 0; i < side * side * side; i++)
+		values[i] = (uint8_t)((billows[i] - least) / (most - least) * 255.0f + 0.5f);
+}
+
+void clouds_layer(float camera_height, CloudsLayer *layer)
+{
+	const float taller = fminf(fmaxf(camera_height / TRUE_UNDER, 1.0f), TALLEST);
+	layer->base = TRUE_BASE * taller;
+	layer->top = TRUE_TOP * taller;
+	layer->shape_frequency = SHAPE_FREQUENCY;
+	layer->detail_frequency = DETAIL_FREQUENCY;
+	// From far out, a pixel covers more than the small billows and most of a large one: they would only flicker.
+	const float near = 1.0f - fminf(fmaxf((camera_height - 0.05f) / 0.45f, 0.0f), 1.0f);
+	const float nearer = 1.0f - fminf(fmaxf((camera_height - 0.01f) / 0.09f, 0.0f), 1.0f);
+	layer->shape_amount = 0.10f + 0.30f * near;
+	layer->detail_amount = 0.22f * nearer;
+	layer->light_reach = (layer->top - layer->base) * 0.30f;
+	layer->depth = 14.0f;
+}
+
+float clouds_shadow_height(const CloudsLayer *layer)
+{
+	return layer->base + (layer->top - layer->base) * 0.4f;
+}
+
+bool clouds_bounds(const CloudsLayer *layer, const Camera *camera, uint32_t width, uint32_t height, uint32_t rect[4])
+{
+	// The layer's top is a sphere about the Earth's centre, which lies at -eye from the camera: across, up and ahead
+	// of it by these.
+	const float radius = 1.0f + layer->top;
+	const float across[2] = { -vec3_dot(camera->eye, camera->right), -vec3_dot(camera->eye, camera->up) };
+	const float ahead = -vec3_dot(camera->eye, camera->forward);
+	const float tangents[2] = { camera->tan_half_fov_x, camera->tan_half_fov_y };
+	// How far across and up the frame the sphere reaches, from -1 at the left and the bottom to 1.
+	float low[2] = { -1.0f, -1.0f };
+	float high[2] = { 1.0f, 1.0f };
+	for (uint32_t axis = 0; axis < 2; axis++) {
+		// Seen along the frame's other axis the sphere is a circle, and it ends where the two lines from the camera
+		// that touch the circle go: the way to its centre turned by the angle of half the circle, either way. With
+		// the camera inside the circle it has no end.
+		const float a = across[axis];
+		const float from_centre = a * a + ahead * ahead;
+		if (from_centre <= radius * radius)
+			continue;
+		const float touch = sqrtf(from_centre - radius * radius);
+		const float ahead_low = ahead * touch + a * radius;
+		const float ahead_high = ahead * touch - a * radius;
+		// Neither line goes ahead of the camera: the sphere is behind it.
+		if (ahead_low <= 0.0f && ahead_high <= 0.0f)
+			return false;
+		// A line that goes behind the camera leaves that side of the frame open.
+		if (ahead_low > 0.0f)
+			low[axis] = fmaxf((a * touch - ahead * radius) / ahead_low / tangents[axis], -1.0f);
+		if (ahead_high > 0.0f)
+			high[axis] = fminf((a * touch + ahead * radius) / ahead_high / tangents[axis], 1.0f);
+		if (low[axis] >= high[axis])
+			return false;
+	}
+	// In pixels, with two to spare all round; the frame's rows count down from its top.
+	const float spare = 2.0f;
+	const float left = fmaxf(floorf((low[0] + 1.0f) / 2.0f * (float)width - spare), 0.0f);
+	const float right = fminf(ceilf((high[0] + 1.0f) / 2.0f * (float)width + spare), (float)width);
+	const float top = fmaxf(floorf((1.0f - high[1]) / 2.0f * (float)height - spare), 0.0f);
+	const float bottom = fminf(ceilf((1.0f - low[1]) / 2.0f * (float)height + spare), (float)height);
+	rect[0] = (uint32_t)left;
+	rect[1] = (uint32_t)top;
+	rect[2] = (uint32_t)(right - left);
+	rect[3] = (uint32_t)(bottom - top);
+	return true;
+}
+
+void clouds_constants(const CloudsLayer *layer, const Camera *camera, Vec3 sun, float amount, uint32_t height,
+	float constants[CLOUDS_CONSTANTS])
+{
+	const float base = 1.0f + layer->base;
+	const float top = 1.0f + layer->top;
+	// The angle a pixel covers, and how many of the cube's finest texels an Earth radius away that is.
+	const float pixel = 2.0f * camera->tan_half_fov_y / (float)height;
+	const float texels = pixel * (float)CLOUDS_FACE_SIZE / (APP_PI / 2.0f);
+	const float values[CLOUDS_CONSTANTS] = {
+		camera->eye.x, camera->eye.y, camera->eye.z, amount,
+		sun.x, sun.y, sun.z, layer->depth,
+		base * base, top * top, base, 1.0f / (layer->top - layer->base),
+		CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR), layer->light_reach, texels,
+		layer->shape_frequency, layer->detail_frequency, layer->shape_amount, layer->detail_amount,
+	};
+	memcpy(constants, values, sizeof values);
+}

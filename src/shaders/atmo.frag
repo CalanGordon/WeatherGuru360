@@ -2,6 +2,8 @@
 // The air's glow, added to the frame: a band of haze inside the limb, thickest where the ray grazes the ground, and a
 // halo outside it that dies away with height. Blue where the sun is high, the colour of dusk at the terminator, and
 // nothing on the night side. From inside the air it is the sky: brightest at the horizon, darker overhead.
+//
+// tests/preview.cc compiles this file as C++ and draws with it, so it keeps to what GLSL and C++ both take.
 layout(location = 0) in vec3 v_ray;
 layout(location = 0) out vec4 o_color;
 layout(push_constant) uniform Push {

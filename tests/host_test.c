@@ -18,6 +18,7 @@
 
 #include "../src/app_log.h"
 #include "../src/camera.h"
+#include "../src/clouds.h"
 #include "../src/files.h"
 #include "../src/forecast.h"
 #include "../src/gzip.h"
@@ -918,6 +919,246 @@ static void check_forecast(void)
 		covers && ramp[drizzle] >> 24 == 0 && ramp[drizzle + 12] >> 24 > 0);
 }
 
+// A map made here for the clouds' cube: what it holds at a latitude and longitude, 0 to 255, smooth all over, brightest
+// at 90 east on the equator and darkest opposite, with more to the north than to the south.
+static float cloud_map_value(float lat, float lon)
+{
+	return 128.0f + 90.0f * sinf(lon) * cosf(lat) + 30.0f * sinf(lat);
+}
+
+// Whether the layer's top, for a camera, shows only inside the bounds worked out for it, and the bounds end within
+// `slack` pixels of where it does, on the sides it doesn't run off the frame by.
+static bool bounds_fit(const Camera *camera, uint32_t width, uint32_t height, float slack)
+{
+	CloudsLayer layer;
+	clouds_layer(camera->height, &layer);
+	uint32_t rect[4] = { 0, 0, 0, 0 };
+	if (!clouds_bounds(&layer, camera, width, height, rect))
+		return false;
+	float low_x = 1e9f;
+	float high_x = -1e9f;
+	float low_y = 1e9f;
+	float high_y = -1e9f;
+	bool inside = true;
+	// Points all over the top's sphere, in a spiral from pole to pole.
+	enum { POINTS = 40000 };
+	for (uint32_t i = 0; i < POINTS; i++) {
+		const float lat = asinf(2.0f * ((float)i + 0.5f) / POINTS - 1.0f);
+		const float lon = (float)i * 2.399963f;
+		const Vec3 point = vec3_scale(sphere_point(lat, lon), 1.0f + layer.top);
+		float x = 0.0f;
+		float y = 0.0f;
+		if (!camera_project(camera, point, (float)width, (float)height, &x, &y))
+			continue;
+		low_x = fminf(low_x, x);
+		high_x = fmaxf(high_x, x);
+		low_y = fminf(low_y, y);
+		high_y = fmaxf(high_y, y);
+		if (x < 0.0f || y < 0.0f || x >= (float)width || y >= (float)height)
+			continue;
+		inside = inside && x >= (float)rect[0] && x <= (float)(rect[0] + rect[2]) && y >= (float)rect[1] &&
+			y <= (float)(rect[1] + rect[3]);
+	}
+	// A side the sphere runs off the frame by ends at the frame's edge; any other, close to the furthest point.
+	const bool left = low_x < 0.0f ? rect[0] == 0 : (float)rect[0] >= low_x - slack;
+	const bool right = high_x >= (float)width ? rect[0] + rect[2] == width : (float)(rect[0] + rect[2]) <= high_x + slack;
+	const bool top = low_y < 0.0f ? rect[1] == 0 : (float)rect[1] >= low_y - slack;
+	const bool bottom =
+		high_y >= (float)height ? rect[1] + rect[3] == height : (float)(rect[1] + rect[3]) <= high_y + slack;
+	return inside && left && right && top && bottom;
+}
+
+static void check_clouds(void)
+{
+	// The cube's faces, as a cube texture's lookup has them: each face's middle looks along its axis, and a place on
+	// a face is found again from the direction it looks along.
+	static const Vec3 axes[CLOUDS_FACES] = {
+		{ 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 },
+	};
+	bool middles = true;
+	bool found_again = true;
+	for (uint32_t face = 0; face < CLOUDS_FACES; face++) {
+		const Vec3 middle = clouds_face_direction(face, 0.0f, 0.0f);
+		middles = middles && near(middle.x, axes[face].x, 1e-6f) && near(middle.y, axes[face].y, 1e-6f) &&
+			near(middle.z, axes[face].z, 1e-6f);
+		for (int32_t j = -2; j <= 2; j++) {
+			for (int32_t i = -2; i <= 2; i++) {
+				const float s = (float)i * 0.45f;
+				const float t = (float)j * 0.45f;
+				float s_back = 9.0f;
+				float t_back = 9.0f;
+				const Vec3 direction = vec3_scale(clouds_face_direction(face, s, t), 3.0f);
+				found_again = found_again && clouds_face_of(direction, &s_back, &t_back) == face &&
+					near(s_back, s, 1e-5f) && near(t_back, t, 1e-5f);
+			}
+		}
+	}
+	check("clouds: each face of the cube looks along its axis: +x, -x, +y, -y, +z, -z", middles);
+	check("clouds: a place on a face is found again from the direction it looks along", found_again);
+	// Vulkan's cube: on the +x face s runs toward -z and t toward -y; on +y, s toward +x and t toward +z; on +z, s
+	// toward +x and t toward -y.
+	const Vec3 x_face = clouds_face_direction(0, 0.5f, 0.25f);
+	const Vec3 y_face = clouds_face_direction(2, 0.5f, 0.25f);
+	const Vec3 z_face = clouds_face_direction(4, 0.5f, 0.25f);
+	check("clouds: across and down each face run the way a cube texture's lookup takes them",
+		near(x_face.z, -0.5f, 1e-6f) && near(x_face.y, -0.25f, 1e-6f) && near(y_face.x, 0.5f, 1e-6f) &&
+			near(y_face.z, 0.25f, 1e-6f) && near(z_face.x, 0.5f, 1e-6f) && near(z_face.y, -0.25f, 1e-6f));
+
+	// A map wrapped onto the cube reads the same from the cube, toward any direction, as from the map.
+	Gray map = { .width = 1024, .height = 512, .pixels = malloc(1024 * 512) };
+	CloudsCube cube;
+	if (!map.pixels) {
+		check("clouds: memory", false);
+		return;
+	}
+	for (uint32_t y = 0; y < map.height; y++) {
+		const float lat = APP_PI / 2.0f - ((float)y + 0.5f) / (float)map.height * APP_PI;
+		for (uint32_t x = 0; x < map.width; x++) {
+			const float lon = ((float)x + 0.5f) / (float)map.width * 2.0f * APP_PI - APP_PI;
+			map.pixels[y * map.width + x] = (uint8_t)(cloud_map_value(lat, lon) + 0.5f);
+		}
+	}
+	const bool made = clouds_cube_make(&cube, &map);
+	check("clouds: a map is wrapped onto a cube", made);
+	if (made) {
+		float worst = 0.0f;
+		for (uint32_t i = 0; i < 20000; i++) {
+			const float lat = asinf(2.0f * ((float)i + 0.5f) / 20000.0f - 1.0f) * 0.98f;
+			const float lon = fmodf((float)i * 2.399963f, 2.0f * APP_PI) - APP_PI;
+			const float read = clouds_cube_at(&cube, sphere_point(lat, lon), 0) * 255.0f;
+			worst = fmaxf(worst, fabsf(read - cloud_map_value(lat, lon)));
+		}
+		app_log("clouds: the cube is at most %.2f of 255 from the map it was made from", (double)worst);
+		check("clouds: the cube holds toward every direction what the map holds there", worst <= 2.5f);
+		// The smallest level is each face's average: most toward 90 east, least opposite, more north than south.
+		const float east = clouds_cube_at(&cube, sphere_point(0.0f, 90.0f * APP_DEGREES), CLOUDS_FACE_LEVELS - 1);
+		const float west = clouds_cube_at(&cube, sphere_point(0.0f, -90.0f * APP_DEGREES), CLOUDS_FACE_LEVELS - 1);
+		const float north = clouds_cube_at(&cube, sphere_point(89.0f * APP_DEGREES, 0.0f), CLOUDS_FACE_LEVELS - 1);
+		const float south = clouds_cube_at(&cube, sphere_point(-89.0f * APP_DEGREES, 0.0f), CLOUDS_FACE_LEVELS - 1);
+		check("clouds: the cube's smallest level holds each face's average",
+			east > 0.72f && east < 0.85f && west > 0.15f && west < 0.28f && north > 0.57f && north < 0.63f &&
+				south > 0.37f && south < 0.43f);
+		// A level between reads close to the finest, as the map is smooth.
+		const Vec3 somewhere = sphere_point(35.0f * APP_DEGREES, 50.0f * APP_DEGREES);
+		check("clouds: a smaller level of the cube reads as the finest does where the map is smooth",
+			near(clouds_cube_at(&cube, somewhere, 4), clouds_cube_at(&cube, somewhere, 0), 0.02f));
+		clouds_cube_free(&cube);
+	}
+	gray_free(&map);
+
+	// The noise: it uses the whole of a byte, and repeats, so it changes no more from one face of its cube to the
+	// one opposite than between neighbours inside.
+	enum { SIDE = CLOUDS_NOISE_SIZE };
+	uint8_t *const noise = malloc(SIDE * SIDE * SIDE);
+	if (!noise) {
+		check("clouds: memory for the noise", false);
+		return;
+	}
+	clouds_noise(noise);
+	uint32_t least = 255;
+	uint32_t most = 0;
+	uint32_t sum = 0;
+	int32_t step_inside = 0;
+	int32_t step_round = 0;
+	for (uint32_t k = 0; k < SIDE; k++) {
+		for (uint32_t j = 0; j < SIDE; j++) {
+			for (uint32_t i = 0; i < SIDE; i++) {
+				const int32_t here = noise[(k * SIDE + j) * SIDE + i];
+				least = (uint32_t)here < least ? (uint32_t)here : least;
+				most = (uint32_t)here > most ? (uint32_t)here : most;
+				sum += (uint32_t)here;
+				const int32_t steps[3] = {
+					abs(here - noise[(k * SIDE + j) * SIDE + (i + 1) % SIDE]),
+					abs(here - noise[(k * SIDE + (j + 1) % SIDE) * SIDE + i]),
+					abs(here - noise[((k + 1) % SIDE * SIDE + j) * SIDE + i]),
+				};
+				const bool edges[3] = { i == SIDE - 1, j == SIDE - 1, k == SIDE - 1 };
+				for (uint32_t axis = 0; axis < 3; axis++) {
+					int32_t *const step = edges[axis] ? &step_round : &step_inside;
+					*step = steps[axis] > *step ? steps[axis] : *step;
+				}
+			}
+		}
+	}
+	free(noise);
+	const uint32_t mean = sum / (SIDE * SIDE * SIDE);
+	app_log("clouds: the noise runs from %u to %u about %u, and steps by at most %d inside and %d round its edges",
+		(unsigned)least, (unsigned)most, (unsigned)mean, (int)step_inside, (int)step_round);
+	check("clouds: the noise uses the whole of a byte, about its middle",
+		least == 0 && most == 255 && mean > 70 && mean < 185);
+	check("clouds: the noise repeats from each face of its cube to the one opposite",
+		step_round > 0 && step_round <= step_inside);
+
+	// The layer: the clouds' true heights from near the ground, several times those from far out, never lower from
+	// higher up; and the small billows are left out from far out.
+	CloudsLayer low;
+	CloudsLayer far;
+	clouds_layer(0.01f, &low);
+	clouds_layer(3.0f, &far);
+	bool rising = true;
+	float before = 0.0f;
+	for (float height = 0.001f; height < 12.0f; height *= 1.3f) {
+		CloudsLayer layer;
+		clouds_layer(height, &layer);
+		rising = rising && layer.top >= before && layer.base > 0.0f && layer.top > layer.base * 2.0f;
+		before = layer.top;
+	}
+	check("clouds: from near the ground the layer is 1 to 13 km up",
+		near(low.base * 6371.0f, 1.3f, 0.2f) && near(low.top * 6371.0f, 12.7f, 0.5f));
+	check("clouds: from far out the layer is drawn several times higher, and never lower from higher up",
+		rising && far.top > low.top * 3.0f && far.top < low.top * 5.0f);
+	check("clouds: the small billows are for close views only", low.detail_amount > 0.1f && far.detail_amount == 0.0f);
+	check("clouds: their shadows fall from inside the layer",
+		clouds_shadow_height(&far) > far.base && clouds_shadow_height(&far) < far.top);
+
+	// The part of the frame the layer shows in: all of it from inside the layer, and from outside no more than the
+	// layer's top covers, with nothing of the top left out.
+	const uint32_t width = 640;
+	const uint32_t height = 360;
+	const float aspect = (float)width / (float)height;
+	Camera out = { .lat = 10.0f * APP_DEGREES, .lon = 20.0f * APP_DEGREES, .altitude = 2.3f };
+	camera_update(&out, aspect);
+	CloudsLayer layer;
+	clouds_layer(out.height, &layer);
+	uint32_t rect[4] = { 0, 0, 0, 0 };
+	const bool seen = clouds_bounds(&layer, &out, width, height, rect);
+	// From straight over a place, the Earth is a disc in the frame's middle.
+	const float disc = tanf(asinf((1.0f + layer.top) / (1.0f + out.height))) / out.tan_half_fov_y * (float)height;
+	check("clouds: from far out the layer's part of the frame is the Earth's disc, in the middle",
+		seen && near((float)rect[2], disc, 8.0f) && near((float)rect[3], disc, 8.0f) &&
+			near((float)rect[0] + (float)rect[2] / 2.0f, (float)width / 2.0f, 2.0f) &&
+			near((float)rect[1] + (float)rect[3] / 2.0f, (float)height / 2.0f, 2.0f));
+	check("clouds: from far out none of the layer shows outside its part of the frame",
+		bounds_fit(&out, width, height, 5.0f));
+	Camera tipped = { .lat = -30.0f * APP_DEGREES, .lon = 140.0f * APP_DEGREES, .altitude = 1.2f,
+		.tilt = 25.0f * APP_DEGREES, .heading = 40.0f * APP_DEGREES };
+	camera_update(&tipped, aspect);
+	check("clouds: nor from a view tipped and turned, with the Earth off to one side",
+		bounds_fit(&tipped, width, height, 5.0f));
+	Camera horizon = { .lat = 50.0f * APP_DEGREES, .lon = -100.0f * APP_DEGREES, .altitude = 0.3f,
+		.tilt = 70.0f * APP_DEGREES, .heading = -120.0f * APP_DEGREES };
+	camera_update(&horizon, aspect);
+	check("clouds: nor from a view tipped toward the horizon", bounds_fit(&horizon, width, height, 5.0f));
+	Camera within = { .lat = 0.0f, .lon = 0.0f, .altitude = CAMERA_ALTITUDE_MIN, .tilt = 60.0f * APP_DEGREES };
+	camera_update(&within, aspect);
+	clouds_layer(within.height, &layer);
+	check("clouds: from inside the layer its part of the frame is all of it",
+		clouds_bounds(&layer, &within, width, height, rect) && rect[0] == 0 && rect[1] == 0 && rect[2] == width &&
+			rect[3] == height);
+
+	// The shader's constants, as its block has them.
+	float constants[CLOUDS_CONSTANTS];
+	const Vec3 sun = { 0.0f, 0.6f, 0.8f };
+	clouds_layer(out.height, &layer);
+	clouds_constants(&layer, &out, sun, 0.75f, height, constants);
+	const float top = 1.0f + layer.top;
+	check("clouds: the shader's constants hold the camera, the sun, the layer and the map's levels",
+		near(constants[0], out.eye.x, 1e-6f) && near(constants[3], 0.75f, 1e-6f) && near(constants[5], 0.6f, 1e-6f) &&
+			near(constants[9], top * top, 1e-6f) && near(constants[11] * (layer.top - layer.base), 1.0f, 1e-4f) &&
+			near(constants[12], CLOUDS_CLEAR, 1e-6f) && near(constants[15], 1.318f, 0.01f) &&
+			near(constants[16], layer.shape_frequency, 1e-6f));
+}
+
 static void check_files(void)
 {
 	// Folders made here, under tests/, and taken away again at the end.
@@ -962,6 +1203,7 @@ int main(void)
 	check_tile_plan();
 	check_pictures();
 	check_forecast();
+	check_clouds();
 	check_files();
 	app_log_checks();
 	return failed ? 1 : 0;

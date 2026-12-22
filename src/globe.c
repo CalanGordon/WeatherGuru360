@@ -8,6 +8,7 @@
 #include "app_log.h"
 #include "app_shaders.h"
 #include "assets.h"
+#include "clouds.h"
 #include "forecast.h"
 #include "mesh.h"
 #include "sun.h"
@@ -32,7 +33,7 @@ enum {
 	FIELD_TEXTURES = FORECAST_FIELDS * FORECAST_STEPS,
 	// The day map's copy for the check is the level this wide.
 	SMALL_WIDTH = 512,
-	// Until a clouds map arrives: a clear sky, a tile of a tiled texture.
+	// Until the clouds arrive: a clear sky, a small cube of one level.
 	CLEAR_SKY_SIZE = 32,
 	// Tipped toward the horizon the ground is squeezed many times over one way; this keeps it sharp the other.
 	MAX_ANISOTROPY = 8,
@@ -47,6 +48,17 @@ enum {
 	FIELD_REST_FRAMES = 4,
 	// The hardware thread the night map is decoded on, while the drawing thread decodes the day map (threads.h).
 	DECODE_THREAD = 0,
+	// The clouds' check: the frames timed for each view, the level of the map whose texels, most of a degree, say
+	// what the map holds about a place, how many places it looks at each way from the middle one, the longitudes
+	// it chooses its view from, the pixel of the frame's corner it reads, and the cover, of 255, a covered place has
+	// at least and a clear one at most.
+	CHECK_TIMED_FRAMES = 4,
+	CHECK_MAP_LEVEL = 3,
+	CHECK_REACH = 6,
+	CHECK_LONGITUDES = 6,
+	CHECK_CORNER = 4,
+	CHECK_COVERED = 128,
+	CHECK_LEFT_CLEAR = 40,
 };
 
 // The shaders' constants are set as whole blocks below; a block that changes shape must change here too.
@@ -56,21 +68,26 @@ _Static_assert(ATMO_VERT_PUSH_REGISTERS == 3, "atmo.vert's push constants are th
 _Static_assert(ATMO_FRAG_PUSH_REGISTERS == 2, "atmo.frag's push constants are two vec4");
 _Static_assert(STAR_VERT_PUSH_REGISTERS == 4, "star.vert's push constants are one mat4");
 _Static_assert(BAR_VERT_PUSH_REGISTERS == 1 && BAR_FRAG_PUSH_REGISTERS == 1, "the bar's shaders take a vec4 each");
+_Static_assert(CLOUD_FRAG_PUSH_REGISTERS * 4 == CLOUDS_CONSTANTS, "cloud.frag's push constants are clouds.h's");
+_Static_assert(OVER_FRAG_PUSH_REGISTERS == 1, "over.frag's push constants are one vec4");
 _Static_assert(TILE_MESH_BYTES % 4 == 0 && TILE_INDICES_OFFSET_BYTES % 4 == 0,
 	"streams and index lists start on 4 bytes");
 
-// The clouds' height for their shadows, in Earth radii: far above the truth, about 25 km, so the shadows show from
-// space.
-static const float CLOUD_HEIGHT = 0.004f;
-// The clouds map's value where the sky is clear, and where the cloud is full: it is infrared, brighter the colder, and
-// clear ground and sea read from about 0.2 in the tropics to 0.45 where it is cold.
-static const float CLOUD_CLEAR = 0.40f;
-static const float CLOUD_FULL = 0.86f;
+// A frame of the clouds' own is cleared to this: no colour and no cover.
+static const uint32_t NO_CLOUD_ARGB = 0x00000000;
+// The clouds fade in over this long once their map has arrived.
 static const float CLOUD_FADE_SECONDS = 2.5f;
-// The clouds map shows 10 km a pixel, so close to the ground the clouds thin out to nothing, between these heights,
-// and leave the ground's own detail clear.
-static const float CLOUDS_FULL_ALTITUDE = 0.12f;
-static const float CLOUDS_GONE_ALTITUDE = 0.012f;
+// The clouds' check looks from this far out, at places this far apart, and takes the map about each of them from
+// this far off it; a place counts as clear only if the map is this much under the value for clear sky, and as
+// thick with cloud from this value up, a little over half way from clear to full. The frames it times from
+// inside the layer are from this height, tipped this far up.
+static const float CHECK_ALTITUDE = 2.2f;
+static const float CHECK_STEP = 6.0f * APP_DEGREES;
+static const float CHECK_ABOUT = 1.5f * APP_DEGREES;
+static const float CHECK_MARGIN = 0.03f;
+static const float CHECK_THICK = 0.66f;
+static const float CHECK_INSIDE_ALTITUDE = 0.002f;
+static const float CHECK_INSIDE_TILT = 70.0f * APP_DEGREES;
 // The air's glow.
 static const float AIR_STRENGTH = 0.95f;
 // How much of the clouds is taken away under a field of the forecast shown in full, so the field can be read.
@@ -132,6 +149,8 @@ static bool make_shaders(Globe *globe)
 		load_shader(&globe->star_pixel, &star_frag, "star.frag") &&
 		load_shader(&globe->bar_vertex, &bar_vert, "bar.vert") &&
 		load_shader(&globe->bar_pixel, &bar_frag, "bar.frag") &&
+		load_shader(&globe->cloud_pixel, &cloud_frag, "cloud.frag") &&
+		load_shader(&globe->over_pixel, &over_frag, "over.frag") &&
 		set_layout(&globe->tile_vertex, tile_layout, 2, TILE_STRIDE_BYTES, "tile.vert") &&
 		set_layout(&globe->atmo_vertex, quad_layout, 1, QUAD_STRIDE_BYTES, "atmo.vert") &&
 		set_layout(&globe->star_vertex, star_layout, 2, STAR_STRIDE_BYTES, "star.vert") &&
@@ -292,42 +311,6 @@ static bool make_texture(XsdkTexture *texture, const Image *image, Image *small,
 	return true;
 }
 
-// The same for a grey picture, a byte a pixel, which the shaders read as red.
-static bool make_gray_texture(XsdkTexture *texture, const Gray *gray, const char *name)
-{
-	uint32_t levels = 1;
-	for (uint32_t side = gray->width > gray->height ? gray->width : gray->height; side > 1; side /= 2)
-		levels++;
-	const NTSTATUS status = xsdk_texture_create(texture, XSDK_FORMAT_R8, gray->width, gray->height, levels, true);
-	if (!NT_SUCCESS(status)) {
-		app_log("globe: xsdk_texture_create failed for %s, %ux%u with %u levels: 0x%08X", name,
-			(unsigned)gray->width, (unsigned)gray->height, (unsigned)levels, (unsigned)status);
-		return false;
-	}
-	xsdk_texture_upload(texture, 0, gray->pixels, gray->width);
-	Gray before = *gray;
-	bool ok = true;
-	for (uint32_t i = 1; i < levels && ok; i++) {
-		Gray half;
-		ok = gray_halve(&half, &before);
-		if (i > 1)
-			gray_free(&before);
-		if (!ok)
-			break;
-		before = half;
-		xsdk_texture_upload(texture, i, half.pixels, half.width);
-	}
-	if (levels > 1 && before.pixels != gray->pixels)
-		gray_free(&before);
-	if (!ok) {
-		app_log("globe: no memory for %s's mip levels", name);
-		xsdk_texture_free(texture);
-		return false;
-	}
-	xsdk_gpu_invalidate(texture->address, texture->size_bytes);
-	return true;
-}
-
 static double seconds_now(void)
 {
 	struct timespec now;
@@ -386,18 +369,94 @@ static bool load_maps(Globe *globe)
 	return made;
 }
 
-// Until a clouds map arrives: a clear sky.
-static bool make_clear_sky(Globe *globe)
+// The clouds' map as a cube texture; with no cube, a small one of clear sky, for until the clouds arrive.
+static bool make_cover_texture(XsdkTexture *texture, const CloudsCube *cube)
 {
-	static const uint8_t clear[CLEAR_SKY_SIZE][CLEAR_SKY_SIZE];
-	const NTSTATUS status =
-		xsdk_texture_create(&globe->clouds, XSDK_FORMAT_R8, CLEAR_SKY_SIZE, CLEAR_SKY_SIZE, 1, true);
-	if (!NT_SUCCESS(status)) {
-		app_log("globe: xsdk_texture_create failed for the clear sky: 0x%08X", (unsigned)status);
+	static const uint8_t clear_sky[CLEAR_SKY_SIZE * CLEAR_SKY_SIZE];
+	const uint32_t size = cube ? CLOUDS_FACE_SIZE : CLEAR_SKY_SIZE;
+	const uint32_t levels = cube ? CLOUDS_FACE_LEVELS : 1;
+	const NTSTATUS status = xsdk_texture_init_cube(texture, XSDK_FORMAT_R8, size, levels);
+	volatile uint32_t *const texels = NT_SUCCESS(status) ? xsdk_gpu_alloc(texture->size_bytes) : NULL;
+	if (!texels) {
+		app_log("globe: no cube texture for the clouds, %u texels a side with %u levels: 0x%08X", (unsigned)size,
+			(unsigned)levels, (unsigned)status);
 		return false;
 	}
-	xsdk_texture_upload(&globe->clouds, 0, clear, sizeof clear[0]);
-	xsdk_gpu_invalidate(globe->clouds.address, globe->clouds.size_bytes);
+	xsdk_texture_attach(texture, texels);
+	for (uint32_t level = 0; level < levels; level++) {
+		const uint32_t side = size >> level;
+		for (uint32_t face = 0; face < CLOUDS_FACES; face++) {
+			const uint8_t *const data = cube ? cube->levels[level] + (size_t)face * side * side : clear_sky;
+			xsdk_texture_upload_slice_rows(texture, level, face, 0, side, data, side);
+		}
+	}
+	xsdk_gpu_invalidate(texture->address, texture->size_bytes);
+	return true;
+}
+
+// The noise that gives the clouds their billows, as a texture with depth.
+static bool make_noise(Globe *globe)
+{
+	const uint32_t side = CLOUDS_NOISE_SIZE;
+	uint8_t *const values = malloc((size_t)side * side * side);
+	const NTSTATUS status = xsdk_texture_init_3d(&globe->noise, XSDK_FORMAT_R8, side, side, side);
+	volatile uint32_t *const texels = values && NT_SUCCESS(status) ? xsdk_gpu_alloc(globe->noise.size_bytes) : NULL;
+	if (!texels) {
+		app_log("globe: no texture for the clouds' noise, %u a side: 0x%08X", (unsigned)side, (unsigned)status);
+		free(values);
+		return false;
+	}
+	xsdk_texture_attach(&globe->noise, texels);
+	const double start = seconds_now();
+	clouds_noise(values);
+	for (uint32_t slice = 0; slice < side; slice++)
+		xsdk_texture_upload_slice_rows(&globe->noise, 0, slice, 0, side, values + (size_t)slice * side * side, side);
+	xsdk_gpu_invalidate(globe->noise.address, globe->noise.size_bytes);
+	free(values);
+	app_log("globe: the clouds' noise, %u a side, made in %.2f s", (unsigned)side, seconds_now() - start);
+	return true;
+}
+
+// The clouds' frame as the draws' target: its colour past the display's frame in eDRAM, then its depth, which nothing
+// is drawn to.
+static void set_clouds_target(const Globe *globe)
+{
+	xsdk_gpu_set_target_at(
+		GLOBE_CLOUDS_WIDTH, GLOBE_CLOUDS_HEIGHT, globe->clouds_tile, globe->clouds_tile + globe->clouds_tiles);
+}
+
+// Makes the clouds' frame a texture, and clears the frame's colour in eDRAM to no cloud at all for the next. Its
+// depth is left alone.
+static void resolve_clouds(const Globe *globe)
+{
+	xsdk_gpu_set_resolve_clears(true, false);
+	xsdk_gpu_resolve_texture(&globe->clouds_frame, NO_CLOUD_ARGB);
+	xsdk_gpu_set_resolve_clears(true, true);
+}
+
+bool globe_make_clouds_frame(Globe *globe, uint32_t width, uint32_t height)
+{
+	// The display's frame takes eDRAM's first tiles, for its colour and as many again for its depth.
+	const uint32_t first = 2 * xsdk_gpu_target_tiles(width, height);
+	const uint32_t tiles = xsdk_gpu_target_tiles(GLOBE_CLOUDS_WIDTH, GLOBE_CLOUDS_HEIGHT);
+	if (first + 2 * tiles > XSDK_EDRAM_TILES) {
+		app_log("globe: eDRAM has no room for the clouds' frame past a %ux%u display's %u tiles: no clouds are drawn",
+			(unsigned)width, (unsigned)height, (unsigned)first);
+		return true;
+	}
+	const NTSTATUS status = xsdk_texture_create(
+		&globe->clouds_frame, XSDK_FORMAT_A8R8G8B8, GLOBE_CLOUDS_WIDTH, GLOBE_CLOUDS_HEIGHT, 1, true);
+	if (!NT_SUCCESS(status)) {
+		app_log("globe: xsdk_texture_create failed for the clouds' frame: 0x%08X", (unsigned)status);
+		return false;
+	}
+	globe->clouds_tile = first;
+	globe->clouds_tiles = tiles;
+	// eDRAM holds whatever was drawn there last until a resolve clears it.
+	set_clouds_target(globe);
+	resolve_clouds(globe);
+	app_log("globe: the clouds' frame is %ux%u, in eDRAM's tiles %u to %u", (unsigned)GLOBE_CLOUDS_WIDTH,
+		(unsigned)GLOBE_CLOUDS_HEIGHT, (unsigned)first, (unsigned)(first + 2 * tiles - 1));
 	return true;
 }
 
@@ -406,7 +465,7 @@ bool globe_create(Globe *globe)
 	memset(globe, 0, sizeof *globe);
 	tile_cache_init(&globe->cache);
 	if (!make_shaders(globe) || !make_meshes(globe) || !make_tile_textures(globe) || !make_field_textures(globe) ||
-		!make_ramp(globe) || !load_maps(globe) || !make_clear_sky(globe))
+		!make_ramp(globe) || !load_maps(globe) || !make_cover_texture(&globe->cover, NULL) || !make_noise(globe))
 		return false;
 	if (!globe->day_small.argb) {
 		app_log("globe: the day map has no level %u wide for the check", (unsigned)SMALL_WIDTH);
@@ -434,6 +493,27 @@ bool globe_create(Globe *globe)
 		.address_v = XSDK_ADDRESS_CLAMP,
 	};
 	xsdk_texture_sampler_state(&globe->ramp_sampler, &ramp_sampler);
+	// The clouds' cube is read by direction and at the level the shader asks for; the noise repeats every way; and
+	// the clouds' frame stops at its edges.
+	const XsdkSampler cover_sampler = {
+		.mag_filter = XSDK_FILTER_LINEAR,
+		.min_filter = XSDK_FILTER_LINEAR,
+		.mip_filter = XSDK_FILTER_LINEAR,
+		.address_u = XSDK_ADDRESS_CLAMP,
+		.address_v = XSDK_ADDRESS_CLAMP,
+		.address_w = XSDK_ADDRESS_CLAMP,
+	};
+	xsdk_texture_sampler_state(&globe->cover_sampler, &cover_sampler);
+	const XsdkSampler noise_sampler = {
+		.mag_filter = XSDK_FILTER_LINEAR,
+		.min_filter = XSDK_FILTER_LINEAR,
+		.mip_filter = XSDK_FILTER_POINT,
+		.address_u = XSDK_ADDRESS_WRAP,
+		.address_v = XSDK_ADDRESS_WRAP,
+		.address_w = XSDK_ADDRESS_WRAP,
+	};
+	xsdk_texture_sampler_state(&globe->noise_sampler, &noise_sampler);
+	xsdk_texture_sampler_state(&globe->frame_sampler, &ramp_sampler);
 	const XsdkDepthStencil depth_on = {
 		.depth_test = true,
 		.depth_write = true,
@@ -466,6 +546,17 @@ bool globe_create(Globe *globe)
 		.write_mask = XSDK_WRITE_ALL,
 	};
 	xsdk_gpu_blend_state(&globe->blend_over, &over);
+	// For a colour already multiplied by its cover: it is added to what the cover leaves of the frame.
+	const XsdkBlend cover = {
+		.color_source = XSDK_BLEND_ONE,
+		.color_dest = XSDK_BLEND_ONE_MINUS_SRC_ALPHA,
+		.color_op = XSDK_BLEND_OP_ADD,
+		.alpha_source = XSDK_BLEND_ONE,
+		.alpha_dest = XSDK_BLEND_ONE_MINUS_SRC_ALPHA,
+		.alpha_op = XSDK_BLEND_OP_ADD,
+		.write_mask = XSDK_WRITE_ALL,
+	};
+	xsdk_gpu_blend_state(&globe->blend_cover, &cover);
 	return true;
 }
 
@@ -495,13 +586,6 @@ static void draw_stars(const Globe *globe, const Camera *camera, time_t utc)
 	xsdk_gpu_draw(XSDK_PRIMITIVE_POINT_LIST, STARS);
 }
 
-// 0 below `low`, 1 above `high`, and smooth between.
-static float smooth_step(float low, float high, float value)
-{
-	const float part = fminf(fmaxf((value - low) / (high - low), 0.0f), 1.0f);
-	return part * part * (3.0f - 2.0f * part);
-}
-
 // A patch's texture, the sampler it is read with, and where the patch lies in it: a tile's, or the built-in map's.
 static void patch_texture(const Globe *globe, TileKey key, int32_t slot, const XsdkTexture **texture,
 	const XsdkSamplerState **sampler, float rect[4])
@@ -528,6 +612,82 @@ static float ramp_row(int32_t field)
 	return ((float)field + 0.5f) / GLOBE_RAMP_BANDS;
 }
 
+// The rays from the camera through the frame's corners, for the shaders that draw over the whole frame.
+static void set_rays(const Camera *camera)
+{
+	const Vec3 right = vec3_scale(camera->right, camera->tan_half_fov_x);
+	const Vec3 up = vec3_scale(camera->up, camera->tan_half_fov_y);
+	const float vertex_constants[ATMO_VERT_PUSH_REGISTERS * 4] = {
+		camera->forward.x, camera->forward.y, camera->forward.z, 0.0f,
+		right.x, right.y, right.z, 0.0f,
+		up.x, up.y, up.z, 0.0f,
+	};
+	xsdk_gpu_set_vertex_constants(ATMO_VERT_PUSH, vertex_constants, ATMO_VERT_PUSH_REGISTERS);
+}
+
+// How much of the clouds a frame shows, 0 to 1: none in the check's plain frames or without a frame of their own,
+// and less under a field of the forecast, so the field can be read.
+static float clouds_shown(const Globe *globe, const GlobeFrame *frame)
+{
+	if (frame->plain || !globe->clouds_tiles)
+		return 0.0f;
+	const float field = field_shown(globe, frame) ? frame->field_amount : 0.0f;
+	return globe->cloud_amount * frame->clouds * (1.0f - CLOUDS_LOST_UNDER_FIELD * field);
+}
+
+// Draws the clouds a camera sees into their own frame, `amount` of them showing, and makes a texture of it.
+static void draw_clouds_frame(const Globe *globe, const Camera *camera, Vec3 sun, float amount)
+{
+	CloudsLayer layer;
+	clouds_layer(camera->height, &layer);
+	// Only the part of the frame the layer can show in is drawn: from far out, the Earth's disc and not the space
+	// about it.
+	uint32_t part[4];
+	const bool in_view = clouds_bounds(&layer, camera, GLOBE_CLOUDS_WIDTH, GLOBE_CLOUDS_HEIGHT, part);
+	set_clouds_target(globe);
+	if (in_view) {
+		float pixel_constants[CLOUDS_CONSTANTS];
+		clouds_constants(&layer, camera, sun, amount, GLOBE_CLOUDS_HEIGHT, pixel_constants);
+		xsdk_gpu_set_scissor(part[0], part[1], part[2], part[3]);
+		xsdk_gpu_set_shaders(&globe->atmo_vertex, &globe->cloud_pixel);
+		xsdk_built_shader_set_literals(&atmo_vert);
+		xsdk_built_shader_set_literals(&cloud_frag);
+		set_rays(camera);
+		xsdk_gpu_set_pixel_constants(CLOUD_FRAG_PUSH, pixel_constants, CLOUD_FRAG_PUSH_REGISTERS);
+		xsdk_gpu_set_texture(CLOUD_FRAG_SAMPLER_0_0, &globe->cover, &globe->cover_sampler);
+		xsdk_gpu_set_texture(CLOUD_FRAG_SAMPLER_0_1, &globe->noise, &globe->noise_sampler);
+		xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->quad_vertices), QUAD_VERTICES_BYTES);
+		xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
+	}
+	resolve_clouds(globe);
+}
+
+void globe_draw_clouds(const Globe *globe, const Camera *camera, const GlobeFrame *frame)
+{
+	const float amount = clouds_shown(globe, frame);
+	if (amount > 0.0f)
+		draw_clouds_frame(globe, camera, sun_direction(frame->utc), amount);
+}
+
+// Lays the clouds' frame over the frame being drawn: what it covers of the ground and the stars, it replaces.
+static void draw_clouds_over(const Globe *globe)
+{
+	const float whole_frame[BAR_VERT_PUSH_REGISTERS * 4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+	// To four readings about each pixel, three quarters of a texel of the clouds' frame off it.
+	const float across = 0.75f / GLOBE_CLOUDS_WIDTH;
+	const float down = 0.75f / GLOBE_CLOUDS_HEIGHT;
+	const float pixel_constants[OVER_FRAG_PUSH_REGISTERS * 4] = { across, down, across, -down };
+	xsdk_gpu_set_blend(&globe->blend_cover);
+	xsdk_gpu_set_shaders(&globe->bar_vertex, &globe->over_pixel);
+	xsdk_built_shader_set_literals(&bar_vert);
+	xsdk_built_shader_set_literals(&over_frag);
+	xsdk_gpu_set_vertex_constants(BAR_VERT_PUSH, whole_frame, BAR_VERT_PUSH_REGISTERS);
+	xsdk_gpu_set_pixel_constants(OVER_FRAG_PUSH, pixel_constants, OVER_FRAG_PUSH_REGISTERS);
+	xsdk_gpu_set_texture(OVER_FRAG_SAMPLER_0_0, &globe->clouds_frame, &globe->frame_sampler);
+	xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->quad_vertices), QUAD_VERTICES_BYTES);
+	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
+}
+
 static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, const GlobeFrame *frame)
 {
 	// The forecast's field, if one shows: the maps of the steps about the frame's moment, and how far between them.
@@ -536,20 +696,22 @@ static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, cons
 	uint32_t step = 0;
 	float between = 0.0f;
 	// With none, the shader still reads the three textures, and takes nothing from them.
-	const XsdkTexture *field_before = &globe->clouds;
-	const XsdkTexture *field_after = &globe->clouds;
+	const XsdkTexture *field_before = &globe->night;
+	const XsdkTexture *field_after = &globe->night;
 	if (field) {
 		const GlobeField *const held = &globe->fields[frame->field];
 		(void)forecast_step_at(held->times, held->steps, (double)frame->utc, &step, &between);
 		field_before = &globe->field_textures[frame->field][step];
 		field_after = &globe->field_textures[frame->field][step + 1];
 	}
-	const float clouds = globe->cloud_amount * smooth_step(CLOUDS_GONE_ALTITUDE, CLOUDS_FULL_ALTITUDE, camera->height) *
-		(1.0f - CLOUDS_LOST_UNDER_FIELD * field_amount);
+	// The clouds' shadows fall from where the layer drawn for this height has its clouds.
+	CloudsLayer layer;
+	clouds_layer(camera->height, &layer);
+	const float shadows = CLOUDS_SHADOW * clouds_shown(globe, frame);
 	const float pixel_constants[GLOBE_FRAG_PUSH_REGISTERS * 4] = {
 		sun.x, sun.y, sun.z, frame->plain ? 1.0f : 0.0f,
 		camera->eye.x, camera->eye.y, camera->eye.z, 0.0f,
-		clouds, CLOUD_HEIGHT, CLOUD_CLEAR, 1.0f / (CLOUD_FULL - CLOUD_CLEAR),
+		shadows, clouds_shadow_height(&layer), CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR),
 		1.0f, 0.0f, 0.0f, 0.0f,
 		between, field ? ramp_row(frame->field) : 0.0f, field_amount, 0.0f,
 	};
@@ -559,7 +721,7 @@ static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, cons
 	xsdk_built_shader_set_literals(&globe_frag);
 	xsdk_gpu_set_pixel_constants(GLOBE_FRAG_PUSH, pixel_constants, GLOBE_FRAG_PUSH_REGISTERS);
 	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_1, &globe->night, &globe->map_sampler);
-	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_2, &globe->clouds, &globe->map_sampler);
+	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_2, &globe->cover, &globe->cover_sampler);
 	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_4, field_before, &globe->map_sampler);
 	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_5, field_after, &globe->map_sampler);
 	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_6, &globe->ramp, &globe->ramp_sampler);
@@ -598,13 +760,6 @@ static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, cons
 
 static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun)
 {
-	const Vec3 right = vec3_scale(camera->right, camera->tan_half_fov_x);
-	const Vec3 up = vec3_scale(camera->up, camera->tan_half_fov_y);
-	const float vertex_constants[ATMO_VERT_PUSH_REGISTERS * 4] = {
-		camera->forward.x, camera->forward.y, camera->forward.z, 0.0f,
-		right.x, right.y, right.z, 0.0f,
-		up.x, up.y, up.z, 0.0f,
-	};
 	const float pixel_constants[ATMO_FRAG_PUSH_REGISTERS * 4] = {
 		camera->eye.x, camera->eye.y, camera->eye.z, 0.0f,
 		sun.x, sun.y, sun.z, AIR_STRENGTH,
@@ -613,7 +768,7 @@ static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun)
 	xsdk_gpu_set_shaders(&globe->atmo_vertex, &globe->atmo_pixel);
 	xsdk_built_shader_set_literals(&atmo_vert);
 	xsdk_built_shader_set_literals(&atmo_frag);
-	xsdk_gpu_set_vertex_constants(ATMO_VERT_PUSH, vertex_constants, ATMO_VERT_PUSH_REGISTERS);
+	set_rays(camera);
 	xsdk_gpu_set_pixel_constants(ATMO_FRAG_PUSH, pixel_constants, ATMO_FRAG_PUSH_REGISTERS);
 	xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->quad_vertices), QUAD_VERTICES_BYTES);
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
@@ -722,25 +877,132 @@ void globe_draw(const Globe *globe, const Camera *camera, const GlobeFrame *fram
 	if (!frame->plain)
 		draw_stars(globe, camera, frame->utc);
 	draw_ground(globe, camera, sun, frame);
+	if (clouds_shown(globe, frame) > 0.0f)
+		draw_clouds_over(globe);
 	if (!frame->plain)
 		draw_air(globe, camera, sun);
 	draw_legend(globe, frame);
 }
 
-bool globe_set_clouds(Globe *globe, const Gray *clouds)
+bool globe_set_clouds(Globe *globe, const CloudsCube *clouds)
 {
 	XsdkTexture texture;
-	if (!make_gray_texture(&texture, clouds, "the clouds map"))
+	if (!make_cover_texture(&texture, clouds))
 		return false;
 	// The frames already queued still read the old texture.
 	const NTSTATUS status = xsdk_gpu_wait(xsdk_gpu_fence(), FENCE_TIMEOUT_MS);
 	if (!NT_SUCCESS(status))
 		app_log("globe: xsdk_gpu_wait failed before the clouds changed: 0x%08X", (unsigned)status);
-	xsdk_texture_free(&globe->clouds);
-	globe->clouds = texture;
+	xsdk_texture_free(&globe->cover);
+	globe->cover = texture;
 	if (!globe->has_clouds)
 		globe->cloud_amount = 0.0f;
 	globe->has_clouds = true;
+	return true;
+}
+
+// The milliseconds the GPU takes over one frame of clouds from a camera, from a few of them.
+static float time_clouds(const Globe *globe, const Camera *camera, Vec3 sun)
+{
+	const double start = seconds_now();
+	for (uint32_t i = 0; i < CHECK_TIMED_FRAMES; i++)
+		draw_clouds_frame(globe, camera, sun, 1.0f);
+	const NTSTATUS status = xsdk_gpu_wait(xsdk_gpu_fence(), FENCE_TIMEOUT_MS);
+	if (!NT_SUCCESS(status)) {
+		app_log("globe: xsdk_gpu_wait failed while the clouds were timed: 0x%08X", (unsigned)status);
+		return 0.0f;
+	}
+	return (float)((seconds_now() - start) * 1000.0 / CHECK_TIMED_FRAMES);
+}
+
+// What the map holds all about a place, read at a level whose texels are most of a degree: 1 where it is thick
+// with cloud, -1 where it is clear, and 0 where it is neither or not the same all about.
+static int32_t map_about(const CloudsCube *clouds, float lat, float lon)
+{
+	static const float about[5][2] = { { 0, 0 }, { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+	bool thick = true;
+	bool clear = true;
+	for (uint32_t i = 0; i < 5; i++) {
+		const Vec3 direction = sphere_point(lat + about[i][0] * CHECK_ABOUT, lon + about[i][1] * CHECK_ABOUT);
+		const float value = clouds_cube_at(clouds, direction, CHECK_MAP_LEVEL);
+		thick = thick && value >= CHECK_THICK;
+		clear = clear && value <= CLOUDS_CLEAR - CHECK_MARGIN;
+	}
+	return thick ? 1 : clear ? -1 : 0;
+}
+
+// The fewer of the thick and of the clear places the check would look at about a latitude and longitude.
+static uint32_t places_to_judge(const CloudsCube *clouds, float lat, float lon)
+{
+	uint32_t thick = 0;
+	uint32_t clear = 0;
+	for (int32_t north = -CHECK_REACH; north <= CHECK_REACH; north++) {
+		for (int32_t east = -CHECK_REACH; east <= CHECK_REACH; east++) {
+			const int32_t held = map_about(clouds, lat + (float)north * CHECK_STEP, lon + (float)east * CHECK_STEP);
+			thick += held > 0;
+			clear += held < 0;
+		}
+	}
+	return thick < clear ? thick : clear;
+}
+
+bool globe_check_clouds(const Globe *globe, const CloudsCube *clouds, time_t utc, GlobeCloudsCheck *found)
+{
+	memset(found, 0, sizeof *found);
+	if (!globe->clouds_tiles)
+		return false;
+	// Over the equator, at the longitude of a few with the most to judge by: both thick cloud and clear sky.
+	uint32_t most = 0;
+	for (uint32_t i = 0; i < CHECK_LONGITUDES; i++) {
+		const float lon = (float)i * (2.0f * APP_PI / CHECK_LONGITUDES) - APP_PI;
+		const uint32_t places = places_to_judge(clouds, 0.0f, lon);
+		if (i == 0 || places > most) {
+			most = places;
+			found->lon = lon;
+		}
+	}
+	const float aspect = (float)GLOBE_CLOUDS_WIDTH / GLOBE_CLOUDS_HEIGHT;
+	const Vec3 sun = sun_direction(utc);
+	Camera camera = { .lat = 0.0f, .lon = found->lon, .altitude = CHECK_ALTITUDE };
+	camera_update(&camera, aspect);
+	draw_clouds_frame(globe, &camera, sun, 1.0f);
+	const NTSTATUS status = xsdk_gpu_wait(xsdk_gpu_fence(), FENCE_TIMEOUT_MS);
+	if (!NT_SUCCESS(status)) {
+		app_log("globe: xsdk_gpu_wait failed before the clouds' frame was read: 0x%08X", (unsigned)status);
+		return false;
+	}
+	// The frame's texels come back as they would be uploaded: alpha, the cover, in each word's top byte.
+	static uint32_t rows[GLOBE_CLOUDS_HEIGHT][GLOBE_CLOUDS_WIDTH];
+	xsdk_texture_download_rows(&globe->clouds_frame, 0, 0, GLOBE_CLOUDS_HEIGHT, rows, sizeof rows[0]);
+	found->corner = rows[CHECK_CORNER][CHECK_CORNER] >> 24;
+
+	CloudsLayer layer;
+	clouds_layer(camera.height, &layer);
+	const float middle = 1.0f + (layer.base + layer.top) / 2.0f;
+	for (int32_t north = -CHECK_REACH; north <= CHECK_REACH; north++) {
+		for (int32_t east = -CHECK_REACH; east <= CHECK_REACH; east++) {
+			const float lat = (float)north * CHECK_STEP;
+			const float lon = found->lon + (float)east * CHECK_STEP;
+			const int32_t held = map_about(clouds, lat, lon);
+			float x = 0.0f;
+			float y = 0.0f;
+			// The place is looked for half way up the layer over it.
+			const Vec3 point = vec3_scale(sphere_point(lat, lon), middle);
+			if (held == 0 || !camera_project(&camera, point, GLOBE_CLOUDS_WIDTH, GLOBE_CLOUDS_HEIGHT, &x, &y) ||
+				x < 0.0f || y < 0.0f || x >= GLOBE_CLOUDS_WIDTH || y >= GLOBE_CLOUDS_HEIGHT)
+				continue;
+			const uint32_t cover = rows[(uint32_t)y][(uint32_t)x] >> 24;
+			found->thick += held > 0;
+			found->thick_covered += held > 0 && cover >= CHECK_COVERED;
+			found->clear += held < 0;
+			found->clear_left += held < 0 && cover <= CHECK_LEFT_CLEAR;
+		}
+	}
+
+	found->far_ms = time_clouds(globe, &camera, sun);
+	Camera inside = { .lat = 0.0f, .lon = found->lon, .altitude = CHECK_INSIDE_ALTITUDE, .tilt = CHECK_INSIDE_TILT };
+	camera_update(&inside, aspect);
+	found->near_ms = time_clouds(globe, &inside, sun);
 	return true;
 }
 
@@ -773,7 +1035,9 @@ void globe_destroy(Globe *globe)
 	image_free(&globe->day_small);
 	xsdk_texture_free(&globe->ramp);
 	xsdk_gpu_free(globe->field_memory);
-	xsdk_texture_free(&globe->clouds);
+	xsdk_texture_free(&globe->clouds_frame);
+	xsdk_texture_free(&globe->noise);
+	xsdk_texture_free(&globe->cover);
 	xsdk_texture_free(&globe->night);
 	xsdk_texture_free(&globe->day);
 	for (uint32_t block = 0; block < GLOBE_TILE_BLOCKS; block++)
@@ -781,6 +1045,8 @@ void globe_destroy(Globe *globe)
 	xsdk_gpu_free(globe->quad_vertices);
 	xsdk_gpu_free(globe->star_vertices);
 	xsdk_gpu_free(globe->tile_meshes);
+	xsdk_shader_free(&globe->over_pixel);
+	xsdk_shader_free(&globe->cloud_pixel);
 	xsdk_shader_free(&globe->bar_pixel);
 	xsdk_shader_free(&globe->bar_vertex);
 	xsdk_shader_free(&globe->star_pixel);

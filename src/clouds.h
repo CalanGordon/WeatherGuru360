@@ -1,0 +1,84 @@
+// The clouds as a layer of the air with depth to it, with no xsdk call in it: the satellites' map of the whole Earth
+// wrapped onto a cube, which a shader looks up by direction with no arithmetic of angles; the noise that gives the
+// layer its billows; and where the layer lies, and how it is drawn, for a camera at a height.
+
+#ifndef APP_CLOUDS_H
+#define APP_CLOUDS_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "camera.h"
+#include "image.h"
+#include "vecmath.h"
+
+enum {
+	CLOUDS_FACES = 6,
+	// A face's side in texels: four of them go round the equator, as many texels as the satellites' map has there.
+	CLOUDS_FACE_SIZE = 1024,
+	CLOUDS_FACE_LEVELS = 11,
+	// The noise is a cube of this many values a side that repeats in every direction.
+	CLOUDS_NOISE_SIZE = 32,
+	// The floats of cloud.frag's constants: five vec4.
+	CLOUDS_CONSTANTS = 20,
+};
+
+// The map's value where the sky is clear, and where the cloud is full: it is infrared, brighter the colder, and
+// clear ground and sea read from about 0.2 in the tropics to 0.45 where it is cold.
+#define CLOUDS_CLEAR 0.40f
+#define CLOUDS_FULL 0.86f
+// How much of the sunlight full cloud keeps from the ground under it.
+#define CLOUDS_SHADOW 0.55f
+
+// The map on a cube: levels[i] holds level i's six faces one after another, +x, -x, +y, -y, +z then -z, each
+// CLOUDS_FACE_SIZE >> i texels square, a row after another from the top, a byte a texel as the map has them.
+typedef struct {
+	uint8_t *levels[CLOUDS_FACE_LEVELS];
+} CloudsCube;
+
+// The direction a place on a face looks along, s across and t down from -1 to 1, as a cube texture's lookup has
+// it (Vulkan's, which xsdk's cube textures follow): not of unit length.
+Vec3 clouds_face_direction(uint32_t face, float s, float t);
+// The face a direction looks at, and where on it, s across and t down from -1 to 1.
+uint32_t clouds_face_of(Vec3 direction, float *s, float *t);
+// Wraps a map of the whole Earth, longitude 180 west at its left edge and the north pole at its top, onto a cube, with
+// every smaller level. False, with nothing to free, without memory. A second or two of one core for a large map.
+bool clouds_cube_make(CloudsCube *cube, const Gray *map);
+void clouds_cube_free(CloudsCube *cube);
+// The cube's value toward a direction, 0 to 1, from the nearest texel of a level, 0 the finest.
+float clouds_cube_at(const CloudsCube *cube, Vec3 direction, uint32_t level);
+
+// Fills CLOUDS_NOISE_SIZE cubed bytes, a slice after another, with billows: bright blobs of two sizes, which repeat
+// from each face of the cube to the one opposite.
+void clouds_noise(uint8_t *values);
+
+// How the layer is drawn for a camera at a height, all lengths in Earth radii.
+typedef struct {
+	// The layer lies between these heights above the ground: the clouds' true ones from near the ground, and several
+	// times those from far out in space, where the truth would be thinner than a pixel and show no depth.
+	float base;
+	float top;
+	// How many times the noise repeats along an Earth radius, for the large billows and for the small, and how much
+	// of the map's value each may add or take away: from far out the satellites' picture is left nearly as it is.
+	float shape_frequency;
+	float detail_frequency;
+	float shape_amount;
+	float detail_amount;
+	// How far toward the sun the layer is looked through for a cloud's shade on itself.
+	float light_reach;
+	// How dark a whole layer's worth of cloud is: the optical depth of a ray straight down through full cloud.
+	float depth;
+} CloudsLayer;
+
+void clouds_layer(float camera_height, CloudsLayer *layer);
+// How high above the ground the clouds are taken to be for the shadows they throw on it.
+float clouds_shadow_height(const CloudsLayer *layer);
+// The part of a width by height frame the layer can show in, for a camera outside it: rect holds its left, top,
+// width and height in pixels. False if none of the layer is in the frame.
+bool clouds_bounds(const CloudsLayer *layer, const Camera *camera, uint32_t width, uint32_t height, uint32_t rect[4]);
+// cloud.frag's constants, as its block has them: for a camera and the unit vector to the sun, with `amount` of the
+// clouds showing, 0 to 1, in a frame this many pixels high.
+void clouds_constants(const CloudsLayer *layer, const Camera *camera, Vec3 sun, float amount, uint32_t height,
+	float constants[CLOUDS_CONSTANTS]);
+
+#endif
