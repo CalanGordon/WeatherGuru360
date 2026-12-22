@@ -360,6 +360,9 @@ static uint32_t view_tiles(
 			if (root <= 0.0)
 				continue;
 			const double along = (-b - sqrt(root)) / (2.0 * a);
+			// A ray that climbs away from the globe meets it only behind the camera.
+			if (along <= 0.0)
+				continue;
 			const Spot hit = { eye.x + ray.x * along, eye.y + ray.y * along, eye.z + ray.z * along };
 			const double lat = asin(fmax(fmin(hit.y, 1.0), -1.0));
 			const double lon = atan2(hit.x, hit.z);

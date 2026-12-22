@@ -14,6 +14,10 @@ static const double HORIZON_SLACK = 0.01;
 // Toward the poles a tile's columns crowd together; there the split works from between its two scales, and never
 // from less than this part of the tile's height.
 static const double POLAR_LEAST = 0.03;
+// Ground seen at a slant is squeezed on screen the way it slants. The sampler's anisotropic filter still shows most
+// of what the other way holds, so the split gives up only the fourth root of the squeeze, and of no less than this
+// cosine of the slant: about a level at the horizon, where the air hides it.
+static const double SLANT_LEAST = 0.05;
 
 typedef struct {
 	double x;
@@ -256,8 +260,10 @@ static void visit(Choice *choice, uint32_t z, uint32_t row, uint32_t col)
 			return;
 		const double least_lat = lat_bottom < 0.0 && lat_top > 0.0 ? 0.0 : fmin(fabs(lat_top), fabs(lat_bottom));
 		const double polar = sqrt(fmax(cos(least_lat), POLAR_LEAST));
+		// The cosine of the angle between the ground's own up, at its nearest, and the way to the camera from there.
+		const double slant = fmax(-point_dot(to_nearest, nearest) / distance, SLANT_LEAST);
 		const bool fine_enough =
-			span * polar <= SPLIT_PIXELS * TILE_PIXELS * distance * choice->pixel_angle;
+			span * polar * sqrt(sqrt(slant)) <= SPLIT_PIXELS * TILE_PIXELS * distance * choice->pixel_angle;
 		// Splitting adds three patches; one that can't be split for want of room is drawn as it is.
 		if (z == TILE_Z_MAX || fine_enough || choice->count + 4 > choice->max) {
 			if (choice->count < choice->max)
