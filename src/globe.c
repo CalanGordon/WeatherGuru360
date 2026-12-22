@@ -819,7 +819,8 @@ static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun, const G
 	const float pixel_constants[ATMO_FRAG_PUSH_REGISTERS * 4] = {
 		camera->eye.x, camera->eye.y, camera->eye.z, 0.0f,
 		sun.x, sun.y, sun.z, AIR_STRENGTH,
-		1.0f / frame->width, 1.0f / frame->height, clouds ? clouds_hide_air(&layer, camera->height) : 0.0f, 0.0f,
+		1.0f / frame->width, 1.0f / frame->height, clouds ? clouds_hide_air(&layer, camera->height) : 0.0f,
+		0.5f * frame->width / (float)globe->clouds_width,
 	};
 	xsdk_gpu_set_blend(&globe->blend_add);
 	xsdk_gpu_set_shaders(&globe->atmo_vertex, &globe->atmo_pixel);

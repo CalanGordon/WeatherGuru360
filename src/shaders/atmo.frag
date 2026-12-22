@@ -14,7 +14,7 @@ layout(push_constant) uniform Push {
 	vec4 sun;
 	// xy: 1 over the frame's width and height in pixels. z: how much of the air the clouds hide where they cover
 	// the frame: all of it from under their top, as most of the air a ray goes through is then behind them, and
-	// none from far over it.
+	// none from far over it. w: half a pixel of the clouds' frame, in this frame's pixels.
 	vec4 clouds;
 } pc;
 
@@ -47,6 +47,14 @@ void main()
 	// Brighter looking toward the sun, as air scatters most light forward.
 	float forward = max(dot(ray, pc.sun.xyz), 0.0);
 	float glow = haze * halo * thin * lit * (1.0 + 1.5 * forward * forward) * pc.sun.w;
-	float hidden = texture(u_clouds, gl_FragCoord.xy * pc.clouds.xy).a * pc.clouds.z;
+	// The clouds' cover as over.frag reads it, four readings about the pixel: each pixel of a square of four of
+	// the clouds' frame starts its steps a different way in, and one reading alone shows that as a comb along
+	// the horizon.
+	vec2 at = gl_FragCoord.xy * pc.clouds.xy;
+	vec2 down_right = pc.clouds.xy * pc.clouds.w;
+	vec2 up_right = vec2(down_right.x, -down_right.y);
+	float cover = texture(u_clouds, at + down_right).a + texture(u_clouds, at - down_right).a;
+	cover = cover + texture(u_clouds, at + up_right).a + texture(u_clouds, at - up_right).a;
+	float hidden = cover * 0.25 * pc.clouds.z;
 	o_color = vec4(air * (glow * (1.0 - hidden)), 1.0);
 }
