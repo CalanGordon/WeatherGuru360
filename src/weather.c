@@ -121,7 +121,8 @@ static void keep_file(ForecastField field, const uint8_t *bytes, size_t size_byt
 	for (uint32_t i = 0; i < sizeof cache_folders / sizeof cache_folders[0]; i++)
 		(void)mkdir(cache_folders[i], 0777);
 	char path[PATH_MAX_BYTES];
-	char part[PATH_MAX_BYTES];
+	// The path and ".part".
+	char part[PATH_MAX_BYTES + 8];
 	(void)snprintf(path, sizeof path, CACHE_FILE_FORMAT, forecast_variable(field));
 	(void)snprintf(part, sizeof part, "%s.part", path);
 	FILE *const file = fopen(part, "wb");
