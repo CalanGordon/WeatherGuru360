@@ -2,9 +2,10 @@
 // and the air where they really are, the live clouds once they have arrived over the network, and the ground in
 // satellite tiles that sharpen as the camera comes down, to 10 m a pixel.
 //
-// The left stick flies over the globe and the triggers change height. A stops and starts its slow turn, X hides the
-// text, Y takes a screenshot, the D-pad moves the clock (left and right) and puts it back (up). Back ends the app, as
-// does the Guide's Xbox Home.
+// The left stick flies over the globe and the triggers change height; the right stick tips the view up toward the
+// horizon and turns it, and a click of it brings the view back level. A stops and starts the globe's slow turn, X
+// hides the text, Y takes a screenshot, the D-pad moves the clock (left and right) and puts it back (up). Back ends
+// the app, as does the Guide's Xbox Home.
 //
 // Started from xsdk's samples/template and samples/cube (MIT licence, copyright (c) 2026 Mena; LICENSES/xsdk-MIT.txt).
 
@@ -68,6 +69,11 @@ static const float FLY_RATE = 0.6f;
 static const float FLY_HEIGHT_FULL = 1.5f;
 // The height halves in under half a second at a full trigger.
 static const float ZOOM_RATE = 1.6f;
+// Radians a second the right stick turns the view and tips it, and how the view comes back level when it is clicked.
+static const float LOOK_TURN_RATE = 1.3f;
+static const float LOOK_TIP_RATE = 0.9f;
+static const float LEVEL_SECONDS = 0.35f;
+static const float LEVEL_DONE = 0.002f;
 // How long the speeds take to follow the sticks, so starts and stops are smooth.
 static const float FOLLOW_SECONDS = 0.18f;
 // The globe's own slow turn when nobody is flying, and how long after the last touch it starts again.
@@ -112,9 +118,13 @@ typedef struct {
 	uint32_t width;
 	uint32_t height;
 	// Speeds that follow the sticks and triggers.
-	float fly_lon;
-	float fly_lat;
+	float fly_across;
+	float fly_ahead;
+	float turn;
+	float tip;
 	float zoom;
+	// The view is on its way back to straight down with north up.
+	bool levelling;
 	bool turning;
 	float idle_seconds;
 	// Seconds the D-pad has moved the clock from now, and how long it has been held.
@@ -198,21 +208,48 @@ static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float se
 		app->hud = !app->hud;
 
 	const float across = stick(pad->thumb_lx);
-	const float up = stick(pad->thumb_ly);
+	const float ahead = stick(pad->thumb_ly);
+	const float turn = stick(pad->thumb_rx);
+	const float tip = stick(pad->thumb_ry);
 	const float closer = ((float)pad->right_trigger - (float)pad->left_trigger) / 255.0f;
-	const bool touched = across != 0.0f || up != 0.0f || closer != 0.0f;
+	const bool touched = across != 0.0f || ahead != 0.0f || turn != 0.0f || tip != 0.0f || closer != 0.0f;
 	app->idle_seconds = touched ? 0.0f : app->idle_seconds + seconds;
 
 	const float follow = 1.0f - expf(-seconds / FOLLOW_SECONDS);
-	app->fly_lon += (across * FLY_RATE - app->fly_lon) * follow;
-	app->fly_lat += (up * FLY_RATE - app->fly_lat) * follow;
+	app->fly_across += (across * FLY_RATE - app->fly_across) * follow;
+	app->fly_ahead += (ahead * FLY_RATE - app->fly_ahead) * follow;
+	app->turn += (turn * LOOK_TURN_RATE - app->turn) * follow;
+	app->tip += (tip * LOOK_TIP_RATE - app->tip) * follow;
 	app->zoom += (closer * ZOOM_RATE - app->zoom) * follow;
 
 	Camera *const camera = &app->camera;
+	// A click of the right stick brings the view back to straight down with north up; the stick itself stops that.
+	if (pressed & INPUT_GAMEPAD_RIGHT_THUMB)
+		app->levelling = true;
+	if (turn != 0.0f || tip != 0.0f)
+		app->levelling = false;
+	if (app->levelling) {
+		const float left = expf(-seconds / LEVEL_SECONDS);
+		camera->tilt *= left;
+		camera->heading *= left;
+		app->levelling = camera->tilt > LEVEL_DONE || fabsf(camera->heading) > LEVEL_DONE;
+	}
+	camera->heading += app->turn * seconds;
+	if (camera->heading > APP_PI)
+		camera->heading -= 2.0f * APP_PI;
+	if (camera->heading < -APP_PI)
+		camera->heading += 2.0f * APP_PI;
+	camera->tilt = fminf(fmaxf(camera->tilt + app->tip * seconds, 0.0f), CAMERA_TILT_MAX);
+
+	// The left stick flies along the ground as the frame shows it: up the frame is the way the camera faces.
 	const float reach = camera->altitude < FLY_HEIGHT_FULL ? camera->altitude : FLY_HEIGHT_FULL;
+	const float sin_heading = sinf(camera->heading);
+	const float cos_heading = cosf(camera->heading);
+	const float north = app->fly_ahead * cos_heading - app->fly_across * sin_heading;
+	const float east = app->fly_ahead * sin_heading + app->fly_across * cos_heading;
 	// A degree of longitude is shorter the nearer the pole, and the ground should pass at the same speed.
-	camera->lon += app->fly_lon * reach * seconds / fmaxf(cosf(camera->lat), 0.1f);
-	camera->lat += app->fly_lat * reach * seconds;
+	camera->lon += east * reach * seconds / fmaxf(cosf(camera->lat), 0.1f);
+	camera->lat += north * reach * seconds;
 	if (app->turning && app->idle_seconds > TURN_AFTER_SECONDS)
 		camera->lon += TURN_RATE * seconds;
 	camera->altitude *= expf(-app->zoom * seconds);
@@ -259,7 +296,7 @@ static void draw_hud(const App *app, time_t utc)
 	const float lat = camera->lat / APP_DEGREES;
 	const float lon = camera->lon / APP_DEGREES;
 	(void)snprintf(text, sizeof text, "%.2f\xC2\xB0%c  %.2f\xC2\xB0%c   %.0f km up", fabsf(lat), lat < 0.0f ? 'S' : 'N',
-		fabsf(lon), lon < 0.0f ? 'W' : 'E', camera->altitude * EARTH_RADIUS_KM);
+		fabsf(lon), lon < 0.0f ? 'W' : 'E', camera->height * EARTH_RADIUS_KM);
 	xsdk_text_draw(left, top + big_line + line / 2, 1, TEXT_ARGB, text);
 
 	struct tm tm;
@@ -301,7 +338,8 @@ static void draw_hud(const App *app, time_t utc)
 
 	const int32_t bottom = (int32_t)app->height - top - line;
 	xsdk_text_draw(left, bottom - line * 3, 1, DIM_ARGB,
-		"Left stick: fly   Triggers: height   A: turn   D-pad: clock   X: text   Y: screenshot   Back: exit");
+		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: spin   D-pad: clock   X: text"
+		"   Y: screenshot   Back: exit");
 	// EOX's licence asks for these words.
 	xsdk_text_draw(left, bottom - line * 3 / 2, 1, DIM_ARGB,
 		"Ground: EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH"

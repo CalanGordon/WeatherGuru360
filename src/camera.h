@@ -1,4 +1,5 @@
-// The camera: it looks straight down at a point of the ground, north up, from a height above it.
+// The camera: it looks at a point of the ground from a distance, straight down with north up, or tipped up toward the
+// horizon and turned to face any way.
 
 #ifndef APP_CAMERA_H
 #define APP_CAMERA_H
@@ -7,24 +8,32 @@
 
 #include "vecmath.h"
 
-// The lowest and highest the camera goes, in Earth radii above the ground: about 10 km, where a pixel of the finest
-// tiles covers a pixel of the screen, and 76,000 km.
+// The nearest and furthest the camera goes from the place it looks at, in Earth radii: about 10 km, where a pixel of
+// the finest tiles covers a pixel of the screen, and 76,000 km.
 #define CAMERA_ALTITUDE_MIN 0.0015f
 #define CAMERA_ALTITUDE_MAX 12.0f
 // The latitude stops short of the poles, where north has no direction on screen.
 #define CAMERA_LAT_MAX (85.0f * APP_DEGREES)
 #define CAMERA_FOV_Y (40.0f * APP_DEGREES)
+// The furthest the view tips up from straight down: the horizon is then well inside the frame from any height.
+#define CAMERA_TILT_MAX (80.0f * APP_DEGREES)
 
 typedef struct {
-	// What the camera looks at, and how high above it the camera is.
+	// The place on the ground the camera looks at, and how far from it the camera is: its height, when it looks
+	// straight down.
 	float lat;
 	float lon;
 	float altitude;
-	// Worked out by camera_update: where the camera is, its axes, the tangents of half its field of view, and its
-	// matrices: the world into clip space; the same for positions measured from the camera, which the ground is drawn
-	// with, as close to the ground the difference of two positions keeps digits their sum with the camera's loses;
-	// and directions from the camera into clip space, for the sky.
+	// How far the view is tipped up from straight down, and which way the top of the frame faces along the ground,
+	// clockwise from north.
+	float tilt;
+	float heading;
+	// Worked out by camera_update: where the camera is, its height above the ground, its axes, the tangents of half
+	// its field of view, and its matrices: the world into clip space; the same for positions measured from the camera,
+	// which the ground is drawn with, as close to the ground the difference of two positions keeps digits their sum
+	// with the camera's loses; and directions from the camera into clip space, for the sky.
 	Vec3 eye;
+	float height;
 	Vec3 forward;
 	Vec3 right;
 	Vec3 up;

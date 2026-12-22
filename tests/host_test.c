@@ -84,13 +84,20 @@ static void check_camera(void)
 		seen && near(height / 2.0f - y, limb_pixels, 0.5f) && limb_pixels < height / 2.0f);
 	check("camera: the limb's point is on the globe", near(sqrtf(vec3_dot(limb_point, limb_point)), 1.0f, 1e-4f));
 
-	// Depth runs from 0 at the near plane to 1 at the far one, and the whole globe lies between, at every height.
+	// Depth runs from 0 at the near plane to 1 at the far one, and all the ground the camera can see lies between, at
+	// every height: from the place it looks at to the limb.
 	bool depths = true;
 	for (float altitude = CAMERA_ALTITUDE_MIN; altitude <= CAMERA_ALTITUDE_MAX; altitude *= 1.5f) {
 		camera.altitude = altitude;
 		camera_update(&camera, width / height);
 		const float *const m = camera.view_projection.m;
-		const Vec3 points[2] = { sphere_point(camera.lat, camera.lon), vec3_scale(camera.forward, 1.0f) };
+		const float far_off = 1.0f + altitude;
+		const float edge = asinf(1.0f / far_off);
+		const Vec3 to_edge = vec3_add(vec3_scale(camera.forward, cosf(edge)), vec3_scale(camera.up, sinf(edge)));
+		const Vec3 points[2] = {
+			sphere_point(camera.lat, camera.lon),
+			vec3_add(camera.eye, vec3_scale(to_edge, sqrtf(far_off * far_off - 1.0f))),
+		};
 		for (int i = 0; i < 2; i++) {
 			const Vec3 p = points[i];
 			const float z = m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14];
@@ -98,7 +105,35 @@ static void check_camera(void)
 			depths = depths && w > 0.0f && z / w > 0.0f && z / w < 1.0f;
 		}
 	}
-	check("camera: the globe's nearest and furthest points lie between the near and far planes", depths);
+	check("camera: the ground it sees, from below it to the limb, lies between the near and far planes", depths);
+
+	// Tipped up 60 degrees and turned to face east: the place it looks at stays at the centre, the camera hangs
+	// behind it, and east is up the frame with north to its left.
+	Camera tipped = {
+		.lat = 20.0f * APP_DEGREES,
+		.lon = -40.0f * APP_DEGREES,
+		.altitude = 0.4f,
+		.tilt = 60.0f * APP_DEGREES,
+		.heading = 90.0f * APP_DEGREES,
+	};
+	camera_update(&tipped, width / height);
+	seen = camera_project(&tipped, sphere_point(tipped.lat, tipped.lon), width, height, &x, &y);
+	check("camera: tipped and turned, the place it looks at is still the frame's centre",
+		seen && near(x, width / 2.0f, 0.5f) && near(y, height / 2.0f, 0.5f));
+	seen = camera_project(&tipped, sphere_point(tipped.lat, tipped.lon + 3.0f * APP_DEGREES), width, height, &x, &y);
+	const bool east_up = seen && y < height / 2.0f - 20.0f && near(x, width / 2.0f, 2.0f);
+	seen = camera_project(&tipped, sphere_point(tipped.lat + 3.0f * APP_DEGREES, tipped.lon), width, height, &x, &y);
+	check("camera: facing east, east is up the frame and north to its left", east_up && seen && x < width / 2.0f - 20.0f);
+	check("camera: its height is how far it is above the ground, less than how far from the place it looks at",
+		near(tipped.height, sqrtf(vec3_dot(tipped.eye, tipped.eye)) - 1.0f, 1e-5f) && tipped.height > 0.0f &&
+			tipped.height < tipped.altitude);
+	// Right-handed: right across up points back along the view.
+	check("camera: its axes are unit vectors at right angles",
+		near(vec3_dot(tipped.forward, tipped.forward), 1.0f, 1e-5f) &&
+			near(vec3_dot(tipped.right, tipped.right), 1.0f, 1e-5f) && near(vec3_dot(tipped.up, tipped.up), 1.0f, 1e-5f) &&
+			near(vec3_dot(tipped.forward, tipped.right), 0.0f, 1e-5f) &&
+			near(vec3_dot(tipped.forward, tipped.up), 0.0f, 1e-5f) &&
+			near(vec3_dot(vec3_cross(tipped.right, tipped.up), tipped.forward), -1.0f, 1e-5f));
 
 	// The air is drawn from the same axes: the ray through the frame's top right corner.
 	camera.altitude = 2.0f;
@@ -289,10 +324,17 @@ static bool tile_holds(TileKey key, double lat, double lon)
 // Chooses a view's tiles and looks through a grid of the frame's pixels: each one that shows ground must show ground
 // of exactly one of the tiles. Returns how many tiles, or 0 if a pixel's ground is in none or in several, a level is
 // out of range, or the tiles ran out of room.
-static uint32_t view_tiles(float lat_degrees, float lon_degrees, float altitude, TileKey *under)
+static uint32_t view_tiles(
+	float lat_degrees, float lon_degrees, float altitude, float tilt_degrees, float heading_degrees, TileKey *under)
 {
 	enum { WIDTH = 1280, HEIGHT = 720, ACROSS = 31, DOWN = 17 };
-	Camera camera = { .lat = lat_degrees * APP_DEGREES, .lon = lon_degrees * APP_DEGREES, .altitude = altitude };
+	Camera camera = {
+		.lat = lat_degrees * APP_DEGREES,
+		.lon = lon_degrees * APP_DEGREES,
+		.altitude = altitude,
+		.tilt = tilt_degrees * APP_DEGREES,
+		.heading = heading_degrees * APP_DEGREES,
+	};
 	camera_update(&camera, (float)WIDTH / HEIGHT);
 	static TileSeen seen[TILE_PATCHES_MAX];
 	const uint32_t count = tiles_select(&camera, HEIGHT, seen, TILE_PATCHES_MAX);
@@ -334,20 +376,29 @@ static uint32_t view_tiles(float lat_degrees, float lon_degrees, float altitude,
 			if (tile_holds(seen[k].key, (double)camera.lat, (double)camera.lon))
 				*under = seen[k].key;
 	}
-	app_log("tiles: from %.4f radii over %.1f, %.1f: %u tiles, %u of the pixels tried show ground%s", (double)altitude,
-		(double)lat_degrees, (double)lon_degrees, (unsigned)count, (unsigned)ground, ok ? "" : ", NOT each in one tile");
+	app_log("tiles: from %.4f radii off %.1f, %.1f, tipped %.0f: %u tiles, %u of the pixels tried show ground%s",
+		(double)altitude, (double)lat_degrees, (double)lon_degrees, (double)tilt_degrees, (unsigned)count,
+		(unsigned)ground, ok ? "" : ", NOT each in one tile");
 	return ok && ground > 0 ? count : 0;
 }
 
 static void check_tile_views(void)
 {
 	check("tile views: from where the app starts, each pixel's ground is in one tile",
-		view_tiles(18.0f, -40.0f, 2.3f, NULL));
-	check("tile views: and from as high as the camera goes", view_tiles(0.1f, 0.1f, CAMERA_ALTITUDE_MAX, NULL));
-	check("tile views: and over the date line, near the pole", view_tiles(84.0f, 179.9f, 0.3f, NULL));
-	check("tile views: and from 130 km over Sydney", view_tiles(-33.9f, 151.2f, 0.02f, NULL));
+		view_tiles(18.0f, -40.0f, 2.3f, 0.0f, 0.0f, NULL));
+	check("tile views: and from as high as the camera goes",
+		view_tiles(0.1f, 0.1f, CAMERA_ALTITUDE_MAX, 0.0f, 0.0f, NULL));
+	check("tile views: and over the date line, near the pole", view_tiles(84.0f, 179.9f, 0.3f, 0.0f, 0.0f, NULL));
+	check("tile views: and from 130 km over Sydney", view_tiles(-33.9f, 151.2f, 0.02f, 0.0f, 0.0f, NULL));
 	check("tile views: and from as low as the camera goes, over Vienna",
-		view_tiles(48.2f, 16.4f, CAMERA_ALTITUDE_MIN, NULL));
+		view_tiles(48.2f, 16.4f, CAMERA_ALTITUDE_MIN, 0.0f, 0.0f, NULL));
+	// Tipped up, the frame holds ground from just below the camera out to the horizon, and still has room for it.
+	check("tile views: and tipped up to the horizon from there, facing north-east",
+		view_tiles(48.2f, 16.4f, CAMERA_ALTITUDE_MIN, 75.0f, 30.0f, NULL));
+	check("tile views: and tipped as far as the camera tips, from 300 km off Sydney, facing south-west",
+		view_tiles(-33.9f, 151.2f, 0.05f, 80.0f, -140.0f, NULL));
+	check("tile views: and tipped from far out, the limb across the frame",
+		view_tiles(18.0f, -40.0f, 2.3f, 50.0f, 90.0f, NULL));
 
 	// Coming down, the tile under the camera gets finer, from the coarsest level to the finest, and at each height one
 	// of its pixels covers about one of the screen's.
@@ -360,7 +411,7 @@ static void check_tile_views(void)
 	uint32_t z_first = 0;
 	for (uint32_t i = 0; i < ALTITUDES; i++) {
 		TileKey under = TILE_NONE;
-		const bool chosen = view_tiles(18.3f, -40.7f, altitudes[i], &under) > 0 && under != TILE_NONE;
+		const bool chosen = view_tiles(18.3f, -40.7f, altitudes[i], 0.0f, 0.0f, &under) > 0 && under != TILE_NONE;
 		const uint32_t z = chosen ? tile_z(under) : 0;
 		const double pixels = chosen ? tile_span(z) / TILE_PIXELS / (double)altitudes[i] / pixel_angle : 0.0;
 		app_log("tiles: at %.4f radii up the ground below is level %u, %.2f screen pixels to one of its own",

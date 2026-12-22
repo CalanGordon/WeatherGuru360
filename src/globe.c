@@ -63,12 +63,8 @@ static const float CLOUD_FADE_SECONDS = 2.5f;
 // and leave the ground's own detail clear.
 static const float CLOUDS_FULL_ALTITUDE = 0.12f;
 static const float CLOUDS_GONE_ALTITUDE = 0.012f;
-// The air's glow from space, and the part of it left close to the ground, where little air is below the camera: it
-// thins between these heights.
+// The air's glow.
 static const float AIR_STRENGTH = 0.95f;
-static const float AIR_LOW_PART = 0.3f;
-static const float AIR_FULL_ALTITUDE = 0.08f;
-static const float AIR_LOW_ALTITUDE = 0.002f;
 // Greenwich's sidereal time at the start of 2000 January 1, 12:00 UTC, in turns, and how far the stars turn a day.
 static const double SIDEREAL_TURNS_AT_J2000 = 18.697374558 / 24.0;
 static const double SIDEREAL_TURNS_A_DAY = 24.06570982441908 / 24.0;
@@ -442,7 +438,7 @@ static void patch_texture(const Globe *globe, TileKey key, int32_t slot, const X
 
 static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, bool plain)
 {
-	const float clouds = globe->cloud_amount * smooth_step(CLOUDS_GONE_ALTITUDE, CLOUDS_FULL_ALTITUDE, camera->altitude);
+	const float clouds = globe->cloud_amount * smooth_step(CLOUDS_GONE_ALTITUDE, CLOUDS_FULL_ALTITUDE, camera->height);
 	const float pixel_constants[GLOBE_FRAG_PUSH_REGISTERS * 4] = {
 		sun.x, sun.y, sun.z, plain ? 1.0f : 0.0f,
 		camera->eye.x, camera->eye.y, camera->eye.z, 0.0f,
@@ -498,11 +494,9 @@ static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun)
 		right.x, right.y, right.z, 0.0f,
 		up.x, up.y, up.z, 0.0f,
 	};
-	const float strength = AIR_STRENGTH *
-		(AIR_LOW_PART + (1.0f - AIR_LOW_PART) * smooth_step(AIR_LOW_ALTITUDE, AIR_FULL_ALTITUDE, camera->altitude));
 	const float pixel_constants[ATMO_FRAG_PUSH_REGISTERS * 4] = {
 		camera->eye.x, camera->eye.y, camera->eye.z, 0.0f,
-		sun.x, sun.y, sun.z, strength,
+		sun.x, sun.y, sun.z, AIR_STRENGTH,
 	};
 	xsdk_gpu_set_blend(&globe->blend_add);
 	xsdk_gpu_set_shaders(&globe->atmo_vertex, &globe->atmo_pixel);

@@ -8,6 +8,7 @@ sharpens, tile by tile of Sentinel-2 satellite imagery, until a pixel is 10 metr
 | Control | What it does |
 |---|---|
 | Left stick | fly over the globe |
+| Right stick | tip the view up toward the horizon and turn it; click it to look straight down again, north up |
 | Triggers | right goes down toward the ground, left back out to space |
 | A | stop or start the globe's slow turn |
 | D-pad left and right | move the clock back and on, to watch the night sweep round; up puts it back to now |

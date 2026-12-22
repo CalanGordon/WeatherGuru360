@@ -3,26 +3,38 @@
 // The sky is drawn as directions from the camera, a unit away.
 static const float SKY_NEAR = 0.1f;
 static const float SKY_FAR = 10.0f;
-// The near plane as a share of the height: the ground straight below is the nearest thing there is.
+// The near plane as a share of the height: the ground straight below is the nearest thing there is, and it is never
+// in a corner of the frame.
 static const float NEAR_SHARE = 0.5f;
-// Past the far limb, which is never further than the Earth's centre.
-static const float FAR_MARGIN = 1.5f;
+// The far plane is a little past the horizon, which no ground lies beyond.
+static const float FAR_MARGIN = 1.05f;
 
 void camera_update(Camera *camera, float aspect)
 {
+	// The ground's own axes at the place looked at, then the two along the ground the heading picks.
 	const Vec3 ground = sphere_point(camera->lat, camera->lon);
-	const float distance = 1.0f + camera->altitude;
-	camera->eye = vec3_scale(ground, distance);
-	camera->forward = vec3_scale(ground, -1.0f);
-	const Vec3 north = { 0, 1, 0 };
-	camera->right = vec3_normalize(vec3_cross(camera->forward, north));
-	camera->up = vec3_cross(camera->right, camera->forward);
+	const Vec3 east = vec3_normalize(vec3_cross((Vec3){ 0, 1, 0 }, ground));
+	const Vec3 north = vec3_cross(ground, east);
+	const float sin_heading = sinf(camera->heading);
+	const float cos_heading = cosf(camera->heading);
+	const Vec3 ahead = vec3_add(vec3_scale(north, cos_heading), vec3_scale(east, sin_heading));
+	const float sin_tilt = sinf(camera->tilt);
+	const float cos_tilt = cosf(camera->tilt);
+	camera->right = vec3_sub(vec3_scale(east, cos_heading), vec3_scale(north, sin_heading));
+	camera->forward = vec3_sub(vec3_scale(ahead, sin_tilt), vec3_scale(ground, cos_tilt));
+	camera->up = vec3_add(vec3_scale(ahead, cos_tilt), vec3_scale(ground, sin_tilt));
+	camera->eye = vec3_sub(ground, vec3_scale(camera->forward, camera->altitude));
+	// The eye's distance from the centre, less 1: sqrt(1 + x) - 1 as x / (sqrt(1 + x) + 1), which keeps its digits
+	// where the height is a thousandth of the radius.
+	const float past = camera->altitude * (2.0f * cos_tilt + camera->altitude);
+	camera->height = past / (sqrtf(1.0f + past) + 1.0f);
 	camera->tan_half_fov_y = tanf(CAMERA_FOV_Y / 2.0f);
 	camera->tan_half_fov_x = camera->tan_half_fov_y * aspect;
 
 	const Mat4 view = mat4_view(camera->eye, camera->right, camera->up, camera->forward);
+	const float horizon = sqrtf(camera->height * (2.0f + camera->height));
 	const Mat4 projection =
-		mat4_perspective(CAMERA_FOV_Y, aspect, camera->altitude * NEAR_SHARE, distance + FAR_MARGIN);
+		mat4_perspective(CAMERA_FOV_Y, aspect, camera->height * NEAR_SHARE, horizon * FAR_MARGIN);
 	camera->view_projection = mat4_multiply(&projection, &view);
 
 	const Mat4 turn = mat4_view((Vec3){ 0, 0, 0 }, camera->right, camera->up, camera->forward);

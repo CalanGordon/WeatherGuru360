@@ -1,7 +1,7 @@
 #version 450
 // The air's glow, added to the frame: a band of haze inside the limb, thickest where the ray grazes the ground, and a
 // halo outside it that dies away with height. Blue where the sun is high, the colour of dusk at the terminator, and
-// nothing on the night side.
+// nothing on the night side. From inside the air it is the sky: brightest at the horizon, darker overhead.
 layout(location = 0) in vec3 v_ray;
 layout(location = 0) out vec4 o_color;
 layout(push_constant) uniform Push {
@@ -14,9 +14,10 @@ layout(push_constant) uniform Push {
 void main()
 {
 	vec3 ray = normalize(v_ray);
-	// The ray's nearest point to the Earth's centre, and how far from the centre that is.
+	// The ray's nearest point to the Earth's centre, and how far from the centre that is. A ray that climbs away
+	// from the Earth is nearest it at the camera.
 	float along = -dot(pc.eye.xyz, ray);
-	vec3 nearest = pc.eye.xyz + ray * along;
+	vec3 nearest = pc.eye.xyz + ray * max(along, 0.0);
 	float miss = length(nearest);
 	// Half the ray's chord through the ground, which is also the cosine of the angle it meets the ground at; 0 for a
 	// ray that misses.
@@ -30,11 +31,14 @@ void main()
 	float haze = graze2 * graze2 * graze * 0.94 + 0.06;
 	float above = max(miss - 1.0, 0.0);
 	float halo = exp(-above * 70.0) * 0.88 + exp(-above * 10.0) * 0.12;
+	// A ray that climbs passes through less air the steeper it climbs: the sine of its climb, 0 for one that doesn't.
+	float climb = max(-along, 0.0) / length(pc.eye.xyz);
+	float thin = exp(-climb * 3.2);
 
 	float lit = smoothstep(-0.20, 0.25, height);
 	vec3 air = mix(vec3(1.0, 0.42, 0.18), vec3(0.30, 0.56, 1.0), smoothstep(-0.05, 0.35, height));
 	// Brighter looking toward the sun, as air scatters most light forward.
 	float forward = max(dot(ray, pc.sun.xyz), 0.0);
-	float glow = haze * halo * lit * (1.0 + 1.5 * forward * forward) * step(0.0, along) * pc.sun.w;
+	float glow = haze * halo * thin * lit * (1.0 + 1.5 * forward * forward) * pc.sun.w;
 	o_color = vec4(air * glow, 1.0);
 }
