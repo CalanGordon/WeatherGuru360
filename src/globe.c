@@ -32,7 +32,8 @@ enum {
 	SMALL_WIDTH = 512,
 	// Until a clouds map arrives: a clear sky, a tile of a tiled texture.
 	CLEAR_SKY_SIZE = 32,
-	MAX_ANISOTROPY = 4,
+	// Tipped toward the horizon the ground is squeezed many times over one way; this keeps it sharp the other.
+	MAX_ANISOTROPY = 8,
 	FENCE_TIMEOUT_MS = 2000,
 	// A texture starts on 4 KB (xsdk/texture.h).
 	TEXTURE_ALIGN_BYTES = 4096,
