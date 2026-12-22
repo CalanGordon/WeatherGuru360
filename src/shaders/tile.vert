@@ -13,8 +13,8 @@ layout(location = 3) in vec4 a_relief;
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) out vec3 v_normal;
 layout(location = 2) out vec4 v_day_uv;
-// x: how much lighter the ground here is for its slope than flat ground, where that is 1: under 0 turned from
-// the sun. y: 0. globe.frag lights the ground by it.
+// x: how much the ground here leans away from the sun. y: its slope, squared, and from far more than that.
+// Both of the slope made more of, as the app asks (globe.frag makes the light of them).
 layout(location = 3) out vec2 v_relief;
 layout(push_constant) uniform Push {
 	// Positions from the camera into clip space.
@@ -71,15 +71,10 @@ void main()
 	vec3 north = vec3(-sin_lat_here * sin_lon_here, cos_lat_here, -sin_lat_here * cos_lon_here);
 	vec2 sunward = vec2(dot(east, pc.sun.xyz), dot(north, pc.sun.xyz));
 	sunward = sunward / max(length(sunward), 0.45);
+	// From far more is made of a slope, as far ground has fewer vertices, which smooth its slopes away; and of
+	// its square more again, by which globe.frag lights far slopes less starkly.
 	float far = max(length(from_eye) * pc.relief.y, 1.0);
 	float more = pow(far, pc.relief.z);
 	vec2 slope = vec2(a_relief.y, a_relief.z) * (pc.relief.x * more);
-	// A slope toward the sun is lighter than flat ground and one away from it darker, as a map's hill shading has
-	// it: the light on the slope over the light on the flat, for a sun halfway up the sky, less 1. No slope is
-	// lighter or darker by more than `most`, which it nears as it steepens and never meets, so steep land has
-	// shades between its lit side and its dark one. From far `most` is less: mountains are stripes of a pixel
-	// or two from there, and lit as starkly as from among them they are a zebra's.
-	float lean = (1.0 - dot(slope, sunward)) / sqrt(1.0 + dot(slope, slope)) - 1.0;
-	float most = 0.55 / sqrt(more);
-	v_relief = vec2(lean / sqrt(1.0 + lean * lean / (most * most)), 0.0);
+	v_relief = vec2(dot(slope, sunward), dot(slope, slope) * more);
 }

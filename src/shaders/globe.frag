@@ -9,8 +9,8 @@ layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_normal;
 // xy: where this is in the tile texture on the ground here. zw: where it is in the one under that.
 layout(location = 2) in vec4 v_day_uv;
-// The land's relief here (tile.vert): x, how much lighter the ground is for its slope than flat ground, where
-// that is 1. y is 0.
+// The land's relief here (tile.vert): x, how much the ground leans away from the sun, and y, its slope squared,
+// from far more than that.
 layout(location = 3) in vec2 v_relief;
 layout(location = 0) out vec4 o_color;
 layout(set = 0, binding = 0) uniform sampler2D u_day;
@@ -65,8 +65,12 @@ void main()
 	float mirror = max(dot(normal, normalize(look + pc.sun.xyz)), 0.0001);
 	float glint = pow(mirror, 120.0) * 0.9 + pow(mirror, 12.0) * 0.12;
 
-	// A slope toward the sun is brighter than flat ground and one away from it darker, as tile.vert works out.
-	float relief = 1.0 + v_relief.x;
+	// A slope toward the sun is brighter than flat ground and one away from it darker, as a map's hill shading
+	// has it: by as much as it leans while it is gentle, and by a most that it nears as it steepens and never
+	// meets, so steep land has shades between its lit side and its dark one. The most is half near the camera
+	// and less from far, where mountains are stripes a pixel or two wide: lit as starkly as from among them,
+	// those are a zebra's.
+	float relief = 1.0 - v_relief.x / sqrt(1.0 + 4.0 * v_relief.y);
 	vec3 ground = day * tint * ((1.0 - shadow) * (0.02 + 1.06 * daylight) * relief);
 	ground += vec3(1.0, 0.93, 0.80) * (glint * water * daylight * (1.0 - shadow));
 	// The night map is the land and ice by moonlight, dark blue, with the cities' lights far brighter on it: its red
