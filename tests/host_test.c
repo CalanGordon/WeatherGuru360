@@ -1405,6 +1405,16 @@ static void check_city_sample(void)
 		mesh.left_out == 0 && mesh.buildings > 2000 && mesh.part_count > 1);
 	// The cathedral's spire is 136 m, and nothing in the middle of Vienna is three times that.
 	check("city: its tallest roof is a tower's and no skyscraper's", mesh.tallest_m > 40.0f && mesh.tallest_m < 400.0f);
+	// The middle of Vienna is blocks built round courtyards. A roof cut wrongly lies over itself or over a hole,
+	// and its triangles then come to more than the roof is to cover.
+	const CityTestFound roofs = city_test_find(&mesh, (CityTestBox){ -4000.0f, -4000.0f, 4000.0f, 4000.0f });
+	app_log("city: of its %u holes, %u are cut out of the roofs, whose %u triangles cover %.0f m2 of the %.0f they "
+		"are to", (unsigned)mesh.holes, (unsigned)mesh.holes_cut, (unsigned)roofs.roof_triangles,
+		(double)roofs.roof_m2, (double)mesh.roof_m2);
+	check("city: its courtyards are open: nearly every hole is cut out of its roof",
+		mesh.holes > 200 && mesh.holes_cut * 100 >= mesh.holes * 95);
+	check("city: its roofs cover what its outlines go round less the holes cut, to a part in a hundred",
+		fabsf(roofs.roof_m2 - mesh.roof_m2) <= 0.01f * mesh.roof_m2);
 	double lat = 0.0;
 	double lon = 0.0;
 	double width_m = 0.0;

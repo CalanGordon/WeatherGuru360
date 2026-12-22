@@ -44,6 +44,8 @@ enum {
 	// An outline of more corners than this gets its roof as a fan from one corner, right or not: cutting it
 	// rightly takes time that grows faster than its corners do, and an outline of so many is rare.
 	ROOF_CORNERS_MAX = 1024,
+	// How many of a roof's corners, the nearest first, are tried as the end of a hole's bridge.
+	BRIDGE_TRIES = 16,
 };
 
 // A key no layer has.
@@ -284,6 +286,9 @@ typedef struct {
 	float base_m;
 	float top_m;
 	uint32_t tint;
+	// How many corners its roof's ring has with every hole cut out of it: the outline's, each hole's, and two more a
+	// hole for the bridge to it.
+	uint32_t corners;
 	// What its walls and its roof take of a mesh.
 	uint32_t vertices;
 	uint32_t indices;
@@ -304,7 +309,7 @@ typedef struct {
 	Building *buildings;
 	uint32_t building_count;
 	uint32_t building_room;
-	// The most corners any building's outline has.
+	// The most corners any building's roof has in its ring.
 	uint32_t most_corners;
 	// The metres to one of the tile's units, and the units from the tile's edge to its middle.
 	double unit_m;
@@ -405,6 +410,7 @@ static bool close_ring(
 			.base_m = heights->base_m,
 			.top_m = heights->top_m,
 			.tint = chance & 127,
+			.corners = kept,
 			.vertices = kept,
 			.indices = 3 * (kept - 2),
 		};
@@ -420,11 +426,18 @@ static bool close_ring(
 		g->most_corners = kept > g->most_corners ? kept : g->most_corners;
 		*has_outline = true;
 	}
-	// A wall for each side of the ring, four vertices and two triangles each.
+	// A wall for each side of the ring, four vertices and two triangles each; and for a hole, its corners among
+	// the roof's vertices, and as many triangles more of roof as it has corners and two.
 	Building *const building = &g->buildings[g->building_count - 1];
 	building->rings++;
 	building->vertices += 4 * kept;
 	building->indices += 6 * kept;
+	if (hole) {
+		building->vertices += kept;
+		building->indices += 3 * (kept + 2);
+		building->corners += kept + 2;
+		g->most_corners = building->corners > g->most_corners ? building->corners : g->most_corners;
+	}
 	g->rings[g->ring_count++] = (Ring){ .first = start, .count = kept };
 	g->point_count = start + kept;
 	return true;
@@ -724,14 +737,125 @@ static void roof_triangles(
 	}
 }
 
-// Fills the mesh's vertices and indices with the buildings kept. `order` has room for the most corners an outline
-// has.
+// The square metres a ring goes round.
+static double ring_m2(const Point *corners, uint32_t count)
+{
+	double twice = 0.0;
+	for (uint32_t i = 0; i < count; i++) {
+		const Point a = corners[i];
+		const Point b = corners[(i + 1) % count];
+		twice += (double)a.east * (double)b.north - (double)b.east * (double)a.north;
+	}
+	return fabs(twice) / 2.0;
+}
+
+// Whether the stretch from a to b and the one from c to d cross, each going right through the other.
+static bool crosses(Point a, Point b, Point c, Point d)
+{
+	const double c_side = turn(a, b, c);
+	const double d_side = turn(a, b, d);
+	const double a_side = turn(c, d, a);
+	const double b_side = turn(c, d, b);
+	return ((c_side > 0.0 && d_side < 0.0) || (c_side < 0.0 && d_side > 0.0)) &&
+		((a_side > 0.0 && b_side < 0.0) || (a_side < 0.0 && b_side > 0.0));
+}
+
+// Whether a place is on the roof's side of the corner at order[at], for a ring that goes counter-clockwise: within
+// the angle the ring's two sides make there.
+static bool opens_toward(const Point *corners, const uint32_t *order, uint32_t count, uint32_t at, Point place)
+{
+	const Point before = corners[order[(at + count - 1) % count]];
+	const Point here = corners[order[at]];
+	const Point after = corners[order[(at + 1) % count]];
+	const bool past_first = turn(before, here, place) > 0.0;
+	const bool past_second = turn(here, after, place) > 0.0;
+	return turn(before, here, after) >= 0.0 ? past_first && past_second : past_first || past_second;
+}
+
+// The furthest east any corner of a ring is, and which corner that is.
+static float most_easterly(const Point *corners, uint32_t count, uint32_t *which)
+{
+	uint32_t east = 0;
+	for (uint32_t i = 1; i < count; i++)
+		if (corners[i].east > corners[east].east)
+			east = i;
+	if (which)
+		*which = east;
+	return corners[east].east;
+}
+
+// Cuts a hole out of a roof. `order` holds the roof's ring, `count` corners that go counter-clockwise seen from
+// above, as their places among `corners`, where the hole's own corners start at hole_at. The hole's most easterly
+// corner is joined by a bridge to the nearest corner of the ring east of it that nothing lies between, of the
+// ring or of the building's `holes`, `hole_count` of them, whose corners are first_point further on in `corners`
+// than each says; the ring then goes over the bridge, round the hole the other way, and back over the bridge, so
+// the hole is outside it. Returns how many corners the ring then has: as many as before if no corner could be
+// joined to, and the hole stays roofed over.
+static uint32_t cut_hole(const Point *corners, uint32_t *order, uint32_t count, const Ring *holes,
+	uint32_t hole_count, uint32_t which, uint32_t first_point)
+{
+	const Ring *const hole = &holes[which];
+	const uint32_t hole_at = hole->first - first_point;
+	uint32_t east = 0;
+	(void)most_easterly(corners + hole_at, hole->count, &east);
+	const Point from = corners[hole_at + east];
+	// The square of how far off the last corner tried was, and its place in the ring: the next is the nearest that
+	// is further, or as far and later in the ring, as a corner a bridge already ends at is in the ring twice.
+	double tried = -1.0;
+	uint32_t tried_at = 0;
+	for (uint32_t attempt = 0; attempt < BRIDGE_TRIES; attempt++) {
+		uint32_t best = count;
+		double best_far = 0.0;
+		for (uint32_t i = 0; i < count; i++) {
+			const Point to = corners[order[i]];
+			// East of all the hole, a bridge can't cross the hole it starts from.
+			if (!(to.east > from.east))
+				continue;
+			const double far = ((double)to.east - (double)from.east) * ((double)to.east - (double)from.east) +
+				((double)to.north - (double)from.north) * ((double)to.north - (double)from.north);
+			const bool untried = far > tried || (far == tried && i > tried_at);
+			if (untried && (best == count || far < best_far)) {
+				best = i;
+				best_far = far;
+			}
+		}
+		if (best == count)
+			break;
+		tried = best_far;
+		tried_at = best;
+		const Point to = corners[order[best]];
+		bool clear = opens_toward(corners, order, count, best, from);
+		for (uint32_t i = 0; i < count && clear; i++)
+			clear = !crosses(from, to, corners[order[i]], corners[order[(i + 1) % count]]);
+		for (uint32_t h = 0; h < hole_count && clear; h++) {
+			if (h == which)
+				continue;
+			const Point *const other = corners + (holes[h].first - first_point);
+			for (uint32_t i = 0; i < holes[h].count && clear; i++)
+				clear = !crosses(from, to, other[i], other[(i + 1) % holes[h].count]);
+		}
+		if (!clear)
+			continue;
+		// After the ring's corner come the hole's, from its most easterly and back to it, the other way round
+		// from how the tile has them, and then the ring's corner again.
+		memmove(&order[best + hole->count + 3], &order[best + 1], (size_t)(count - best - 1) * sizeof *order);
+		for (uint32_t i = 0; i <= hole->count; i++)
+			order[best + 1 + i] = hole_at + (east + hole->count - i % hole->count) % hole->count;
+		order[best + hole->count + 2] = order[best];
+		return count + hole->count + 2;
+	}
+	return count;
+}
+
+// Fills the mesh's vertices and indices with the buildings kept. `order` has room for the most corners a roof's
+// ring has.
 static void emit(CityMesh *mesh, const Gathered *g, uint32_t *order)
 {
 	// A wall's two triangles of its four vertices: counter-clockwise seen from outside.
 	static const uint8_t wall_corners[6] = { 0, 3, 2, 0, 2, 1 };
 	uint32_t made = 0;
 	uint32_t drawn = 0;
+	double covered_m2 = 0.0;
 	for (uint32_t i = 0; i < g->building_count; i++) {
 		const Building *const building = &g->buildings[i];
 		if (!building->kept)
@@ -758,24 +882,63 @@ static void emit(CityMesh *mesh, const Gathered *g, uint32_t *order)
 				made += 4;
 			}
 		}
-		// The roof lies over the whole outline, any holes in it roofed over too. Its triangles go the other way
+		// The roof lies over the outline and leaves its holes open, where each could be cut out of it. Its
+		// vertices are all the rings' corners, which follow one another, and its triangles go the other way
 		// round from the outline, which is clockwise seen from above.
 		const Ring *const outline = &g->rings[building->first_ring];
+		const Ring *const holes = outline + 1;
+		const uint32_t hole_count = building->rings - 1;
+		const Ring *const last_ring = outline + hole_count;
 		const Point *const corners = g->points + outline->first;
+		const uint32_t corner_count = last_ring->first + last_ring->count - outline->first;
 		const uint32_t up = facing(0.0f, 0.0f, 1.0f, building->tint);
-		for (uint32_t c = 0; c < outline->count; c++) {
-			put_vertex(
-				mesh->vertices + (size_t)(made + c) * CITY_VERTEX_WORDS, corners[c], building->top_m, 0.0f, up);
+		for (uint32_t c = 0; c < corner_count; c++)
+			put_vertex(mesh->vertices + (size_t)(made + c) * CITY_VERTEX_WORDS, corners[c], building->top_m, 0.0f, up);
+		for (uint32_t c = 0; c < outline->count; c++)
 			order[c] = outline->count - 1 - c;
+		// The holes are cut from the east, as each is joined to what lies east of it: every time, the one furthest
+		// east of those not yet cut, and of two as far east the one the tile has first.
+		uint32_t count = outline->count;
+		double roof_m2 = ring_m2(corners, outline->count);
+		float last_east = INFINITY;
+		uint32_t last_hole = 0;
+		for (uint32_t n = 0; n < hole_count && building->corners <= ROOF_CORNERS_MAX; n++) {
+			uint32_t next = hole_count;
+			float next_east = 0.0f;
+			for (uint32_t h = 0; h < hole_count; h++) {
+				const float east = most_easterly(g->points + holes[h].first, holes[h].count, NULL);
+				const bool waits = n == 0 || east < last_east || (east == last_east && h > last_hole);
+				if (waits && (next == hole_count || east > next_east)) {
+					next = h;
+					next_east = east;
+				}
+			}
+			if (next == hole_count)
+				break;
+			const uint32_t with_hole = cut_hole(corners, order, count, holes, hole_count, next, outline->first);
+			if (with_hole > count) {
+				mesh->holes_cut++;
+				roof_m2 -= ring_m2(g->points + holes[next].first, holes[next].count);
+			}
+			count = with_hole;
+			last_east = next_east;
+			last_hole = next;
 		}
-		roof_triangles(corners, order, outline->count, made, mesh->indices + drawn);
-		drawn += 3 * (outline->count - 2);
-		made += outline->count;
+		mesh->holes += hole_count;
+		covered_m2 += roof_m2;
+		roof_triangles(corners, order, count, made, mesh->indices + drawn);
+		// A hole that couldn't be cut is roofed over, and the triangles it would have made are of no size.
+		const uint32_t roof_indices = 3 * (building->corners - 2);
+		for (uint32_t k = 3 * (count - 2); k < roof_indices; k++)
+			mesh->indices[drawn + k] = made;
+		drawn += roof_indices;
+		made += corner_count;
 		mesh->buildings++;
 		mesh->tallest_m = fmaxf(mesh->tallest_m, building->top_m);
 	}
 	mesh->vertex_count = made;
 	mesh->index_count = drawn;
+	mesh->roof_m2 = (float)covered_m2;
 }
 
 // Makes the mesh of what was gathered. False without memory, the mesh left empty.

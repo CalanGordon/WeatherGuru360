@@ -70,7 +70,8 @@ or rain. The graphics are the point of it.
   `src/files.c` reads and keeps the files of both caches, and asks whether one is there before it opens it,
   as xsdk logs every open that fails.
 - `src/city.c`: the buildings, with no xsdk call in it: a place's vector tile from OpenFreeMap (a protobuf of
-  OpenStreetMap's outlines and heights) made into a mesh of walls and roofs, the tiles near a place, and the
+  OpenStreetMap's outlines and heights) made into a mesh of walls and roofs, each roof with its courtyards cut
+  out of it, the tiles near a place, and the
   address the server keeps them under. `src/city_loader.c` fetches the tiles and makes the meshes on two
   threads, from `cache/osm/` beside the `.xex` or from OpenFreeMap, gzipped. `src/city_draw.c` holds the
   meshes in blocks of GPU memory, a part of a mesh each, written a part a frame, and draws them with

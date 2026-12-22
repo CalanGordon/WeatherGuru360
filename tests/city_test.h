@@ -205,6 +205,10 @@ static void city_test_put_buildings(CityTestBytes *tile, uint32_t extent)
 	static const int32_t ell[] = { -100, 20, -100, 50, -85, 50, -85, 35, -70, 35, -70, 20 };
 	static const int32_t court[] = { 20, -80, 20, -40, 60, -40, 60, -80 };
 	static const int32_t court_hole[] = { 35, -65, 45, -65, 45, -55, 35, -55 };
+	// Two holes, the second the tile has being the one further east.
+	static const int32_t yard[] = { -300, -300, -300, -240, -200, -240, -200, -300 };
+	static const int32_t yard_west[] = { -290, -290, -260, -290, -260, -250, -290, -250 };
+	static const int32_t yard_east[] = { -240, -285, -210, -285, -210, -255, -240, -255 };
 	// One of its corners is there twice.
 	static const int32_t unmapped[] = { -60, -60, -60, -50, -60, -50, -50, -50, -50, -60 };
 	static const int32_t hidden[] = { 100, 100, 100, 120, 120, 120, 120, 100 };
@@ -233,6 +237,10 @@ static void city_test_put_buildings(CityTestBytes *tile, uint32_t extent)
 	city_test_put_ring_m(&path, middle, court, 4);
 	city_test_put_ring_m(&path, middle, court_hole, 4);
 	city_test_put_feature(&layer, &path, court_tags, 2);
+	city_test_put_ring_m(&path, middle, yard, 4);
+	city_test_put_ring_m(&path, middle, yard_west, 4);
+	city_test_put_ring_m(&path, middle, yard_east, 4);
+	city_test_put_feature(&layer, &path, square_tags, 6);
 	city_test_put_ring_m(&path, middle, unmapped, 5);
 	city_test_put_feature(&layer, &path, unmapped_tags, 2);
 	city_test_put_ring_m(&path, middle, hidden, 4);
@@ -490,17 +498,19 @@ static void city_test_check_meshes(void)
 		"%.1f m%s%s", (unsigned)tile.size, (unsigned)extent, (unsigned)mesh.buildings, (unsigned)mesh.vertex_count,
 		(unsigned)mesh.index_count, (double)mesh.tallest_m, made ? "" : ": ", made ? "" : why);
 	check("city: a tile's outlines become buildings, but the hidden one, the one too small and another layer's",
-		made && mesh.buildings == 6 && mesh.left_out == 0 && near(mesh.tallest_m, 40.0f, 0.001f));
-	check("city: a building is four vertices and two triangles a wall, and a vertex a corner of its roof",
-		mesh.vertex_count == 146 && mesh.index_count == 222);
+		made && mesh.buildings == 7 && mesh.left_out == 0 && near(mesh.tallest_m, 40.0f, 0.001f));
+	check("city: a building is four vertices and two triangles a wall, and a vertex a corner of its roof or a hole's",
+		mesh.vertex_count == 210 && mesh.index_count == 354);
 	check("city: every index is of a vertex the mesh has, and every tint is 127 at most",
 		mesh.index_count > 0 && city_test_sound(&mesh));
 
 	const CityTestFound all = city_test_find(&mesh, (CityTestBox){ -4000.0f, -4000.0f, 4000.0f, 4000.0f });
 	check("city: every wall's corners go counter-clockwise seen from the side its normal points to",
-		all.wall_triangles == 60 && all.walls_wound_out == 60);
-	check("city: every roof's corners go counter-clockwise seen from above, and the roofs cover what the outlines do",
-		all.roof_triangles == 14 && all.roofs_wind_up && near(all.roof_m2, 2975.0f, 1.0f));
+		all.wall_triangles == 84 && all.walls_wound_out == 84);
+	check("city: every roof's corners go counter-clockwise seen from above, and the roofs cover what the outlines do "
+		"less their holes",
+		all.roof_triangles == 34 && all.roofs_wind_up && near(all.roof_m2, 6775.0f, 1.0f) &&
+		near(mesh.roof_m2, 6775.0f, 1.0f));
 
 	const CityTestFound square = city_test_find(&mesh, (CityTestBox){ 39.0f, 39.0f, 61.0f, 61.0f });
 	check("city: a square's four walls face away from its middle",
@@ -519,11 +529,22 @@ static void city_test_check_meshes(void)
 
 	const CityTestFound court = city_test_find(&mesh, (CityTestBox){ 19.0f, -81.0f, 61.0f, -39.0f });
 	const CityTestFound hole = city_test_find(&mesh, (CityTestBox){ 34.0f, -66.0f, 46.0f, -54.0f });
-	check("city: a building with a hole has walls round both and a roof over all of it, at a height given as a float",
-		court.wall_triangles == 16 && court.roof_triangles == 2 && near(court.roof_m2, 1600.0f, 0.5f) &&
+	check("city: a building with a hole has walls round both and a roof round the hole, at a height given as a float",
+		court.wall_triangles == 16 && court.roof_triangles == 8 && court.roofs_wind_up &&
+		near(court.roof_m2, 1500.0f, 0.5f) &&
 		near(court.highest_m, 18.0f, 0.001f));
-	check("city: the walls round a hole face into the hole",
-		hole.wall_triangles == 8 && hole.walls_facing_away == 0 && hole.walls_wound_out == 8);
+	check("city: the walls round a hole face into the hole, and no roof lies over it",
+		hole.wall_triangles == 8 && hole.walls_facing_away == 0 && hole.walls_wound_out == 8 &&
+		hole.roof_triangles == 0);
+
+	const CityTestFound yard = city_test_find(&mesh, (CityTestBox){ -301.0f, -301.0f, -199.0f, -239.0f });
+	const CityTestFound yard_west = city_test_find(&mesh, (CityTestBox){ -291.0f, -291.0f, -259.0f, -249.0f });
+	const CityTestFound yard_east = city_test_find(&mesh, (CityTestBox){ -241.0f, -286.0f, -209.0f, -254.0f });
+	check("city: a building with two holes has a roof round both, two triangles fewer than the ring through them has "
+		"corners",
+		yard.wall_triangles == 24 && yard.roof_triangles == 14 && yard.roofs_wind_up &&
+		near(yard.roof_m2, 3900.0f, 1.0f) && yard_west.roof_triangles == 0 && yard_east.roof_triangles == 0);
+	check("city: every hole of the tile's is counted, and cut out of its roof", mesh.holes == 3 && mesh.holes_cut == 3);
 
 	const CityTestFound unmapped = city_test_find(&mesh, (CityTestBox){ -61.0f, -61.0f, -49.0f, -49.0f });
 	check("city: a building of the height the tiles give the unmapped gets one from its size, 4 to 13 m and not 5",

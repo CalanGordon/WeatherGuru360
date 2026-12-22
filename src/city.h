@@ -35,10 +35,10 @@ enum {
 	// and indices at their most fill 256 KiB.
 	CITY_PART_VERTICES = 16384,
 	CITY_PART_INDICES = 32768,
-	CITY_PARTS_MAX = 10,
-	// The most vertices a tile's mesh is given, which the middle of an old city needs. Past it, or past what the
-	// parts hold, the smallest buildings are left out.
-	CITY_VERTICES_MAX = 150000,
+	CITY_PARTS_MAX = 12,
+	// The most vertices a tile's mesh is given, which the middle of an old city needs, its courtyards open. Past it,
+	// or past what the parts hold, the smallest buildings are left out.
+	CITY_VERTICES_MAX = 180000,
 	CITY_WHY_MAX = 96,
 	// The most tiles asked for about a place, and the longest address their server keeps them under, with its end.
 	CITY_NEAR_MAX = 20,
@@ -70,6 +70,12 @@ typedef struct {
 	// The outlines made into buildings, and those the tile holds that the mesh has no room for.
 	uint32_t buildings;
 	uint32_t left_out;
+	// The holes the buildings' outlines have in them, courtyards mostly, and those cut out of the roofs: a hole no
+	// roof's corner could be joined to is roofed over. Then the square metres the roofs are to cover, with those
+	// cut out of them.
+	uint32_t holes;
+	uint32_t holes_cut;
+	float roof_m2;
 	// The highest roof in the mesh, metres.
 	float tallest_m;
 } CityMesh;
