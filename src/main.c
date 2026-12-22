@@ -581,7 +581,7 @@ static void check_frame(const App *app, uint32_t address)
 
 // When the clouds first arrive: has the globe draw them from far out and compare their frame with the map, and
 // logs how long the GPU takes over a frame of them.
-static void check_clouds(const App *app, const CloudsCube *clouds)
+static void check_clouds(App *app, const CloudsCube *clouds)
 {
 	GlobeCloudsCheck found;
 	const bool drawn = globe_check_clouds(&app->globe, clouds, shown_time(app), &found);
@@ -590,8 +590,10 @@ static void check_clouds(const App *app, const CloudsCube *clouds)
 			"leaves clear %u of %u it has clear; its corner, off the Earth, holds %u of 255",
 			(double)(found.lon / APP_DEGREES), (unsigned)found.thick_covered, (unsigned)found.thick,
 			(unsigned)found.clear_left, (unsigned)found.clear, (unsigned)found.corner);
-		app_log("app: a frame's clouds take the GPU %.1f ms from far out and %.1f ms from inside them",
-			(double)found.far_ms, (double)found.near_ms);
+		app_log("app: a frame's clouds take the GPU %.1f ms from far out and %.1f ms from inside them; their frame is "
+			"left %ux%u, where they take %.1f ms at most",
+			(double)found.far_ms, (double)found.near_ms, (unsigned)found.width, (unsigned)found.height,
+			(double)found.fitted_ms);
 	}
 	// A cube turned or mirrored on the GPU, a layer drawn off its place or a frame not cleared fails one of these.
 	const bool enough = found.thick >= CLOUD_PLACES_MIN && found.clear >= CLOUD_PLACES_MIN;

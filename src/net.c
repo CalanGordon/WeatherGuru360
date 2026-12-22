@@ -34,12 +34,6 @@ enum {
 	STOP_WAIT_MS = 3000,
 	// The console's clock is taken as right within this.
 	CLOCK_SLACK_S = 60,
-	// Where no satellite sees, the mosaic is white: past about 72 degrees of latitude, and at times a sector short of
-	// that. Cloud tops that cold aren't found so far from the equator, so white there is dropped, with the pixels
-	// about it that the JPEG smeared.
-	UNSEEN_FROM_LAT = 55,
-	UNSEEN_WHITE = 247,
-	UNSEEN_REACH = 4,
 	STATUS_MAX = 128,
 	// The hardware thread the clouds are fetched and decoded on, off the drawing thread's core (threads.h).
 	NET_THREAD = 3,
@@ -132,9 +126,7 @@ static bool fetch_clouds(CURL *curl, char shown[HTTP_HEADER_MAX], bool first)
 			gray_free(&clouds);
 		return false;
 	}
-	const uint32_t rows = clouds.height * (90 - UNSEEN_FROM_LAT) / 180;
-	(void)gray_drop_near_white(&clouds, 0, rows, UNSEEN_WHITE, UNSEEN_REACH);
-	(void)gray_drop_near_white(&clouds, clouds.height - rows, rows, UNSEEN_WHITE, UNSEEN_REACH);
+	clouds_clean_map(&clouds);
 	struct timespec end;
 	clock_gettime(CLOCK_MONOTONIC, &end);
 	const double cleaned = (double)(end.tv_sec - start.tv_sec) + (double)(end.tv_nsec - start.tv_nsec) / 1e9;

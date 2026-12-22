@@ -75,6 +75,16 @@ _Static_assert(TILE_MESH_BYTES % 4 == 0 && TILE_INDICES_OFFSET_BYTES % 4 == 0,
 
 // A frame of the clouds' own is cleared to this: no colour and no cover.
 static const uint32_t NO_CLOUD_ARGB = 0x00000000;
+// The sizes the clouds' frame may be, the largest first, a quarter of a 1280x720 frame's pixels: it is made the
+// largest that the GPU draws a frame's clouds into within this many milliseconds, or else the smallest.
+enum { CLOUDS_SIZE_COUNT = 4 };
+static const uint16_t CLOUDS_SIZES[CLOUDS_SIZE_COUNT][2] = {
+	{ GLOBE_CLOUDS_WIDTH, GLOBE_CLOUDS_HEIGHT },
+	{ 560, 315 },
+	{ 480, 270 },
+	{ 400, 225 },
+};
+static const float CLOUDS_BUDGET_MS = 6.5f;
 // The clouds fade in over this long once their map has arrived.
 static const float CLOUD_FADE_SECONDS = 2.5f;
 // The clouds' check looks from this far out, at places this far apart, and takes the map about each of them from
@@ -422,7 +432,7 @@ static bool make_noise(Globe *globe)
 static void set_clouds_target(const Globe *globe)
 {
 	xsdk_gpu_set_target_at(
-		GLOBE_CLOUDS_WIDTH, GLOBE_CLOUDS_HEIGHT, globe->clouds_tile, globe->clouds_tile + globe->clouds_tiles);
+		globe->clouds_width, globe->clouds_height, globe->clouds_tile, globe->clouds_tile + globe->clouds_tiles);
 }
 
 // Makes the clouds' frame a texture, and clears the frame's colour in eDRAM to no cloud at all for the next. Its
@@ -434,30 +444,41 @@ static void resolve_clouds(const Globe *globe)
 	xsdk_gpu_set_resolve_clears(true, true);
 }
 
+// Makes the clouds' frame this size, in place of the one there is, if any: its texture, and its tiles of eDRAM
+// cleared. The GPU must be done with the old one.
+static bool size_clouds_frame(Globe *globe, uint32_t width, uint32_t height)
+{
+	if (globe->clouds_tiles)
+		xsdk_texture_free(&globe->clouds_frame);
+	globe->clouds_tiles = 0;
+	const NTSTATUS status = xsdk_texture_create(&globe->clouds_frame, XSDK_FORMAT_A8R8G8B8, width, height, 1, true);
+	if (!NT_SUCCESS(status)) {
+		app_log("globe: xsdk_texture_create failed for the clouds' frame: 0x%08X", (unsigned)status);
+		return false;
+	}
+	globe->clouds_width = width;
+	globe->clouds_height = height;
+	globe->clouds_tiles = xsdk_gpu_target_tiles(width, height);
+	// eDRAM holds whatever was drawn there last until a resolve clears it.
+	set_clouds_target(globe);
+	resolve_clouds(globe);
+	app_log("globe: the clouds' frame is %ux%u, in eDRAM's tiles %u to %u", (unsigned)width, (unsigned)height,
+		(unsigned)globe->clouds_tile, (unsigned)(globe->clouds_tile + 2 * globe->clouds_tiles - 1));
+	return true;
+}
+
 bool globe_make_clouds_frame(Globe *globe, uint32_t width, uint32_t height)
 {
 	// The display's frame takes eDRAM's first tiles, for its colour and as many again for its depth.
 	const uint32_t first = 2 * xsdk_gpu_target_tiles(width, height);
-	const uint32_t tiles = xsdk_gpu_target_tiles(GLOBE_CLOUDS_WIDTH, GLOBE_CLOUDS_HEIGHT);
+	const uint32_t tiles = xsdk_gpu_target_tiles(CLOUDS_SIZES[0][0], CLOUDS_SIZES[0][1]);
 	if (first + 2 * tiles > XSDK_EDRAM_TILES) {
 		app_log("globe: eDRAM has no room for the clouds' frame past a %ux%u display's %u tiles: no clouds are drawn",
 			(unsigned)width, (unsigned)height, (unsigned)first);
 		return true;
 	}
-	const NTSTATUS status = xsdk_texture_create(
-		&globe->clouds_frame, XSDK_FORMAT_A8R8G8B8, GLOBE_CLOUDS_WIDTH, GLOBE_CLOUDS_HEIGHT, 1, true);
-	if (!NT_SUCCESS(status)) {
-		app_log("globe: xsdk_texture_create failed for the clouds' frame: 0x%08X", (unsigned)status);
-		return false;
-	}
 	globe->clouds_tile = first;
-	globe->clouds_tiles = tiles;
-	// eDRAM holds whatever was drawn there last until a resolve clears it.
-	set_clouds_target(globe);
-	resolve_clouds(globe);
-	app_log("globe: the clouds' frame is %ux%u, in eDRAM's tiles %u to %u", (unsigned)GLOBE_CLOUDS_WIDTH,
-		(unsigned)GLOBE_CLOUDS_HEIGHT, (unsigned)first, (unsigned)(first + 2 * tiles - 1));
-	return true;
+	return size_clouds_frame(globe, CLOUDS_SIZES[0][0], CLOUDS_SIZES[0][1]);
 }
 
 bool globe_create(Globe *globe)
@@ -643,11 +664,11 @@ static void draw_clouds_frame(const Globe *globe, const Camera *camera, Vec3 sun
 	// Only the part of the frame the layer can show in is drawn: from far out, the Earth's disc and not the space
 	// about it.
 	uint32_t part[4];
-	const bool in_view = clouds_bounds(&layer, camera, GLOBE_CLOUDS_WIDTH, GLOBE_CLOUDS_HEIGHT, part);
+	const bool in_view = clouds_bounds(&layer, camera, globe->clouds_width, globe->clouds_height, part);
 	set_clouds_target(globe);
 	if (in_view) {
 		float pixel_constants[CLOUDS_CONSTANTS];
-		clouds_constants(&layer, camera, sun, amount, GLOBE_CLOUDS_HEIGHT, pixel_constants);
+		clouds_constants(&layer, camera, sun, amount, globe->clouds_height, pixel_constants);
 		xsdk_gpu_set_scissor(part[0], part[1], part[2], part[3]);
 		xsdk_gpu_set_shaders(&globe->atmo_vertex, &globe->cloud_pixel);
 		xsdk_built_shader_set_literals(&atmo_vert);
@@ -673,9 +694,10 @@ void globe_draw_clouds(const Globe *globe, const Camera *camera, const GlobeFram
 static void draw_clouds_over(const Globe *globe)
 {
 	const float whole_frame[BAR_VERT_PUSH_REGISTERS * 4] = { 0.0f, 0.0f, 1.0f, 1.0f };
-	// To four readings about each pixel, three quarters of a texel of the clouds' frame off it.
-	const float across = 0.75f / GLOBE_CLOUDS_WIDTH;
-	const float down = 0.75f / GLOBE_CLOUDS_HEIGHT;
+	// To four readings about each pixel, half a texel of the clouds' frame off it each way: together they weigh
+	// the four pixels of any square of the frame alike, whose steps cloud.frag started a quarter apart.
+	const float across = 0.5f / (float)globe->clouds_width;
+	const float down = 0.5f / (float)globe->clouds_height;
 	const float pixel_constants[OVER_FRAG_PUSH_REGISTERS * 4] = { across, down, across, -down };
 	xsdk_gpu_set_blend(&globe->blend_cover);
 	xsdk_gpu_set_shaders(&globe->bar_vertex, &globe->over_pixel);
@@ -946,10 +968,11 @@ static uint32_t places_to_judge(const CloudsCube *clouds, float lat, float lon)
 	return thick < clear ? thick : clear;
 }
 
-bool globe_check_clouds(const Globe *globe, const CloudsCube *clouds, time_t utc, GlobeCloudsCheck *found)
+bool globe_check_clouds(Globe *globe, const CloudsCube *clouds, time_t utc, GlobeCloudsCheck *found)
 {
 	memset(found, 0, sizeof *found);
-	if (!globe->clouds_tiles)
+	const bool largest = globe->clouds_width == GLOBE_CLOUDS_WIDTH && globe->clouds_height == GLOBE_CLOUDS_HEIGHT;
+	if (!globe->clouds_tiles || !largest)
 		return false;
 	// Over the equator, at the longitude of a few with the most to judge by: both thick cloud and clear sky.
 	uint32_t most = 0;
@@ -1003,6 +1026,20 @@ bool globe_check_clouds(const Globe *globe, const CloudsCube *clouds, time_t utc
 	Camera inside = { .lat = 0.0f, .lon = found->lon, .altitude = CHECK_INSIDE_ALTITUDE, .tilt = CHECK_INSIDE_TILT };
 	camera_update(&inside, aspect);
 	found->near_ms = time_clouds(globe, &inside, sun);
+	found->fitted_ms = fmaxf(found->far_ms, found->near_ms);
+	// Over what the clouds may take of a frame, their frame is made smaller, by as much as they are over.
+	uint32_t size = 0;
+	while (size + 1 < CLOUDS_SIZE_COUNT &&
+		found->fitted_ms * (float)(CLOUDS_SIZES[size][0] * CLOUDS_SIZES[size][1]) >
+			CLOUDS_BUDGET_MS * (float)(GLOBE_CLOUDS_WIDTH * GLOBE_CLOUDS_HEIGHT))
+		size++;
+	if (size > 0) {
+		if (!size_clouds_frame(globe, CLOUDS_SIZES[size][0], CLOUDS_SIZES[size][1]))
+			return false;
+		found->fitted_ms = fmaxf(time_clouds(globe, &camera, sun), time_clouds(globe, &inside, sun));
+	}
+	found->width = globe->clouds_width;
+	found->height = globe->clouds_height;
 	return true;
 }
 

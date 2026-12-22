@@ -11,9 +11,26 @@ static const float TRUE_TOP = 0.00200f;
 // camera is, to no more than this many times.
 static const float TRUE_UNDER = 0.06f;
 static const float TALLEST = 4.0f;
-// The noise repeats every 240 km for the large billows and every 21 km for the small.
-static const float SHAPE_FREQUENCY = 26.5f;
-static const float DETAIL_FREQUENCY = 300.0f;
+// The noise repeats every 75 km for the large billows, which are 12 to 25 km across, and every 12 km for the
+// small, 2 to 4 km: what the satellites' map, 10 km to a texel, is too coarse to hold.
+static const float SHAPE_FREQUENCY = 85.0f;
+static const float DETAIL_FREQUENCY = 530.0f;
+// How much of the map's value the billows add or take away.
+static const float SHAPE_AMOUNT = 0.50f;
+static const float DETAIL_AMOUNT = 0.22f;
+// The two forms of cloud (CloudsLayer in clouds.h): none under a value, the rise, the sharpness, the depth.
+static const float CRISP[4] = { 0.28f, 0.62f, 8.0f, 40.0f };
+static const float SOFT[4] = { 0.0f, 0.90f, 3.0f, 5.0f };
+// Where no satellite sees, the mosaic is white: past about 72 degrees of latitude, and at times a sector short of
+// that. Cloud tops that cold aren't found so far from the equator, so white poleward of this latitude and at
+// least this bright is dropped, with the pixels within this many of it, which the JPEG smeared.
+enum {
+	UNSEEN_FROM_LAT = 55,
+	UNSEEN_WHITE = 247,
+	UNSEEN_REACH = 4,
+	// The map's first columns hold a white line, and what a JPEG smears of it.
+	EDGE_COLUMNS = 3,
+};
 
 Vec3 clouds_face_direction(uint32_t face, float s, float t)
 {
@@ -179,6 +196,24 @@ static float nearest_point(float x, float y, float z, uint32_t cells, uint32_t s
 	return sqrtf(nearest);
 }
 
+void clouds_clean_map(Gray *map)
+{
+	const uint32_t rows = map->height * (90 - UNSEEN_FROM_LAT) / 180;
+	(void)gray_drop_near_white(map, 0, rows, UNSEEN_WHITE, UNSEEN_REACH);
+	(void)gray_drop_near_white(map, map->height - rows, rows, UNSEEN_WHITE, UNSEEN_REACH);
+	if (map->width <= 2 * EDGE_COLUMNS)
+		return;
+	// The first columns go evenly from the last column, their neighbour round the Earth, to the first one past
+	// them.
+	for (uint32_t y = 0; y < map->height; y++) {
+		uint8_t *const row = map->pixels + (size_t)y * map->width;
+		const float from = (float)row[map->width - 1];
+		const float to = (float)row[EDGE_COLUMNS];
+		for (uint32_t x = 0; x < EDGE_COLUMNS; x++)
+			row[x] = (uint8_t)(from + (to - from) * (float)(x + 1) / (float)(EDGE_COLUMNS + 1) + 0.5f);
+	}
+}
+
 void clouds_noise(uint8_t *values)
 {
 	static float billows[CLOUDS_NOISE_SIZE * CLOUDS_NOISE_SIZE * CLOUDS_NOISE_SIZE];
@@ -212,13 +247,11 @@ void clouds_layer(float camera_height, CloudsLayer *layer)
 	layer->top = TRUE_TOP * taller;
 	layer->shape_frequency = SHAPE_FREQUENCY;
 	layer->detail_frequency = DETAIL_FREQUENCY;
-	// From far out, a pixel covers more than the small billows and most of a large one: they would only flicker.
-	const float near = 1.0f - fminf(fmaxf((camera_height - 0.05f) / 0.45f, 0.0f), 1.0f);
-	const float nearer = 1.0f - fminf(fmaxf((camera_height - 0.01f) / 0.09f, 0.0f), 1.0f);
-	layer->shape_amount = 0.10f + 0.30f * near;
-	layer->detail_amount = 0.22f * nearer;
+	layer->shape_amount = SHAPE_AMOUNT;
+	layer->detail_amount = DETAIL_AMOUNT;
 	layer->light_reach = (layer->top - layer->base) * 0.30f;
-	layer->depth = 14.0f;
+	memcpy(layer->crisp, CRISP, sizeof layer->crisp);
+	memcpy(layer->soft, SOFT, sizeof layer->soft);
 }
 
 float clouds_shadow_height(const CloudsLayer *layer)
@@ -282,10 +315,12 @@ void clouds_constants(const CloudsLayer *layer, const Camera *camera, Vec3 sun, 
 	const float texels = pixel * (float)CLOUDS_FACE_SIZE / (APP_PI / 2.0f);
 	const float values[CLOUDS_CONSTANTS] = {
 		camera->eye.x, camera->eye.y, camera->eye.z, amount,
-		sun.x, sun.y, sun.z, layer->depth,
+		sun.x, sun.y, sun.z, 0.0f,
 		base * base, top * top, base, 1.0f / (layer->top - layer->base),
 		CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR), layer->light_reach, texels,
 		layer->shape_frequency, layer->detail_frequency, layer->shape_amount, layer->detail_amount,
+		layer->crisp[0], layer->crisp[1], layer->crisp[2], layer->crisp[3],
+		layer->soft[0], layer->soft[1], layer->soft[2], layer->soft[3],
 	};
 	memcpy(constants, values, sizeof values);
 }

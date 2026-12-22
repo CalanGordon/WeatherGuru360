@@ -1107,7 +1107,9 @@ static void check_clouds(void)
 		near(low.base * 6371.0f, 1.3f, 0.2f) && near(low.top * 6371.0f, 12.7f, 0.5f));
 	check("clouds: from far out the layer is drawn several times higher, and never lower from higher up",
 		rising && far.top > low.top * 3.0f && far.top < low.top * 5.0f);
-	check("clouds: the small billows are for close views only", low.detail_amount > 0.1f && far.detail_amount == 0.0f);
+	check("clouds: crisp cloud is thicker than soft, stops shorter, and needs more of the map's value",
+		low.crisp[3] > 4.0f * low.soft[3] && low.crisp[2] > low.soft[2] && low.crisp[0] > 0.1f && low.soft[0] == 0.0f &&
+			far.crisp[3] == low.crisp[3] && low.shape_amount > low.detail_amount && low.detail_amount > 0.1f);
 	check("clouds: their shadows fall from inside the layer",
 		clouds_shadow_height(&far) > far.base && clouds_shadow_height(&far) < far.top);
 
@@ -1156,7 +1158,29 @@ static void check_clouds(void)
 		near(constants[0], out.eye.x, 1e-6f) && near(constants[3], 0.75f, 1e-6f) && near(constants[5], 0.6f, 1e-6f) &&
 			near(constants[9], top * top, 1e-6f) && near(constants[11] * (layer.top - layer.base), 1.0f, 1e-4f) &&
 			near(constants[12], CLOUDS_CLEAR, 1e-6f) && near(constants[15], 1.318f, 0.01f) &&
-			near(constants[16], layer.shape_frequency, 1e-6f));
+			near(constants[16], layer.shape_frequency, 1e-6f) && near(constants[20], layer.crisp[0], 1e-6f) &&
+			near(constants[23], layer.crisp[3], 1e-6f) && near(constants[27], layer.soft[3], 1e-6f));
+
+	// The satellites' map as NOAA sends it: white where no satellite sees, toward the poles, and a white line down
+	// its first columns. Neither is cloud, and what is left is as it was.
+	enum { MAP_WIDTH = 64, MAP_HEIGHT = 32, MAP_GREY = 100 };
+	static uint8_t sent[MAP_WIDTH * MAP_HEIGHT];
+	memset(sent, MAP_GREY, sizeof sent);
+	for (uint32_t y = 0; y < MAP_HEIGHT; y++) {
+		sent[y * MAP_WIDTH] = 255;
+		sent[y * MAP_WIDTH + 1] = 180;
+	}
+	memset(sent, 255, 3 * MAP_WIDTH);
+	sent[16 * MAP_WIDTH + 40] = 255;
+	Gray as_sent = { .width = MAP_WIDTH, .height = MAP_HEIGHT, .pixels = sent };
+	clouds_clean_map(&as_sent);
+	bool mended = true;
+	for (uint32_t y = 10; y < 22; y++)
+		for (uint32_t x = 0; x < MAP_WIDTH; x++)
+			mended = mended && (sent[y * MAP_WIDTH + x] == MAP_GREY || (y == 16 && x == 40));
+	check("clouds: the white line down the map's first columns is taken out, and the map beside it left", mended);
+	check("clouds: the white toward the poles is taken out, and white near the equator left",
+		sent[MAP_WIDTH + 20] == 0 && sent[16 * MAP_WIDTH + 40] == 255);
 }
 
 static void check_files(void)

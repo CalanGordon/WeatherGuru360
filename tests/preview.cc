@@ -138,6 +138,7 @@ inline vec3 operator/(vec3 a, float s) { return vec3(a.x / s, a.y / s, a.z / s);
 inline vec3 &operator+=(vec3 &a, vec3 b) { return a = a + b; }
 inline vec3 &operator*=(vec3 &a, float s) { return a = a * s; }
 inline vec4 operator+(vec4 a, vec4 b) { return vec4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w); }
+inline vec4 operator-(vec4 a, vec4 b) { return vec4(a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w); }
 inline vec4 operator*(vec4 a, float s) { return vec4(a.x * s, a.y * s, a.z * s, a.w * s); }
 
 inline float sqrt(float x) { return std::sqrt(x); }
@@ -153,6 +154,7 @@ inline float clamp(float x, float low, float high) { return x < low ? low : x > 
 inline float step(float edge, float x) { return x >= edge ? 1.0f : 0.0f; }
 inline float mix(float a, float b, float t) { return a + (b - a) * t; }
 inline vec3 mix(vec3 a, vec3 b, float t) { return a + (b - a) * t; }
+inline vec4 mix(vec4 a, vec4 b, float t) { return a + (b - a) * t; }
 inline float smoothstep(float low, float high, float x)
 {
 	const float t = clamp((x - low) / (high - low), 0.0f, 1.0f);
@@ -443,7 +445,7 @@ static void draw(const Scene &scene, const View &view, const char *path)
 #pragma omp parallel for schedule(dynamic, 8) reduction(+ : cover_sum)
 	for (int32_t y = 0; y < (int32_t)CLOUDS_HEIGHT; y++) {
 		using namespace glsl::cloud_frag;
-		static_assert(sizeof pc == sizeof cloud_constants, "cloud.frag's constants are five vec4");
+		static_assert(sizeof pc == sizeof cloud_constants, "cloud.frag's constants are seven vec4");
 		memcpy(&pc, cloud_constants, sizeof cloud_constants);
 		u_cover.cube = &scene.cube;
 		u_noise.values = scene.noise.data();
@@ -490,7 +492,7 @@ static void draw(const Scene &scene, const View &view, const char *path)
 			u_night.wraps = true;
 			u_night.level = level_for(camera, (float)scene.night[0].width, (float)HEIGHT);
 			u_cover.cube = &scene.cube;
-			u_cover.level = level_for(camera, 4.0f * CLOUDS_FACE_SIZE, (float)HEIGHT);
+			u_cover.level = level_for(camera, 4.0f * (float)CLOUDS_FACE_SIZE, (float)HEIGHT);
 			u_field_before.levels = u_field_after.levels = u_ramp.levels = &scene.none;
 		}
 		{
@@ -500,8 +502,8 @@ static void draw(const Scene &scene, const View &view, const char *path)
 		}
 		glsl::over_frag::u_picture.levels = &clouds_picture;
 		glsl::over_frag::pc.reach =
-			vec4(0.75f / (float)CLOUDS_WIDTH, 0.75f / (float)CLOUDS_HEIGHT, 0.75f / (float)CLOUDS_WIDTH,
-				-0.75f / (float)CLOUDS_HEIGHT);
+			vec4(0.5f / (float)CLOUDS_WIDTH, 0.5f / (float)CLOUDS_HEIGHT, 0.5f / (float)CLOUDS_WIDTH,
+				-0.5f / (float)CLOUDS_HEIGHT);
 		for (uint32_t x = 0; x < WIDTH; x++) {
 			const float cx = ((float)x + 0.5f) / (float)WIDTH * 2.0f - 1.0f;
 			const float cy = 1.0f - ((float)y + 0.5f) / (float)HEIGHT * 2.0f;
@@ -571,10 +573,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "preview: tests/clouds_sample.jpg didn't load\n");
 		return 1;
 	}
-	// As src/net.c cleans the map: the white beyond what the satellites see, toward the poles, is no cloud.
-	const uint32_t rows = map.height * (90 - 55) / 180;
-	(void)gray_drop_near_white(&map, 0, rows, 247, 4);
-	(void)gray_drop_near_white(&map, map.height - rows, rows, 247, 4);
+	// As src/net.c does.
+	clouds_clean_map(&map);
 	if (!clouds_cube_make(&scene.cube, &map)) {
 		fprintf(stderr, "preview: no memory for the clouds\n");
 		return 1;
@@ -587,11 +587,13 @@ int main(int argc, char **argv)
 		{ "the whole Earth at noon over Africa", 5.0f, 15.0f, 2.3f, 0.0f, 0.0f, 0.0f },
 		{ "the day's edge over the Atlantic", -20.0f, -75.0f, 0.9f, 0.0f, 0.0f, 0.0f },
 		{ "a storm off South America from 1,900 km", -33.0f, -52.0f, 0.3f, 35.0f, 20.0f, 3.0f },
-		{ "southern Africa from 400 km, tipped", -14.0f, 24.0f, 0.12f, 62.0f, 30.0f, 0.0f },
-		{ "over the tops at 13 km, toward the horizon", -12.0f, 22.0f, 0.012f, 80.0f, 70.0f, 0.0f },
-		{ "inside the layer at 6 km", -12.0f, 22.5f, 0.0055f, 80.0f, 250.0f, 0.0f },
-		{ "at the base, 2 km up, late in the day", -11.5f, 23.0f, 0.0018f, 80.0f, 270.0f, 4.0f },
+		{ "the storm's edge from 400 km, tipped, in the morning", -27.0f, -49.0f, 0.12f, 62.0f, 30.0f, 0.0f },
+		{ "over the storm's tops at 14 km, toward the horizon", -29.0f, -50.0f, 0.012f, 80.0f, 70.0f, 2.0f },
+		{ "inside the layer at 6 km, by the storm", -27.5f, -48.5f, 0.0055f, 80.0f, 250.0f, 2.0f },
+		{ "under the storm at 2 km, late in the day", -30.0f, -53.0f, 0.0018f, 80.0f, 270.0f, 8.0f },
 		{ "the Pacific's storms from 3,000 km at dusk", 38.0f, -165.0f, 0.47f, 40.0f, 300.0f, 14.0f },
+		{ "the storm from 150 km, straight down", -31.0f, -51.5f, 0.024f, 0.0f, 0.0f, 1.0f },
+		{ "the storm's side from 60 km, the sun low", -26.5f, -49.5f, 0.045f, 76.0f, 150.0f, 9.0f },
 	};
 	for (size_t i = 0; i < sizeof views / sizeof views[0]; i++) {
 		char path[512];

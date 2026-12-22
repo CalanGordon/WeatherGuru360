@@ -100,6 +100,10 @@ typedef struct {
 	// takes; none if eDRAM has no room for it, and then no clouds are drawn.
 	uint32_t clouds_tile;
 	uint32_t clouds_tiles;
+	// The size of the clouds' frame, pixels: GLOBE_CLOUDS_WIDTH by GLOBE_CLOUDS_HEIGHT, or smaller once the clouds
+	// have been timed and found to take the GPU too long at that.
+	uint32_t clouds_width;
+	uint32_t clouds_height;
 	// How much of the clouds shows, 0 until a clouds map arrives, then rising to 1.
 	float cloud_amount;
 	bool has_clouds;
@@ -156,15 +160,21 @@ typedef struct {
 	uint32_t clear_left;
 	// The cover in the frame's corner, off the Earth: 0 for none, to 255.
 	uint32_t corner;
-	// The milliseconds the GPU takes over a frame's clouds from there, and from inside the layer.
+	// The milliseconds the GPU takes over a frame's clouds from there, and from inside the layer, at the frame's
+	// largest size; then the size the frame was left at, the largest that keeps the clouds within what they may
+	// take of a frame, and the milliseconds the slower of the two takes at it.
 	float far_ms;
 	float near_ms;
+	uint32_t width;
+	uint32_t height;
+	float fitted_ms;
 } GlobeCloudsCheck;
 // Draws the clouds, all of them showing, from far out over the equator, where the map has both thick cloud and
-// clear sky, and reads their frame back against the map; then times a few frames of them. Drawing thread,
+// clear sky, and reads their frame back against the map; then times a few frames of them, and makes their frame
+// smaller if they take too long. Once, while the frame is at its largest size. Drawing thread,
 // between frames: it waits for the GPU several times. False, with the reason logged, if the frame can't be
 // drawn or read.
-bool globe_check_clouds(const Globe *globe, const CloudsCube *clouds, time_t utc, GlobeCloudsCheck *found);
+bool globe_check_clouds(Globe *globe, const CloudsCube *clouds, time_t utc, GlobeCloudsCheck *found);
 // Whether every step of a field of the forecast is a texture, so the field can be shown, and the moments its steps
 // run between.
 bool globe_field_ready(const Globe *globe, ForecastField field);

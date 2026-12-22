@@ -20,7 +20,7 @@ enum {
 	// The noise is a cube of this many values a side that repeats in every direction.
 	CLOUDS_NOISE_SIZE = 32,
 	// The floats of cloud.frag's constants: five vec4.
-	CLOUDS_CONSTANTS = 20,
+	CLOUDS_CONSTANTS = 28,
 };
 
 // The map's value where the sky is clear, and where the cloud is full: it is infrared, brighter the colder, and
@@ -48,6 +48,10 @@ void clouds_cube_free(CloudsCube *cube);
 // The cube's value toward a direction, 0 to 1, from the nearest texel of a level, 0 the finest.
 float clouds_cube_at(const CloudsCube *cube, Vec3 direction, uint32_t level);
 
+// Takes out of the satellites' map what is no cloud: the white beyond what the satellites see, toward the poles,
+// and the white line NOAA's server draws down the map's first columns, at 180 west.
+void clouds_clean_map(Gray *map);
+
 // Fills CLOUDS_NOISE_SIZE cubed bytes, a slice after another, with billows: bright blobs of two sizes, which repeat
 // from each face of the cube to the one opposite.
 void clouds_noise(uint8_t *values);
@@ -66,8 +70,13 @@ typedef struct {
 	float detail_amount;
 	// How far toward the sun the layer is looked through for a cloud's shade on itself.
 	float light_reach;
-	// How dark a whole layer's worth of cloud is: the optical depth of a ray straight down through full cloud.
-	float depth;
+	// How cloud is made of the map's value where a step is short enough to show billows, and where it is too long
+	// to, as from far out: the value under which there is none; how much more of it each layer's height of cloud
+	// takes; how soon past that the cloud is at its thickest; and the optical depth of a ray straight down through
+	// a layer full of the thickest. Crisp cloud is thick and stops short, in billows; soft cloud is thin, and
+	// covers as much of the ground as the satellites' picture shows covered.
+	float crisp[4];
+	float soft[4];
 } CloudsLayer;
 
 void clouds_layer(float camera_height, CloudsLayer *layer);
