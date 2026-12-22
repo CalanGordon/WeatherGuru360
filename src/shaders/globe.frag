@@ -30,6 +30,8 @@ layout(push_constant) uniform Push {
 	// there to full cloud.
 	vec4 clouds;
 	// x: how much of u_day shows over u_under, 0 to 1, as a tile that has just arrived fades in.
+	// y: how near the ground the camera is, 0 to 1 (camera_low): from far a city's lights are points, and from
+	// near they are the ground lit by its lamps.
 	vec4 fade;
 	// x: how far the moment shown is from u_field_before's step toward u_field_after's, 0 to 1. y: the field's
 	// row of u_ramp. z: how much of the field shows, 0 to 1.
@@ -65,7 +67,10 @@ void main()
 	// The night map is the land and ice by moonlight, dark blue, with the cities' lights far brighter on it: its red
 	// stays under a fifth but for the lights.
 	float lamps = max(dark.r - 0.2, 0.0) * 1.25;
-	ground += (dark * 0.45 + dark * vec3(1.0, 0.86, 0.62) * (lamps * 1.6)) * (1.0 - daylight);
+	// From near the ground a city's lights are no points but the ground itself, as its lamps light it.
+	float points = (1.0 - 0.94 * pc.fade.y) * (1.0 - daylight);
+	ground += (dark * 0.45 + dark * vec3(1.0, 0.86, 0.62) * (lamps * 1.6)) * points;
+	ground += day * vec3(1.0, 0.78, 0.50) * (lamps * pc.fade.y * 0.6 * (1.0 - daylight));
 
 	// The forecast's colour for the value here, covering as much of the ground as the colour's alpha says. It
 	// shows by night too, dimmer, with the cities' lights through it, and the sea a shade darker than the land so
@@ -73,7 +78,7 @@ void main()
 	float value = mix(texture(u_field_before, v_uv).r, texture(u_field_after, v_uv).r, pc.field.x);
 	vec4 paint = texture(u_ramp, vec2(value, pc.field.y));
 	vec3 painted = paint.rgb * ((0.50 + 0.55 * daylight) * (1.0 - 0.14 * water));
-	painted += vec3(1.0, 0.86, 0.62) * (lamps * 1.2 * (1.0 - daylight));
+	painted += vec3(1.0, 0.86, 0.62) * (lamps * 1.2 * points);
 	vec3 color = mix(ground, painted, paint.a * pc.field.z);
 	o_color = vec4(mix(color, day, pc.sun.w), 1.0);
 }

@@ -889,7 +889,7 @@ int main(void)
 		(unsigned)city.from_cache, (unsigned)city.from_network, (unsigned)(city.network_bytes / 1024),
 		(unsigned)city.failed, (unsigned)city.empty, (unsigned)app.globe.city.meshes_taken,
 		(unsigned)app.globe.city.buildings_taken, (double)app.globe.city.slowest_take_ms,
-		(unsigned)app.globe.city.blocks_most, (unsigned)CITY_BLOCKS, (unsigned)app.globe.city.parts_without_room,
+		(unsigned)app.globe.city.blocks_most, (unsigned)app.globe.city.blocks, (unsigned)app.globe.city.parts_without_room,
 		(double)city.slowest_s, (unsigned)city.left_out, (unsigned)app.city_buildings_most,
 		(unsigned)app.city_triangles_most);
 	if (city.from_cache + city.from_network > city.empty)

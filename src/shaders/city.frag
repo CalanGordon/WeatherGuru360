@@ -29,15 +29,19 @@ void main()
 
 	vec3 pale = mix(vec3(0.66, 0.65, 0.62), vec3(0.80, 0.74, 0.63), clamp(v_look.z * 2.0, 0.0, 1.0));
 	vec3 wall = mix(pale, vec3(0.58, 0.40, 0.33), clamp(v_look.z * 4.0 - 2.8, 0.0, 1.0));
-	vec3 top = mix(vec3(0.38, 0.39, 0.41), vec3(0.55, 0.50, 0.46), v_look.z);
+	// A roof is of slate, of tile or of concrete, which of them by the tint again, but not as the walls go by it.
+	float kind = fract(v_look.z * 5.3);
+	vec3 top = mix(mix(vec3(0.33, 0.34, 0.37), vec3(0.55, 0.31, 0.23), clamp(kind * 8.0 - 2.0, 0.0, 1.0)),
+		vec3(0.58, 0.57, 0.54), clamp(kind * 8.0 - 5.6, 0.0, 1.0));
 
 	// The window this pixel is in, and how far into its pane: none on a roof, nor from further than they show.
 	vec2 cell = vec2(v_look.x * (1.0 / BAY), v_look.y * (1.0 / STOREY));
 	vec2 which = floor(cell);
 	vec2 within = cell - which;
-	float shows = clamp(1.6 - far * pc.light.w, 0.0, 1.0) * (1.0 - roof);
-	float pane = clamp((0.33 - abs(within.x - 0.5)) * 14.0, 0.0, 1.0) *
-		clamp((0.29 - abs(within.y - 0.56)) * 14.0, 0.0, 1.0) * shows;
+	float window = clamp((0.33 - abs(within.x - 0.5)) * 14.0, 0.0, 1.0) *
+		clamp((0.29 - abs(within.y - 0.56)) * 14.0, 0.0, 1.0) * (1.0 - roof);
+	float shows = clamp(1.6 - far * pc.light.w, 0.0, 1.0);
+	float pane = window * shows;
 	// A number from 0 to 1 for each window of each building, with no pattern to it.
 	vec2 mixed = fract(which * vec2(0.1031, 0.1030) + v_look.z * 7.0);
 	float sum = dot(mixed, vec2(mixed.y + 33.33, mixed.x + 33.33));
@@ -59,12 +63,14 @@ void main()
 	float open = 0.62 + 0.38 * dot(normal, pc.up.xyz);
 	// A wall is darker toward the street, where its neighbours keep the sky from it.
 	float foot = mix(0.70 + 0.30 * clamp(v_look.y * (1.0 / 9.0), 0.0, 1.0), 1.0, roof);
-	vec3 lit = pc.light.rgb * (facing * 0.92 * pc.sun.w) + vec3(0.34, 0.41, 0.52) * (open * pc.sun.w) +
-		vec3(0.010, 0.013, 0.022);
+	// The sun, the sky, and by night what a city's own lights give back from its sky.
+	vec3 lit = pc.light.rgb * (facing * 0.92 * pc.sun.w) + vec3(0.36, 0.41, 0.48) * (open * pc.sun.w) +
+		vec3(0.010, 0.013, 0.022) + vec3(0.046, 0.040, 0.036) * pc.up.w;
 	vec3 color = surface * lit * foot + pc.light.rgb * (glint * pane * pc.sun.w * 1.6);
-	// By night four windows in ten are lit, and the street's lamps reach a little way up the walls.
-	float lamp = clamp((chance - 0.6) * 30.0, 0.0, 1.0);
-	color += vec3(1.0, 0.80, 0.50) * (pane * lamp * pc.up.w * 0.85);
-	color += wall * vec3(1.0, 0.74, 0.44) * ((1.0 - roof) * pc.up.w * 0.16 * (1.0 - clamp(v_look.y * 0.06, 0.0, 1.0)));
+	// By night four windows in ten are lit, and show from three times as far as a dark one does, as points of
+	// light; and the street's lamps reach a little way up the walls.
+	float lamp = clamp((chance - 0.6) * 30.0, 0.0, 1.0) * clamp(1.6 - far * pc.light.w * 0.3, 0.0, 1.0);
+	color += vec3(1.0, 0.80, 0.50) * (window * lamp * pc.up.w * 0.85);
+	color += wall * vec3(1.0, 0.74, 0.44) * ((1.0 - roof) * pc.up.w * 0.30 * (1.0 - clamp(v_look.y * 0.06, 0.0, 1.0)));
 	o_color = vec4(color, 1.0);
 }

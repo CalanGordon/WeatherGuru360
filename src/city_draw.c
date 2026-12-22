@@ -23,7 +23,7 @@ enum {
 _Static_assert(BLOCK_BYTES % PAGE_BYTES == 0, "a block of the buildings' memory is whole pages");
 _Static_assert(CITY_PART_VERTICES <= 65536, "a part's indices are written as 16 bits each");
 _Static_assert(CITY_PART_INDICES <= 65535 && BLOCK_INDICES_BYTES % 4 == 0, "xsdk draws a part's indices at once");
-_Static_assert(CITY_BLOCKS <= 256, "a slot names a block in 8 bits");
+_Static_assert(CITY_BLOCKS <= 256 && CITY_BLOCKS % CITY_BLOCKS_TOGETHER == 0, "a slot names a block in 8 bits");
 _Static_assert(CITY_VERT_PUSH_REGISTERS * 4 == 16 + CITY_PLACE_CONSTANTS, "city.vert takes a mat4 and five vec4");
 _Static_assert(CITY_FRAG_PUSH_REGISTERS * 4 == CITY_LIGHT_CONSTANTS, "city.frag takes three vec4");
 
@@ -50,7 +50,7 @@ static double seconds_now(void)
 
 static volatile uint32_t *block_memory(const CityDraw *city, uint32_t block)
 {
-	return city->memory + (size_t)block * (BLOCK_BYTES / 4);
+	return city->memory[block / CITY_BLOCKS_TOGETHER] + (size_t)(block % CITY_BLOCKS_TOGETHER) * (BLOCK_BYTES / 4);
 }
 
 void city_draw_create(CityDraw *city)
@@ -70,12 +70,17 @@ void city_draw_create(CityDraw *city)
 		app_log("city: the buildings' shaders couldn't be made, so there are none: 0x%08X", (unsigned)status);
 		return;
 	}
-	city->memory = xsdk_gpu_alloc(CITY_BLOCKS * BLOCK_BYTES);
-	if (!city->memory) {
-		app_log("city: xsdk_gpu_alloc failed for the buildings' %u MB, so there are none",
-			(unsigned)(CITY_BLOCKS * BLOCK_BYTES / (1024 * 1024)));
-		return;
+	for (uint32_t i = 0; i < CITY_BLOCKS / CITY_BLOCKS_TOGETHER; i++) {
+		city->memory[i] = xsdk_gpu_alloc(CITY_BLOCKS_TOGETHER * BLOCK_BYTES);
+		if (!city->memory[i])
+			break;
+		city->blocks += CITY_BLOCKS_TOGETHER;
 	}
+	if (city->blocks < CITY_BLOCKS)
+		app_log("city: xsdk_gpu_alloc gave %u of the buildings' %u blocks of %u KB%s", (unsigned)city->blocks,
+			(unsigned)CITY_BLOCKS, (unsigned)(BLOCK_BYTES / 1024), city->blocks ? "" : ", so there are none");
+	if (city->blocks == 0)
+		return;
 	const XsdkDepthStencil depth_on = {
 		.depth_test = true,
 		.depth_write = true,
@@ -99,8 +104,8 @@ void city_draw_create(CityDraw *city)
 	};
 	xsdk_gpu_blend_state(&city->opaque, &opaque);
 	city->ready = true;
-	app_log("city: %u blocks of %u KB for the buildings' meshes, %u MB", (unsigned)CITY_BLOCKS,
-		(unsigned)(BLOCK_BYTES / 1024), (unsigned)(CITY_BLOCKS * BLOCK_BYTES / (1024 * 1024)));
+	app_log("city: %u blocks of %u KB for the buildings' meshes, %u MB", (unsigned)city->blocks,
+		(unsigned)(BLOCK_BYTES / 1024), (unsigned)(city->blocks * (BLOCK_BYTES / 1024) / 1024));
 }
 
 void city_draw_destroy(CityDraw *city)
@@ -108,9 +113,12 @@ void city_draw_destroy(CityDraw *city)
 	if (city->arriving)
 		city_mesh_free(&city->arrived.mesh);
 	city->arriving = false;
-	if (city->memory)
-		xsdk_gpu_free(city->memory);
-	city->memory = NULL;
+	for (uint32_t i = 0; i < CITY_BLOCKS / CITY_BLOCKS_TOGETHER; i++) {
+		if (city->memory[i])
+			xsdk_gpu_free(city->memory[i]);
+		city->memory[i] = NULL;
+	}
+	city->blocks = 0;
 	city->ready = false;
 }
 
@@ -178,10 +186,10 @@ static int32_t empty_slot(CityDraw *city)
 // is of a tile the view wants.
 static int32_t free_block(CityDraw *city)
 {
-	while (city->blocks_held == CITY_BLOCKS)
+	while (city->blocks_held == city->blocks)
 		if (clear_oldest(city) < 0)
 			return -1;
-	for (int32_t i = 0; i < CITY_BLOCKS; i++)
+	for (int32_t i = 0; i < (int32_t)city->blocks; i++)
 		if (!city->block_held[i])
 			return i;
 	return -1;

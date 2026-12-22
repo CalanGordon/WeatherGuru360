@@ -718,7 +718,7 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path)
 			pc.sun = vec4(to_glsl(sun), 0.0f);
 			pc.eye = vec4(eye, 0.0f);
 			pc.clouds = vec4(CLOUDS_SHADOW, clouds_shadow_height(&layer), CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR));
-			pc.fade = vec4(1.0f, 0.0f, 0.0f, 0.0f);
+			pc.fade = vec4(1.0f, camera_low(&camera), 0.0f, 0.0f);
 			pc.field = vec4(0.0f, 0.0f, 0.0f, 0.0f);
 			u_day.levels = u_under.levels = &scene.day;
 			u_day.wraps = u_under.wraps = true;

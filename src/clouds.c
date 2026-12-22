@@ -18,6 +18,10 @@ static const float NOISE_AMOUNT = 0.60f;
 // The two forms of cloud (CloudsLayer in clouds.h): none under a value, the rise, the sharpness, the depth.
 static const float CRISP[4] = { 0.26f, 0.62f, 8.0f, 40.0f };
 static const float SOFT[4] = { 0.0f, 0.85f, 4.0f, 9.0f };
+// From the ground, cloud fades into the air between: to a third in this far, in Earth radii, 40 km. The air thins
+// with the camera's height, by a third each this much more of it, 8 km, so from orbit nothing fades.
+static const float HAZE_REACH = 0.00628f;
+static const float HAZE_HEIGHT = 0.001256f;
 // Where no satellite sees, the mosaic is white: past about 72 degrees of latitude, and at times a sector short of
 // that. Cloud tops that cold aren't found so far from the equator, so white poleward of this latitude and at
 // least this bright is dropped, with the pixels within this many of it, which the JPEG smeared.
@@ -419,12 +423,13 @@ void clouds_constants(const CloudsLayer *layer, const Camera *camera, Vec3 sun, 
 	const float within = vec3_dot(camera->eye, camera->eye) <= top * top ? 1.0f : 0.0f;
 	// From a place to where its shade is looked for, toward the sun, in the noise's repeats.
 	const float reach = layer->light_reach * layer->frequency;
+	const float haze = expf(-fmaxf(camera->height, 0.0f) / HAZE_HEIGHT) / HAZE_REACH;
 	const float values[CLOUDS_CONSTANTS] = {
 		camera->eye.x, camera->eye.y, camera->eye.z, amount,
 		sun.x, sun.y, sun.z, within,
 		base * base, top * top, base, 1.0f / (layer->top - layer->base),
 		CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR), layer->light_reach, texels,
-		layer->frequency, layer->amount, layer->light_reach / (layer->top - layer->base), 0.0f,
+		layer->frequency, layer->amount, layer->light_reach / (layer->top - layer->base), haze,
 		sun.x * reach, sun.y * reach, sun.z * reach, 0.0f,
 		layer->crisp[0], layer->crisp[1], layer->crisp[2], layer->crisp[3],
 		layer->soft[0], layer->soft[1], layer->soft[2], layer->soft[3],

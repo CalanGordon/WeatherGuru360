@@ -52,5 +52,8 @@ typedef struct {
 void camera_update(Camera *camera, float aspect);
 // Where a point of the world lands in a width by height frame, in pixels from its top left; false behind the camera.
 bool camera_project(const Camera *camera, Vec3 point, float width, float height, float *x, float *y);
+// How near the ground the camera is, for the night's lights: 0 from 60 km up and more, where a city's are a
+// point of light, to 1 from under 8 km, where they are the ground lit by its lamps.
+float camera_low(const Camera *camera);
 
 #endif

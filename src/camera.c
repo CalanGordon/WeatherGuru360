@@ -61,3 +61,12 @@ bool camera_project(const Camera *camera, Vec3 point, float width, float height,
 	*y = (0.5f - clip_y / clip_w * 0.5f) * height;
 	return true;
 }
+
+float camera_low(const Camera *camera)
+{
+	// In Earth radii: 8 km and 60 km.
+	const float low = 0.001254f;
+	const float high = 0.0094f;
+	const float t = fminf(fmaxf((high - camera->height) / (high - low), 0.0f), 1.0f);
+	return t * t * (3.0f - 2.0f * t);
+}

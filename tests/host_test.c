@@ -1187,6 +1187,25 @@ static void check_clouds(void)
 			near(constants[21], 0.6f * layer.light_reach * layer.frequency, 1e-6f) &&
 			near(constants[24], layer.crisp[0], 1e-6f) && near(constants[27], layer.crisp[3], 1e-6f) &&
 			near(constants[31], layer.soft[3], 1e-6f));
+	// Their constant for the air between: from the ground, cloud 80 km off is mostly lost in it and cloud 2 km
+	// overhead is not; from as high as the camera goes, none is lost.
+	float low_constants[CLOUDS_CONSTANTS];
+	clouds_layer(within.height, &layer);
+	clouds_constants(&layer, &within, sun, 1.0f, height, low_constants);
+	const float km = 1.0f / 6371.0f;
+	Camera high = { .lat = 0.0f, .lon = 0.0f, .altitude = CAMERA_ALTITUDE_MAX };
+	camera_update(&high, aspect);
+	float high_constants[CLOUDS_CONSTANTS];
+	clouds_layer(high.height, &layer);
+	clouds_constants(&layer, &high, sun, 1.0f, height, high_constants);
+	check("clouds: from the ground far cloud fades into the air and cloud overhead doesn't, and from space none does",
+		expf(-80.0f * km * low_constants[19]) < 0.2f && expf(-2.0f * km * low_constants[19]) > 0.9f &&
+			expf(-high_constants[19]) > 0.999f && near(constants[19], 0.0f, 1e-3f));
+	Camera middling = { .lat = 0.0f, .lon = 0.0f, .altitude = 30.0f * km };
+	camera_update(&middling, aspect);
+	check("camera: it is low over the ground from under 8 km, not from over 60, and partly so between",
+		near(camera_low(&within), 1.0f, 1e-6f) && near(camera_low(&high), 0.0f, 1e-6f) &&
+			camera_low(&middling) > 0.2f && camera_low(&middling) < 0.8f);
 
 	// The satellites' map as NOAA sends it: white where no satellite sees, toward the poles, and a white line down
 	// its first columns. Neither is cloud, and what is left is as it was.

@@ -21,6 +21,8 @@ enum {
 	// The blocks of GPU memory the meshes' parts are held in, a part each: 256 KiB a block, 32 MB in all. The
 	// middle of an old city takes eight or so a tile, and a suburb one or two.
 	CITY_BLOCKS = 128,
+	// They are asked of xsdk so many at a time, as memory in a few pieces is easier found than in one.
+	CITY_BLOCKS_TOGETHER = 16,
 };
 
 typedef struct {
@@ -55,8 +57,10 @@ typedef struct {
 	XsdkDepthStencilState depth_on;
 	XsdkDepthStencilState depth_off;
 	XsdkBlendState opaque;
-	// All the blocks, one after another, and which of them hold a part.
-	volatile uint32_t *memory;
+	// The blocks, CITY_BLOCKS_TOGETHER to an allocation; how many there are, fewer than CITY_BLOCKS if memory ran
+	// short; and which of them hold a part.
+	volatile uint32_t *memory[CITY_BLOCKS / CITY_BLOCKS_TOGETHER];
+	uint32_t blocks;
 	bool block_held[CITY_BLOCKS];
 	uint32_t blocks_held;
 	CitySlot slots[CITY_SLOTS];

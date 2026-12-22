@@ -25,7 +25,8 @@ layout(push_constant) uniform Push {
 	// pixel of this frame covers at a distance of one Earth radius.
 	vec4 cover;
 	// x: how many times the noise repeats along an Earth radius. y: how much of the map's value its billows add or
-	// take away. z: how far toward the sun a step looks, in the layer's thicknesses.
+	// take away. z: how far toward the sun a step looks, in the layer's thicknesses. w: how fast cloud fades into
+	// the air between it and the camera, by the way to where the ray meets the layer, in Earth radii.
 	vec4 noise;
 	// xyz: from a place to where it looks toward the sun, in the noise's repeats.
 	vec4 shade;
@@ -142,5 +143,7 @@ void main()
 			skylight * (0.18 + 0.25 * height)) * (covers * clear);
 		clear *= 1.0 - covers;
 	}
-	o_color = vec4(colour, 1.0 - clear) * pc.eye.w;
+	// Cloud a long way off through the low air is lost in it, so from the ground the layer has no edge at the
+	// horizon.
+	o_color = vec4(colour, 1.0 - clear) * (pc.eye.w * exp(-first * pc.noise.w));
 }

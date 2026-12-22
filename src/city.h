@@ -118,8 +118,9 @@ enum {
 // into the ground from this far out, so the last of them are no higher than the ground past them, which has none.
 #define CITY_NEAR_M 2600.0
 #define CITY_SINK_FROM_M 1900.0
-// Windows show to this far from the camera, metres to a pixel of a frame 720 high being then a third of one.
-#define CITY_WINDOWS_TO_M 1100.0
+// Windows show whole to six tenths of this far from the camera, metres, and not at all from 1.6 times it, where one
+// is a pixel of a frame 720 high and would only flicker.
+#define CITY_WINDOWS_TO_M 650.0
 // What src/shaders/city.vert is given for a tile after its matrix: where the tile's middle, radians, is from the
 // camera, whose place on the unit sphere `eye` is, in doubles, as close to the ground a float of either has too few
 // digits for their difference; the ground's axes there; the place the camera looks at, radians, about which the

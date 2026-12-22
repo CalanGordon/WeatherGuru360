@@ -731,11 +731,12 @@ static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, cons
 	CloudsLayer layer;
 	clouds_layer(camera->height, &layer);
 	const float shadows = CLOUDS_SHADOW * clouds_shown(globe, frame);
+	const float low = camera_low(camera);
 	const float pixel_constants[GLOBE_FRAG_PUSH_REGISTERS * 4] = {
 		sun.x, sun.y, sun.z, frame->plain ? 1.0f : 0.0f,
 		camera->eye.x, camera->eye.y, camera->eye.z, 0.0f,
 		shadows, clouds_shadow_height(&layer), CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR),
-		1.0f, 0.0f, 0.0f, 0.0f,
+		1.0f, camera_low(camera), 0.0f, 0.0f,
 		between, field ? ramp_row(frame->field) : 0.0f, field_amount, 0.0f,
 	};
 	xsdk_gpu_set_depth_stencil(&globe->depth_on);
@@ -771,7 +772,7 @@ static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, cons
 		patch_texture(globe, patch->key, patch->own, &own, &own_sampler, &vertex_constants[28]);
 		patch_texture(globe, patch->key, patch->under, &under, &under_sampler, &vertex_constants[32]);
 		xsdk_gpu_set_vertex_constants(TILE_VERT_PUSH, vertex_constants, TILE_VERT_PUSH_REGISTERS);
-		const float fade[4] = { patch->fade, 0.0f, 0.0f, 0.0f };
+		const float fade[4] = { patch->fade, low, 0.0f, 0.0f };
 		xsdk_gpu_set_pixel_constants(GLOBE_FRAG_PUSH + 3, fade, 1);
 		xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_0, own, own_sampler);
 		xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_3, under, under_sampler);
