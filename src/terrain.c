@@ -350,7 +350,7 @@ void terrain_relief_vertex(const uint32_t *words, float *lift, float *slope_east
 // vertices, which smooth its slopes away: from space a mountain range's are a few hundredths.
 static const float RELIEF_SLOPE = 1.0f;
 static const float RELIEF_NEAR = 0.0025f;
-static const float RELIEF_POWER = 0.4f;
+static const float RELIEF_POWER = 0.28f;
 
 void terrain_lit(const float sun[3], bool plain, float constants[TERRAIN_LIT_CONSTANTS])
 {

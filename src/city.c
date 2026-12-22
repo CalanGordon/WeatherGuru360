@@ -1301,15 +1301,16 @@ static int earlier_tree(const void *a, const void *b)
 	return 0;
 }
 
-// Where a tree's crown ends under it and where it is widest, as shares of the tree's height.
+// Where a tree's crown ends under it and where it is widest, as shares of the tree's height: low, so a crown is
+// a cone with a little under it, as a tree is drawn, and no diamond.
 static float crown_under(const Tree *tree)
 {
-	return tree->conifer ? 0.10f : 0.20f;
+	return tree->conifer ? 0.08f : 0.14f;
 }
 
 static float crown_widest(const Tree *tree)
 {
-	return tree->conifer ? 0.27f : 0.52f;
+	return tree->conifer ? 0.20f : 0.40f;
 }
 
 // Stands the trees kept on the land, puts them in an order that keeps neighbours together, as arrange() does the

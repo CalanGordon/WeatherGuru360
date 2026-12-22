@@ -66,7 +66,7 @@ void main()
 
 	// A slope toward the sun is brighter than flat ground and one away from it darker, as a map's hill shading
 	// has it: the light on the slope over the light on the flat, for a sun halfway up the sky.
-	float relief = clamp((1.0 - v_relief.x) / sqrt(1.0 + v_relief.y), 0.42, 1.45);
+	float relief = clamp((1.0 - v_relief.x) / sqrt(1.0 + v_relief.y), 0.48, 1.42);
 	vec3 ground = day * tint * ((1.0 - shadow) * (0.02 + 1.06 * daylight) * relief);
 	ground += vec3(1.0, 0.93, 0.80) * (glint * water * daylight * (1.0 - shadow));
 	// The night map is the land and ice by moonlight, dark blue, with the cities' lights far brighter on it: its red

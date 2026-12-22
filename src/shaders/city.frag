@@ -61,7 +61,7 @@ void main()
 	// A wall too far off to show its windows is the darker for them.
 	vec3 built = mix(mix(wall * (0.86 + 0.14 * shows), top, roof), glass, pane);
 	// A crown is a conifer's dark green or a lighter leaf's by its tint.
-	vec3 leaf = mix(vec3(0.040, 0.105, 0.055), vec3(0.165, 0.245, 0.075), v_look.z);
+	vec3 leaf = mix(vec3(0.045, 0.115, 0.060), vec3(0.205, 0.300, 0.085), v_look.z);
 	vec3 surface = mix(built, leaf, tree);
 
 	float facing = max(dot(normal, pc.sun.xyz), 0.0);
@@ -70,7 +70,7 @@ void main()
 	float by_wall = mix(0.70 + 0.30 * clamp(v_look.y * (1.0 / 9.0), 0.0, 1.0), 1.0, roof);
 	// And a crown toward its foot, where its own leaves do: how far up the tree the pixel is.
 	float up_tree = clamp(v_look.y / max(-v_look.x, 0.5), 0.0, 1.0);
-	float foot = mix(by_wall, 0.34 + 0.66 * up_tree, tree);
+	float foot = mix(by_wall, 0.40 + 0.60 * up_tree, tree);
 	// The sun, the sky, and by night what a city's own lights give back from its sky.
 	vec3 lit = pc.light.rgb * (facing * 0.92 * pc.sun.w) + vec3(0.36, 0.41, 0.48) * (open * pc.sun.w) +
 		vec3(0.010, 0.013, 0.022) + vec3(0.046, 0.040, 0.036) * pc.up.w;
