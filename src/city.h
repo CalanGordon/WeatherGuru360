@@ -17,6 +17,11 @@
 // A building stands on the land: its ground is the land's height between its outline's corners, its roof is flat
 // at its height over that, and each wall's foot is a little under the land at its own corner, so on a slope no
 // wall hangs in the air.
+//
+// Trees stand in the mesh too, after the buildings and in parts of their own: where the tile's layer `landcover`
+// has a wood, a park, an orchard or scrub, one to a cell of a grid 14 m or so across, none of them where a
+// building is. Nobody mapped them one by one, so they are planted: the same each time for a tile, by chance
+// from one tree to the next. A tree is a crown, a point under it, five corners round its widest and its top.
 
 #ifndef APP_CITY_H
 #define APP_CITY_H
@@ -33,6 +38,8 @@ enum {
 	// vertex is above its own building's ground, in eighths of a metre and CITY_OWN_UNDER more, so none is under
 	// 0: the low 7 bits of that, then the high 7. The last is the building's tint, 0 to 126, the same on all of
 	// a building's vertices, on a wall; on a roof it is -1 less the tint.
+	// On a tree the way along is under 0, and is the tree's height the other way; the corners round its crown
+	// are as a wall's, its top and the point under it as a roof's.
 	CITY_VERTEX_WORDS = 3,
 	// Lengths are whole eighths of a metre: east and north from the tile's middle, up from the land's height at
 	// the tile's middle, and along a wall from where it starts, which is 0 all over a roof.
@@ -45,10 +52,17 @@ enum {
 	CITY_GROUND_SIDE = 40,
 	// A mesh is in parts, each with few enough vertices that 16 bits count them and no more indices than a draw
 	// takes, so a part is drawn at once with indices of 16 bits; a building is whole in one part. A part's vertices
-	// and indices at their most fill 256 KiB.
+	// and its indices after them fill 256 KiB at the most (city_part_holds).
 	CITY_PART_VERTICES = 16384,
-	CITY_PART_INDICES = 32768,
+	CITY_PART_INDICES = 65532,
+	CITY_PART_BYTES = 256 * 1024,
 	CITY_PARTS_MAX = 12,
+	// A tree's crown is ten triangles. The last parts of a mesh are of trees, so many at the most and no more
+	// than the buildings leave, each of so many trees at the most; past that, trees are left out by chance.
+	CITY_TREE_VERTICES = 7,
+	CITY_TREE_INDICES = 30,
+	CITY_TREE_PARTS_MAX = 4,
+	CITY_TREES_A_PART = 1820,
 	// The most vertices a tile's mesh is given, which the middle of an old city needs, its courtyards open. Past it,
 	// or past what the parts hold, the smallest buildings are left out.
 	CITY_VERTICES_MAX = 180000,
@@ -65,7 +79,8 @@ enum {
 // A part of a mesh: its vertices and its indices, which are of those vertices and no others, and the box its
 // buildings stand in: metres east and north of the tile's middle, and from its lowest wall's foot to its highest
 // roof, metres above the land at the tile's middle. The
-// buildings of a part are neighbours, so a view that has none of the box needs none of the part.
+// buildings of a part are neighbours, so a view that has none of the box needs none of the part. A part is of
+// buildings or of trees, never of both.
 typedef struct {
 	uint32_t first_vertex;
 	uint32_t vertex_count;
@@ -77,6 +92,7 @@ typedef struct {
 	float north_m;
 	float bottom_m;
 	float top_m;
+	bool trees;
 } CityPart;
 
 typedef struct {
@@ -105,7 +121,19 @@ typedef struct {
 	float ground_m;
 	float lowest_m;
 	float highest_m;
+	// The trees planted, those the tile has that the mesh has no room for, and how many of the parts, the last
+	// ones, are of trees.
+	uint32_t trees;
+	uint32_t trees_left_out;
+	uint32_t tree_parts;
 } CityMesh;
+
+// Whether a part has room for so many vertices and indices: 12 bytes a vertex, 2 an index.
+static inline bool city_part_holds(uint32_t vertices, uint32_t indices)
+{
+	return vertices <= CITY_PART_VERTICES && indices <= CITY_PART_INDICES &&
+		vertices * (CITY_VERTEX_WORDS * 4) + indices * 2 <= CITY_PART_BYTES;
+}
 
 // The middle of a tile, radians, and how many metres wide the tile is there.
 void city_tile_middle(uint32_t x, uint32_t y, double *lat, double *lon, double *width_m);
@@ -136,9 +164,10 @@ float city_ground_at(const CityGround *ground, double lat, double lon);
 int32_t city_turn(float east, float north);
 void city_turn_out(int32_t turn, float *east, float *north);
 
-// Makes a mesh of the buildings in tile x, y, from the server's answer for it unpacked, standing on `ground`, or
+// Makes a mesh of the buildings and the trees in tile x, y, from the server's answer for it unpacked, standing
+// on `ground`, or
 // with NULL on land that is level at the height of the sea. True with an empty mesh,
-// its counts 0 and its pointers NULL, for a tile of no bytes or with no buildings in it. False, with the reason in
+// its counts 0 and its pointers NULL, for a tile of no bytes or with neither in it. False, with the reason in
 // `why`, for bytes that aren't a vector tile's or are cut short, or without memory.
 bool city_mesh_make(
 	CityMesh *mesh, const uint8_t *tile, size_t tile_bytes, uint32_t x, uint32_t y, const CityGround *ground,
@@ -184,6 +213,9 @@ enum {
 // How far under its ground city.vert has a building that doesn't stand at all, metres: the land hides it
 // unless it falls this far under the building.
 #define CITY_SINK_M 12.0
+// Trees stand nearer than buildings do, as there are far more of them: they sink from half as far from the
+// place the camera looks at, and are gone by this far, metres.
+#define CITY_TREES_NEAR_M (CITY_NEAR_M / 2.0)
 // What src/shaders/city.vert is given for a tile after its matrix: where the tile's middle, radians, on land
 // `ground_m` high, is from the
 // camera, whose place on the unit sphere `eye` is, in doubles, as close to the ground a float of either has too few
@@ -196,6 +228,9 @@ void city_place(double tile_lat, double tile_lon, double ground_m, const double 
 // up are the view's unit vectors, and the tangents those of half the angle it takes in across and down.
 bool city_part_shows(const CityPart *part, const float place[CITY_PLACE_CONSTANTS], const float forward[3],
 	const float right[3], const float up[3], float tan_across, float tan_down);
+// Whether any tree of a part of trees stands at all: whether the part's box reaches within CITY_TREES_NEAR_M of
+// the place the camera looks at. `place` is the tile's, as city_place makes it.
+bool city_part_near(const CityPart *part, const float place[CITY_PLACE_CONSTANTS]);
 // What src/shaders/city.frag is given: the light at the place the camera looks at, radians, for the unit vector to
 // the sun, the same on all the buildings about it.
 void city_light(double near_lat, double near_lon, const float sun[3], float constants[CITY_LIGHT_CONSTANTS]);

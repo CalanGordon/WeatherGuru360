@@ -26,6 +26,7 @@ enum {
 	FEATURE_TAGS = 2,
 	FEATURE_TYPE = 3,
 	FEATURE_GEOMETRY = 4,
+	VALUE_STRING = 1,
 	VALUE_FLOAT = 2,
 	VALUE_DOUBLE = 3,
 	VALUE_INT = 4,
@@ -179,14 +180,18 @@ static int64_t unzigzag(uint64_t n)
 	return (int64_t)(n >> 1) ^ -(int64_t)(n & 1);
 }
 
-// What reading a layer's features needs: whether it is the buildings' layer, how many units across a tile is in
-// it, which of its keys are the three a building is made from, and how many values it holds.
+// What reading a layer's features needs: whether it is the buildings' layer or that of woods and parks, how many
+// units across a tile is in it, which of its keys are the three a building is made from and the two that say
+// what grows in a place, and how many values it holds.
 typedef struct {
 	bool building;
+	bool landcover;
 	uint32_t extent;
 	uint32_t key_height;
 	uint32_t key_min_height;
 	uint32_t key_hide;
+	uint32_t key_class;
+	uint32_t key_subclass;
 	uint32_t value_count;
 } LayerFacts;
 
@@ -198,6 +203,8 @@ static bool layer_facts(Bytes layer, LayerFacts *facts)
 		.key_height = NO_KEY,
 		.key_min_height = NO_KEY,
 		.key_hide = NO_KEY,
+		.key_class = NO_KEY,
+		.key_subclass = NO_KEY,
 	};
 	uint32_t key = 0;
 	while (layer.at != layer.end) {
@@ -206,6 +213,7 @@ static bool layer_facts(Bytes layer, LayerFacts *facts)
 			return false;
 		if (field.number == LAYER_NAME && field.wire == WIRE_BYTES) {
 			facts->building = same_text(field.body, "building");
+			facts->landcover = same_text(field.body, "landcover");
 		} else if (field.number == LAYER_KEY && field.wire == WIRE_BYTES) {
 			if (same_text(field.body, "render_height"))
 				facts->key_height = key;
@@ -213,6 +221,10 @@ static bool layer_facts(Bytes layer, LayerFacts *facts)
 				facts->key_min_height = key;
 			else if (same_text(field.body, "hide_3d"))
 				facts->key_hide = key;
+			else if (same_text(field.body, "class"))
+				facts->key_class = key;
+			else if (same_text(field.body, "subclass"))
+				facts->key_subclass = key;
 			key++;
 		} else if (field.number == LAYER_VALUE && field.wire == WIRE_BYTES) {
 			facts->value_count++;
@@ -311,6 +323,36 @@ typedef struct {
 	bool kept;
 } Building;
 
+// An edge of an outline, in the cells trees are planted by: across from the tile's west edge, and down from its
+// north edge.
+typedef struct {
+	float x0;
+	float y0;
+	float x1;
+	float y1;
+} Edge;
+
+// A tree: where it stands, metres east and north of the tile's middle; how high it is and how wide its crown;
+// the land's height under it, metres above the land at the tile's middle; and what makes it unlike the next one.
+typedef struct {
+	float east;
+	float north;
+	float height;
+	float radius;
+	float ground;
+	uint32_t tint;
+	// How far round its crown's corners are turned, in 256ths of the way from one to the next.
+	uint32_t turned;
+	// Where it comes among the tile's trees when there is room for some only: the lowest are kept.
+	float chance;
+	bool conifer;
+	bool kept;
+	// Where it goes in the mesh's order, as a building's.
+	uint32_t number;
+	uint32_t band;
+	float along;
+} Tree;
+
 // A tile's buildings as they are read, before any is made into a mesh. The arrays are from malloc, and grow.
 typedef struct {
 	Point *points;
@@ -337,8 +379,71 @@ typedef struct {
 	double per_north;
 	double per_east;
 	float ground_m;
+	// The trees. What grows in each cell of a square grid over the tile, `side` cells a side, the first row along
+	// the north edge, from calloc; the edges of the outline being filled in and where they cross a row of cells,
+	// from malloc, which grow; the trees planted, from malloc; and the tile's width, metres.
+	uint8_t *cells;
+	uint32_t side;
+	Edge *edges;
+	uint32_t edge_count;
+	uint32_t edge_room;
+	float *crossings;
+	uint32_t crossing_room;
+	Tree *trees;
+	uint32_t tree_count;
+	double width_m;
 	bool no_memory;
 } Gathered;
+
+// What grows where the tile's layer `landcover` outlines a place, the thicker the later: nothing to plant, scrub,
+// an orchard, a park's scattered trees, a wood.
+enum { GROWS_NOTHING, GROWS_SCRUB, GROWS_ORCHARD, GROWS_PARK, GROWS_WOOD, GROWS_KINDS };
+
+// What grows where a value of that layer's, a word, is a place's class or its subclass, as OpenMapTiles names
+// them.
+static uint8_t grows_where(Bytes word)
+{
+	static const struct {
+		const char *word;
+		uint8_t grows;
+	} known[] = {
+		{ "wood", GROWS_WOOD }, { "forest", GROWS_WOOD }, { "swamp", GROWS_WOOD }, { "mangrove", GROWS_WOOD },
+		{ "park", GROWS_PARK }, { "garden", GROWS_PARK }, { "village_green", GROWS_PARK },
+		{ "golf_course", GROWS_PARK }, { "orchard", GROWS_ORCHARD }, { "plant_nursery", GROWS_ORCHARD },
+		{ "scrub", GROWS_SCRUB }, { "heath", GROWS_SCRUB },
+	};
+	for (uint32_t i = 0; i < sizeof known / sizeof known[0]; i++)
+		if (same_text(word, known[i].word))
+			return known[i].grows;
+	return GROWS_NOTHING;
+}
+
+// Reads a layer's values, in their order, as what grows where each is the class: nothing for a value that is no
+// word, or none of those words. False for a layer cut short, or holding more values than `count`.
+static bool read_grows(Bytes layer, uint8_t *grows, uint32_t count)
+{
+	uint32_t index = 0;
+	while (layer.at != layer.end) {
+		Field field;
+		if (!read_field(&layer, &field))
+			return false;
+		if (field.number != LAYER_VALUE || field.wire != WIRE_BYTES)
+			continue;
+		if (index == count)
+			return false;
+		uint8_t found = GROWS_NOTHING;
+		Bytes body = field.body;
+		while (body.at != body.end) {
+			Field part;
+			if (!read_field(&body, &part))
+				return false;
+			if (part.number == VALUE_STRING && part.wire == WIRE_BYTES)
+				found = grows_where(part.body);
+		}
+		grows[index++] = found;
+	}
+	return true;
+}
 
 // A feature's heights, which all its buildings share: where their walls start and end, if the tile knows.
 typedef struct {
@@ -593,6 +698,306 @@ static bool gather_layer(Gathered *g, Bytes layer, const LayerFacts *facts, cons
 	return true;
 }
 
+// A cell of the trees' grid is about this wide, metres, and a tile has no more of them a side than the most.
+static const double TREE_CELL_M = 14.0;
+enum { TREE_CELLS_LEAST = 4, TREE_CELLS_MOST = 192 };
+// How far from its cell's middle a tree may stand, in cells: with less the grid shows.
+static const float TREE_STRAY = 0.8f;
+
+static bool add_edge(Gathered *g, float x0, float y0, float x1, float y1)
+{
+	g->edges = with_room(g->edges, g->edge_count, &g->edge_room, sizeof *g->edges, &g->no_memory);
+	if (g->no_memory)
+		return false;
+	g->edges[g->edge_count++] = (Edge){ x0, y0, x1, y1 };
+	return true;
+}
+
+// Reads a feature's geometry (gather_rings has how it is written) as the edges of its rings, in cells, in place
+// of those gathered before. False if the commands are cut short or make no sense, or without memory.
+static bool gather_edges(Gathered *g, Bytes geometry, double cells_per_unit)
+{
+	g->edge_count = 0;
+	int64_t x = 0;
+	int64_t y = 0;
+	float first_x = 0.0f;
+	float first_y = 0.0f;
+	float last_x = 0.0f;
+	float last_y = 0.0f;
+	// Where the open ring's edges start among those gathered, and whether a ring is open.
+	uint32_t start = 0;
+	bool open = false;
+	while (geometry.at != geometry.end) {
+		uint64_t word = 0;
+		if (!read_varint(&geometry, &word))
+			return false;
+		const uint32_t command = (uint32_t)(word & 7);
+		const uint64_t times = word >> 3;
+		if (command == COMMAND_CLOSE) {
+			if (open && !add_edge(g, last_x, last_y, first_x, first_y))
+				return false;
+			open = false;
+			start = g->edge_count;
+			continue;
+		}
+		if (command != COMMAND_MOVE && command != COMMAND_LINE)
+			return false;
+		for (uint64_t i = 0; i < times; i++) {
+			uint64_t across = 0;
+			uint64_t down = 0;
+			if (!read_varint(&geometry, &across) || !read_varint(&geometry, &down))
+				return false;
+			x += unzigzag((uint32_t)across);
+			y += unzigzag((uint32_t)down);
+			const float cell_x = (float)((double)x * cells_per_unit);
+			const float cell_y = (float)((double)y * cells_per_unit);
+			if (command == COMMAND_MOVE) {
+				// A ring starts here, and one left open before it is dropped.
+				g->edge_count = start;
+				open = true;
+				first_x = cell_x;
+				first_y = cell_y;
+			} else if (!open || !add_edge(g, last_x, last_y, cell_x, cell_y)) {
+				return false;
+			}
+			last_x = cell_x;
+			last_y = cell_y;
+		}
+	}
+	// A ring left open at the end is dropped.
+	if (open)
+		g->edge_count = start;
+	return true;
+}
+
+static int further_east(const void *a, const void *b)
+{
+	const float one = *(const float *)a;
+	const float other = *(const float *)b;
+	return one < other ? -1 : one > other ? 1 : 0;
+}
+
+// Fills in the outlines whose edges are gathered: every cell whose middle is inside one, and in no hole of it, is
+// given what grows there, unless something thicker grows there already; or, with `bare`, is left with nothing.
+// False without memory.
+static bool fill_cells(Gathered *g, uint8_t grows, bool bare)
+{
+	if (g->edge_count == 0)
+		return true;
+	if (g->edge_count > g->crossing_room) {
+		float *const more = realloc(g->crossings, (size_t)g->edge_count * sizeof *more);
+		if (!more) {
+			g->no_memory = true;
+			return false;
+		}
+		g->crossings = more;
+		g->crossing_room = g->edge_count;
+	}
+	const float side = (float)g->side;
+	float top = INFINITY;
+	float bottom = -INFINITY;
+	for (uint32_t e = 0; e < g->edge_count; e++) {
+		top = fminf(top, fminf(g->edges[e].y0, g->edges[e].y1));
+		bottom = fmaxf(bottom, fmaxf(g->edges[e].y0, g->edges[e].y1));
+	}
+	// The rows whose middles the outlines reach.
+	const int32_t first = (int32_t)ceilf(fminf(fmaxf(top, 0.0f), side) - 0.5f);
+	const int32_t last = (int32_t)ceilf(fminf(fmaxf(bottom, 0.0f), side) - 0.5f) - 1;
+	for (int32_t row = first; row <= last; row++) {
+		const float y = (float)row + 0.5f;
+		uint32_t count = 0;
+		for (uint32_t e = 0; e < g->edge_count; e++) {
+			const Edge *const edge = &g->edges[e];
+			if ((edge->y0 <= y) == (edge->y1 <= y))
+				continue;
+			g->crossings[count++] = edge->x0 + (y - edge->y0) / (edge->y1 - edge->y0) * (edge->x1 - edge->x0);
+		}
+		qsort(g->crossings, count, sizeof *g->crossings, further_east);
+		// Inside is from each crossing to the next, a pair at a time.
+		for (uint32_t k = 0; k + 1 < count; k += 2) {
+			const float from = fminf(fmaxf(g->crossings[k], 0.0f), side);
+			const float to = fminf(fmaxf(g->crossings[k + 1], 0.0f), side);
+			for (int32_t column = (int32_t)ceilf(from - 0.5f); (float)column + 0.5f < to; column++) {
+				uint8_t *const cell = &g->cells[(size_t)row * g->side + (size_t)column];
+				if (bare)
+					*cell = GROWS_NOTHING;
+				else if (grows > *cell)
+					*cell = grows;
+			}
+		}
+	}
+	return true;
+}
+
+// Marks what grows in the cells the layer's outlines hold. False if the layer is cut short or garbled, or without
+// memory.
+static bool plant_layer(Gathered *g, Bytes layer, const LayerFacts *facts, const uint8_t *grows)
+{
+	const double cells_per_unit = (double)g->side / (double)facts->extent;
+	while (layer.at != layer.end) {
+		Field field;
+		if (!read_field(&layer, &field))
+			return false;
+		if (field.number != LAYER_FEATURE || field.wire != WIRE_BYTES)
+			continue;
+		Bytes feature = field.body;
+		Bytes tags = { feature.at, feature.at };
+		Bytes geometry = { feature.at, feature.at };
+		uint64_t type = 0;
+		while (feature.at != feature.end) {
+			Field part;
+			if (!read_field(&feature, &part))
+				return false;
+			if (part.number == FEATURE_TAGS && part.wire == WIRE_BYTES)
+				tags = part.body;
+			else if (part.number == FEATURE_TYPE && part.wire == WIRE_VARINT)
+				type = part.value;
+			else if (part.number == FEATURE_GEOMETRY && part.wire == WIRE_BYTES)
+				geometry = part.body;
+		}
+		if (type != TYPE_POLYGON)
+			continue;
+		// The thickest of what its class and its subclass say grows there.
+		uint8_t here = GROWS_NOTHING;
+		while (tags.at != tags.end) {
+			uint64_t key = 0;
+			uint64_t value = 0;
+			if (!read_varint(&tags, &key) || !read_varint(&tags, &value))
+				return false;
+			if (value >= facts->value_count || (key != facts->key_class && key != facts->key_subclass))
+				continue;
+			here = grows[value] > here ? grows[value] : here;
+		}
+		if (here == GROWS_NOTHING)
+			continue;
+		if (!gather_edges(g, geometry, cells_per_unit) || !fill_cells(g, here, false))
+			return false;
+	}
+	return true;
+}
+
+// Leaves bare the cells a building stands in: those whose middles its outline holds, and those its walls go
+// through. False without memory.
+static bool clear_under_buildings(Gathered *g)
+{
+	const float per_m = (float)((double)g->side / g->width_m);
+	const float half = (float)g->side / 2.0f;
+	for (uint32_t i = 0; i < g->building_count; i++) {
+		const Ring *const outline = &g->rings[g->buildings[i].first_ring];
+		const Point *const corners = g->points + outline->first;
+		g->edge_count = 0;
+		for (uint32_t c = 0; c < outline->count; c++) {
+			const Point from = corners[c];
+			const Point to = corners[(c + 1) % outline->count];
+			const float x0 = half + from.east * per_m;
+			const float y0 = half - from.north * per_m;
+			const float x1 = half + to.east * per_m;
+			const float y1 = half - to.north * per_m;
+			if (!add_edge(g, x0, y0, x1, y1))
+				return false;
+			// Along the wall, a place every half a cell.
+			const uint32_t steps = (uint32_t)fminf(ceilf(hypotf(x1 - x0, y1 - y0) * 2.0f), 4096.0f) + 1;
+			for (uint32_t s = 0; s <= steps; s++) {
+				const float x = x0 + (x1 - x0) * (float)s / (float)steps;
+				const float y = y0 + (y1 - y0) * (float)s / (float)steps;
+				if (x >= 0.0f && y >= 0.0f && x < (float)g->side && y < (float)g->side)
+					g->cells[(size_t)y * g->side + (size_t)x] = GROWS_NOTHING;
+			}
+		}
+		if (!fill_cells(g, GROWS_NOTHING, true))
+			return false;
+	}
+	return true;
+}
+
+// Plants the trees: one to a cell where a wood grows, but for a few, and to fewer of the cells where what grows
+// is thinner, each a little way from its cell's middle and of a size of its own. More of a wood's are conifers
+// the higher the land and the nearer a pole, and they stand in stands, not one by one. False without memory.
+static bool sow(Gathered *g)
+{
+	// How many cells in a hundred have a tree, by what grows there.
+	static const uint8_t in_100[GROWS_KINDS] = { 0, 45, 88, 22, 93 };
+	uint32_t wooded = 0;
+	for (size_t i = 0; i < (size_t)g->side * g->side; i++)
+		wooded += g->cells[i] != GROWS_NOTHING;
+	if (wooded == 0)
+		return true;
+	g->trees = malloc((size_t)wooded * sizeof *g->trees);
+	if (!g->trees)
+		return false;
+	const float cell_m = (float)(g->width_m / (double)g->side);
+	const float half_m = (float)(g->width_m / 2.0);
+	const float degrees = (float)(fabs(g->lat) * 180.0 / PI);
+	const float conifers =
+		fminf(fmaxf(0.18f + (g->ground_m - 500.0f) / 1100.0f + (degrees - 50.0f) / 14.0f, 0.04f), 0.94f);
+	for (uint32_t row = 0; row < g->side; row++) {
+		for (uint32_t column = 0; column < g->side; column++) {
+			const uint8_t grows = g->cells[(size_t)row * g->side + column];
+			// The same for a cell each time its tile is made, and not the same for the cell beside it.
+			const uint32_t chance = scramble(column + g->tile_x * 4099u, row + g->tile_y * 8209u);
+			if (grows == GROWS_NOTHING || chance % 100u >= in_100[grows])
+				continue;
+			const uint32_t more = scramble(chance, 0x51ED270Bu);
+			const uint32_t stand = scramble(column / 6 + g->tile_x * 4099u, row / 6 + g->tile_y * 8209u + 77u);
+			const float east = (float)((chance >> 8) & 0xFF) / 255.0f - 0.5f;
+			const float north = (float)((chance >> 16) & 0xFF) / 255.0f - 0.5f;
+			const float tall = (float)(more & 0xFF) / 255.0f;
+			const float wide = (float)((more >> 8) & 0xFF) / 255.0f;
+			const float kind = (float)((more >> 16) & 0xFF) / 255.0f + ((float)(stand & 0xFF) / 255.0f - 0.5f) * 0.7f;
+			Tree tree = {
+				.east = ((float)column + 0.5f + east * TREE_STRAY) * cell_m - half_m,
+				.north = half_m - ((float)row + 0.5f + north * TREE_STRAY) * cell_m,
+				.turned = more >> 24,
+				.chance = (float)(scramble(more, 0x2545F491u) >> 8) / 16777216.0f,
+			};
+			if (grows == GROWS_WOOD) {
+				tree.conifer = kind < conifers;
+				tree.height = 13.0f + 11.0f * tall;
+				tree.radius = tree.height * (tree.conifer ? 0.19f + 0.05f * wide : 0.27f + 0.09f * wide);
+			} else if (grows == GROWS_PARK) {
+				tree.conifer = kind < conifers * 0.3f;
+				tree.height = 9.0f + 9.0f * tall;
+				tree.radius = tree.height * (tree.conifer ? 0.2f + 0.05f * wide : 0.3f + 0.1f * wide);
+			} else if (grows == GROWS_ORCHARD) {
+				tree.height = 3.5f + 2.0f * tall;
+				tree.radius = tree.height * 0.5f;
+			} else {
+				tree.height = 2.0f + 2.5f * tall;
+				tree.radius = tree.height * 0.65f;
+			}
+			// Dark for a conifer, lighter for a tree in leaf, and olive for scrub.
+			tree.tint = tree.conifer ? 2u + (more >> 4) % 38u :
+				grows == GROWS_SCRUB ? 44u + (more >> 4) % 30u : 62u + (more >> 4) % 65u;
+			g->trees[g->tree_count++] = tree;
+		}
+	}
+	return true;
+}
+
+static const char GARBLED_LAND[] = "its layer of woods and parks is garbled or cut short";
+
+// Plants the trees of the tile's layer of woods and parks. NULL, or the reason there are none.
+static const char *plant(Gathered *g, Bytes layer, const LayerFacts *facts)
+{
+	const double cells = fmin(fmax(round(g->width_m / TREE_CELL_M), TREE_CELLS_LEAST), TREE_CELLS_MOST);
+	g->side = (uint32_t)cells;
+	g->cells = calloc((size_t)g->side * g->side, 1);
+	uint8_t *const grows = facts->value_count ? malloc(facts->value_count) : NULL;
+	if (!g->cells || (facts->value_count && !grows)) {
+		free(grows);
+		return NO_MEMORY;
+	}
+	const char *reason = NULL;
+	if (grows && !read_grows(layer, grows, facts->value_count))
+		reason = GARBLED_LAND;
+	else if (!plant_layer(g, layer, facts, grows))
+		reason = g->no_memory ? NO_MEMORY : GARBLED_LAND;
+	else if (!clear_under_buildings(g) || !sow(g))
+		reason = NO_MEMORY;
+	free(grows);
+	return reason;
+}
+
 // A building and its size, to put the buildings in order by.
 typedef struct {
 	float size;
@@ -613,7 +1018,7 @@ static int larger_first(const void *a, const void *b)
 // Whether a part of a mesh has room for a building by itself.
 static bool part_holds(const Building *building)
 {
-	return building->vertices <= CITY_PART_VERTICES && building->indices <= CITY_PART_INDICES;
+	return city_part_holds(building->vertices, building->indices);
 }
 
 // Marks the buildings a mesh has room for: all a part can hold, or as many of those as fit, the largest first.
@@ -823,8 +1228,7 @@ static void divide(CityMesh *mesh, Gathered *g)
 		Building *const building = &g->buildings[i];
 		if (!building->kept)
 			continue;
-		if (part.vertex_count + building->vertices > CITY_PART_VERTICES ||
-			part.index_count + building->indices > CITY_PART_INDICES) {
+		if (!city_part_holds(part.vertex_count + building->vertices, part.index_count + building->indices)) {
 			if (mesh->part_count == CITY_PARTS_MAX - 1) {
 				building->kept = false;
 				continue;
@@ -847,6 +1251,126 @@ static void divide(CityMesh *mesh, Gathered *g)
 	}
 	if (part.vertex_count > 0)
 		mesh->parts[mesh->part_count++] = part;
+}
+
+_Static_assert(CITY_TREES_A_PART * CITY_TREE_VERTICES <= CITY_PART_VERTICES &&
+	CITY_TREES_A_PART * CITY_TREE_INDICES <= CITY_PART_INDICES &&
+	CITY_TREES_A_PART * (CITY_TREE_VERTICES * CITY_VERTEX_WORDS * 4 + CITY_TREE_INDICES * 2) <= CITY_PART_BYTES,
+	"a part holds its trees");
+
+// Marks the trees the mesh has room for after its buildings: all of them, or the luckiest, so those left out are
+// from all over the tile; and has the ones kept fill out a little where others were left out, so a wood stays a
+// wood. False without memory.
+static bool choose_trees(const CityMesh *mesh, Gathered *g)
+{
+	const uint32_t parts = CITY_PARTS_MAX - mesh->part_count;
+	const uint32_t room = (parts < CITY_TREE_PARTS_MAX ? parts : CITY_TREE_PARTS_MAX) * CITY_TREES_A_PART;
+	if (g->tree_count <= room) {
+		for (uint32_t i = 0; i < g->tree_count; i++)
+			g->trees[i].kept = true;
+		return true;
+	}
+	Sized *const sized = malloc((size_t)g->tree_count * sizeof *sized);
+	if (!sized)
+		return false;
+	for (uint32_t i = 0; i < g->tree_count; i++)
+		sized[i] = (Sized){ .size = -g->trees[i].chance, .building = i };
+	qsort(sized, g->tree_count, sizeof *sized, larger_first);
+	const float fuller = room ? fminf(sqrtf((float)g->tree_count / (float)room), 1.3f) : 1.0f;
+	for (uint32_t i = 0; i < room; i++) {
+		Tree *const tree = &g->trees[sized[i].building];
+		tree->kept = true;
+		tree->radius *= fuller;
+		tree->height *= sqrtf(fuller);
+	}
+	free(sized);
+	return true;
+}
+
+// Which of two trees comes first in a mesh: as with two buildings, those kept before the rest.
+static int earlier_tree(const void *a, const void *b)
+{
+	const Tree *const one = a;
+	const Tree *const other = b;
+	if (one->band != other->band)
+		return one->band < other->band ? -1 : 1;
+	if (one->along != other->along)
+		return one->along < other->along ? -1 : 1;
+	if (one->number != other->number)
+		return one->number < other->number ? -1 : 1;
+	return 0;
+}
+
+// Where a tree's crown ends under it and where it is widest, as shares of the tree's height.
+static float crown_under(const Tree *tree)
+{
+	return tree->conifer ? 0.10f : 0.20f;
+}
+
+static float crown_widest(const Tree *tree)
+{
+	return tree->conifer ? 0.27f : 0.52f;
+}
+
+// Stands the trees kept on the land, puts them in an order that keeps neighbours together, as arrange() does the
+// buildings, and divides them among parts of their own after the buildings', so many to a part.
+static void divide_trees(CityMesh *mesh, Gathered *g)
+{
+	uint32_t kept = 0;
+	float south = INFINITY;
+	float north = -INFINITY;
+	for (uint32_t i = 0; i < g->tree_count; i++) {
+		Tree *const tree = &g->trees[i];
+		if (!tree->kept)
+			continue;
+		kept++;
+		tree->ground = land_under(g, (Point){ tree->east, tree->north });
+		south = fminf(south, tree->north);
+		north = fmaxf(north, tree->north);
+	}
+	if (kept == 0)
+		return;
+	const uint32_t parts = (kept + CITY_TREES_A_PART - 1) / CITY_TREES_A_PART;
+	const uint32_t bands = (uint32_t)lroundf(sqrtf((float)parts));
+	const float span = fmaxf(north - south, 1.0f);
+	for (uint32_t i = 0; i < g->tree_count; i++) {
+		Tree *const tree = &g->trees[i];
+		const float up_tile = (tree->north - south) / span * (float)bands;
+		const uint32_t band = (uint32_t)fminf(fmaxf(up_tile, 0.0f), (float)(bands - 1));
+		tree->number = i;
+		tree->band = tree->kept ? band : bands;
+		tree->along = band % 2 == 0 ? tree->east : -tree->east;
+	}
+	qsort(g->trees, g->tree_count, sizeof *g->trees, earlier_tree);
+	uint32_t first_vertex = 0;
+	uint32_t first_index = 0;
+	if (mesh->part_count > 0) {
+		const CityPart *const last = &mesh->parts[mesh->part_count - 1];
+		first_vertex = last->first_vertex + last->vertex_count;
+		first_index = last->first_index + last->index_count;
+	}
+	for (uint32_t i = 0; i < kept; i++) {
+		const Tree *const tree = &g->trees[i];
+		if (i % CITY_TREES_A_PART == 0) {
+			mesh->parts[mesh->part_count++] = (CityPart){
+				.first_vertex = first_vertex + i * CITY_TREE_VERTICES,
+				.first_index = first_index + i * CITY_TREE_INDICES,
+				.west_m = INFINITY, .south_m = INFINITY, .east_m = -INFINITY, .north_m = -INFINITY,
+				.bottom_m = INFINITY, .top_m = -INFINITY,
+				.trees = true,
+			};
+			mesh->tree_parts++;
+		}
+		CityPart *const part = &mesh->parts[mesh->part_count - 1];
+		part->vertex_count += CITY_TREE_VERTICES;
+		part->index_count += CITY_TREE_INDICES;
+		part->west_m = fminf(part->west_m, tree->east - tree->radius);
+		part->south_m = fminf(part->south_m, tree->north - tree->radius);
+		part->east_m = fmaxf(part->east_m, tree->east + tree->radius);
+		part->north_m = fmaxf(part->north_m, tree->north + tree->radius);
+		part->bottom_m = fminf(part->bottom_m, tree->ground + crown_under(tree) * tree->height);
+		part->top_m = fmaxf(part->top_m, tree->ground + tree->height);
+	}
 }
 
 // A length as the mesh holds it, in eighths of a metre in 16 bits, no further than those reach.
@@ -1161,6 +1685,57 @@ static void emit(CityMesh *mesh, const Gathered *g, uint32_t *order)
 	mesh->roof_m2 = (float)covered_m2;
 }
 
+// Puts the trees kept into the mesh after its buildings: for each the point under its crown, the five corners
+// round its widest, counter-clockwise seen from above, and its top; five triangles from the corners up to the
+// top and five down to the point under, each counter-clockwise seen from outside. The way along a wall is the
+// tree's height, under 0, which is how city.vert knows a tree; a corner's way out is as a wall's, and the top and
+// the point under are as a roof's.
+static void emit_trees(CityMesh *mesh, const Gathered *g)
+{
+	enum { ROUND = 5 };
+	_Static_assert(CITY_TREE_VERTICES == ROUND + 2 && CITY_TREE_INDICES == ROUND * 6, "a crown of five corners");
+	uint32_t made = mesh->vertex_count;
+	uint32_t drawn = mesh->index_count;
+	for (uint32_t i = 0; i < g->tree_count; i++) {
+		const Tree *const tree = &g->trees[i];
+		if (!tree->kept) {
+			mesh->trees_left_out++;
+			continue;
+		}
+		const float under = crown_under(tree) * tree->height;
+		const float widest = crown_widest(tree) * tree->height;
+		const Point middle = { tree->east, tree->north };
+		uint32_t *const words = mesh->vertices + (size_t)made * CITY_VERTEX_WORDS;
+		put_vertex(words, middle, tree->ground + under, -tree->height, facing(0, true, under, tree->tint));
+		for (uint32_t k = 0; k < ROUND; k++) {
+			const double angle = ((double)k + (double)(tree->turned & 0xFF) / 256.0) * 2.0 * PI / ROUND;
+			const float east = (float)cos(angle);
+			const float north = (float)sin(angle);
+			const Point corner = { tree->east + tree->radius * east, tree->north + tree->radius * north };
+			put_vertex(words + (size_t)(1 + k) * CITY_VERTEX_WORDS, corner, tree->ground + widest, -tree->height,
+				facing(city_turn(east, north), false, widest, tree->tint));
+		}
+		put_vertex(words + (size_t)(ROUND + 1) * CITY_VERTEX_WORDS, middle, tree->ground + tree->height,
+			-tree->height, facing(0, true, tree->height, tree->tint));
+		for (uint32_t k = 0; k < ROUND; k++) {
+			const uint32_t corner = made + 1 + k;
+			const uint32_t next = made + 1 + (k + 1) % ROUND;
+			mesh->indices[drawn++] = corner;
+			mesh->indices[drawn++] = next;
+			mesh->indices[drawn++] = made + ROUND + 1;
+			mesh->indices[drawn++] = next;
+			mesh->indices[drawn++] = corner;
+			mesh->indices[drawn++] = made;
+		}
+		made += CITY_TREE_VERTICES;
+		mesh->trees++;
+		mesh->lowest_m = fminf(mesh->lowest_m, tree->ground + under);
+		mesh->highest_m = fmaxf(mesh->highest_m, tree->ground + tree->height);
+	}
+	mesh->vertex_count = made;
+	mesh->index_count = drawn;
+}
+
 // Makes the mesh of what was gathered. False without memory, the mesh left empty.
 static bool build(CityMesh *mesh, Gathered *g)
 {
@@ -1169,6 +1744,9 @@ static bool build(CityMesh *mesh, Gathered *g)
 	stand(g);
 	arrange(g);
 	divide(mesh, g);
+	if (!choose_trees(mesh, g))
+		return false;
+	divide_trees(mesh, g);
 	uint32_t vertices = 0;
 	uint32_t indices = 0;
 	for (uint32_t i = 0; i < g->building_count; i++) {
@@ -1180,9 +1758,18 @@ static bool build(CityMesh *mesh, Gathered *g)
 			mesh->left_out++;
 		}
 	}
-	if (vertices == 0)
+	for (uint32_t i = 0; i < g->tree_count; i++) {
+		if (g->trees[i].kept) {
+			vertices += CITY_TREE_VERTICES;
+			indices += CITY_TREE_INDICES;
+		}
+	}
+	if (vertices == 0) {
+		// Nothing of the tile's is kept: no part was made of it either.
+		mesh->trees_left_out = g->tree_count;
 		return true;
-	uint32_t *const order = malloc((size_t)g->most_corners * sizeof *order);
+	}
+	uint32_t *const order = malloc((size_t)(g->most_corners ? g->most_corners : 1) * sizeof *order);
 	mesh->vertices = malloc((size_t)vertices * CITY_VERTEX_WORDS * sizeof *mesh->vertices);
 	mesh->indices = malloc((size_t)indices * sizeof *mesh->indices);
 	if (!order || !mesh->vertices || !mesh->indices) {
@@ -1191,6 +1778,7 @@ static bool build(CityMesh *mesh, Gathered *g)
 		return false;
 	}
 	emit(mesh, g, order);
+	emit_trees(mesh, g);
 	free(order);
 	return true;
 }
@@ -1217,8 +1805,11 @@ bool city_mesh_make(
 	// The tile is read through to its end, so one cut short is refused wherever its buildings lie in it.
 	Bytes whole = { tile, tile + tile_bytes };
 	Bytes layer = { tile, tile };
+	Bytes land = { tile, tile };
 	LayerFacts facts = { .extent = EXTENT_USUAL };
+	LayerFacts land_facts = { .extent = EXTENT_USUAL };
 	bool found = false;
+	bool land_found = false;
 	while (whole.at != whole.end) {
 		Field field;
 		if (!read_field(&whole, &field))
@@ -1232,9 +1823,13 @@ bool city_mesh_make(
 			layer = field.body;
 			facts = seen;
 			found = true;
+		} else if (seen.landcover && !land_found) {
+			land = field.body;
+			land_facts = seen;
+			land_found = true;
 		}
 	}
-	if (!found)
+	if (!found && !land_found)
 		return true;
 
 	double lat = 0.0;
@@ -1252,26 +1847,37 @@ bool city_mesh_make(
 		.per_north = 1.0 / CITY_EARTH_RADIUS_M,
 		.per_east = 1.0 / (CITY_EARTH_RADIUS_M * cos(lat)),
 		.ground_m = ground ? city_ground_at(ground, lat, lon) : 0.0f,
+		.width_m = width_m,
 	};
 	double *values = NULL;
-	if (facts.value_count) {
+	const char *reason = NULL;
+	if (found && facts.value_count) {
 		values = malloc((size_t)facts.value_count * sizeof *values);
 		if (!values)
-			return refuse(why, NO_MEMORY);
+			reason = NO_MEMORY;
 	}
-	const char *reason = NULL;
-	if (values && !read_values(layer, values, facts.value_count))
-		reason = GARBLED;
-	else if (!gather_layer(&gathered, layer, &facts, values))
-		reason = gathered.no_memory ? NO_MEMORY : GARBLED;
-	else if (!build(mesh, &gathered))
+	if (!reason && found) {
+		if (values && !read_values(layer, values, facts.value_count))
+			reason = GARBLED;
+		else if (!gather_layer(&gathered, layer, &facts, values))
+			reason = gathered.no_memory ? NO_MEMORY : GARBLED;
+	}
+	if (!reason && land_found)
+		reason = plant(&gathered, land, &land_facts);
+	if (!reason && !build(mesh, &gathered))
 		reason = NO_MEMORY;
 	if (!reason)
 		mesh->ground_m = gathered.ground_m;
+	else
+		city_mesh_free(mesh);
 	free(values);
 	free(gathered.points);
 	free(gathered.rings);
 	free(gathered.buildings);
+	free(gathered.cells);
+	free(gathered.edges);
+	free(gathered.crossings);
+	free(gathered.trees);
 	return reason ? refuse(why, reason) : true;
 }
 
@@ -1454,6 +2060,17 @@ bool city_part_shows(const CityPart *part, const float place[CITY_PLACE_CONSTANT
 		above = above && over > ahead * tan_down;
 	}
 	return !(behind || left || rightward || below || above);
+}
+
+bool city_part_near(const CityPart *part, const float place[CITY_PLACE_CONSTANTS])
+{
+	// The place looked at, metres east and north of the tile's middle, and how far from it the nearest of the
+	// part's box is, a metre wider each way than its trees.
+	const float east = place[16] / (float)CITY_UNITS_PER_METRE;
+	const float north = place[17] / (float)CITY_UNITS_PER_METRE;
+	const float aside = fmaxf(fmaxf(part->west_m - 1.0f - east, east - part->east_m - 1.0f), 0.0f);
+	const float along = fmaxf(fmaxf(part->south_m - 1.0f - north, north - part->north_m - 1.0f), 0.0f);
+	return hypotf(aside, along) < (float)CITY_TREES_NEAR_M;
 }
 
 void city_light(double near_lat, double near_lon, const float sun[3], float constants[CITY_LIGHT_CONSTANTS])

@@ -400,22 +400,24 @@ static CityTestFound city_test_find(const CityMesh *mesh, CityTestBox box)
 
 // Whether a mesh is one that can be drawn: every index of a vertex it has, three to a triangle, and every tint
 // 126 at most; its parts one after another through all of it, none larger than a part may be, and each one's
-// indices of its own vertices; or nothing at all.
+// indices of its own vertices, the last of them of trees and the rest of none; or nothing at all.
 static bool city_test_sound(const CityMesh *mesh)
 {
 	if (mesh->vertex_count == 0 || mesh->index_count == 0)
 		return mesh->vertex_count == 0 && mesh->index_count == 0 && !mesh->vertices && !mesh->indices &&
 			mesh->part_count == 0;
-	if (!mesh->vertices || !mesh->indices || mesh->index_count % 3 != 0 || mesh->vertex_count > CITY_VERTICES_MAX ||
-		mesh->part_count == 0 || mesh->part_count > CITY_PARTS_MAX)
+	const uint32_t most = CITY_VERTICES_MAX + CITY_TREE_PARTS_MAX * CITY_TREES_A_PART * CITY_TREE_VERTICES;
+	if (!mesh->vertices || !mesh->indices || mesh->index_count % 3 != 0 || mesh->vertex_count > most ||
+		mesh->part_count == 0 || mesh->part_count > CITY_PARTS_MAX || mesh->tree_parts > mesh->part_count ||
+		mesh->tree_parts > CITY_TREE_PARTS_MAX)
 		return false;
 	uint32_t vertices = 0;
 	uint32_t indices = 0;
 	for (uint32_t p = 0; p < mesh->part_count; p++) {
 		const CityPart *const part = &mesh->parts[p];
 		if (part->first_vertex != vertices || part->first_index != indices || part->vertex_count == 0 ||
-			part->vertex_count > CITY_PART_VERTICES || part->index_count == 0 ||
-			part->index_count > CITY_PART_INDICES || part->index_count % 3 != 0 ||
+			!city_part_holds(part->vertex_count, part->index_count) || part->index_count == 0 ||
+			part->index_count % 3 != 0 || part->trees != (p >= mesh->part_count - mesh->tree_parts) ||
 			part->vertex_count > mesh->vertex_count - vertices || part->index_count > mesh->index_count - indices)
 			return false;
 		// Every vertex of a part stands in the part's box, to the sixteenth of a metre a vertex is rounded by.
@@ -864,10 +866,329 @@ static void city_test_check_land(void)
 	free(tile.bytes);
 }
 
+// Adds a value that is a word to a layer.
+static void city_test_put_word(CityTestBytes *layer, const char *word)
+{
+	CityTestBytes value = { NULL, 0, 0 };
+	city_test_put_text(&value, 1, word);
+	city_test_put_part(layer, 4, value.bytes, value.size);
+	free(value.bytes);
+}
+
+// Ends a layer of woods and parks and adds it to a tile. The keys: 0 class, 1 a name, 2 subclass. The values: 0
+// wood, 1 forest, 2 grass, 3 park, 4 meadow, 5 the number 7, 6 a name that is a kind of place's too.
+static void city_test_end_land(CityTestBytes *tile, CityTestBytes *layer, uint32_t extent)
+{
+	city_test_put_text(layer, 3, "class");
+	city_test_put_text(layer, 3, "name");
+	city_test_put_text(layer, 3, "subclass");
+	city_test_put_word(layer, "wood");
+	city_test_put_word(layer, "forest");
+	city_test_put_word(layer, "grass");
+	city_test_put_word(layer, "park");
+	city_test_put_word(layer, "meadow");
+	city_test_put_value(layer, 5, 7);
+	city_test_put_word(layer, "forest");
+	city_test_put_number(layer, 5, extent);
+	city_test_put_number(layer, 15, 2);
+	city_test_put_part(tile, 3, layer->bytes, layer->size);
+	free(layer->bytes);
+	*layer = (CityTestBytes){ NULL, 0, 0 };
+}
+
+// The places the trees' checks are of, in metres east and north of the tile's middle: a wood with a clearing in
+// it and a house, a park, a meadow, and a wood that runs out past the tile's east edge.
+static const int32_t city_test_wood[] = { -300, 20, -300, 300, -20, 300, -20, 20 };
+static const int32_t city_test_clearing[] = { -120, 200, -60, 200, -60, 260, -120, 260 };
+static const int32_t city_test_house[] = { -200, 100, -200, 140, -160, 140, -160, 100 };
+static const int32_t city_test_park[] = { 100, -400, 100, -100, 500, -100, 500, -400 };
+static const int32_t city_test_meadow[] = { 100, 100, 100, 300, 300, 300, 300, 100 };
+
+// Adds the trees' tile's layers: a building, and the woods and parks. `edge_m` is how far east of the middle the
+// tile ends, in whole metres.
+static void city_test_put_land(CityTestBytes *tile, uint32_t extent, int32_t edge_m)
+{
+	static const uint32_t house_tags[] = { 0, 0 };
+	static const uint32_t wood_tags[] = { 0, 0, 2, 1 };
+	static const uint32_t park_tags[] = { 2, 3, 0, 2 };
+	static const uint32_t meadow_tags[] = { 0, 2, 2, 4 };
+	// A field whose name is a wood's word and whose number is no word: neither plants anything.
+	static const uint32_t named_tags[] = { 1, 6, 0, 5 };
+	const int32_t past_edge[] = { edge_m - 50, -50, edge_m - 50, 50, edge_m + 200, 50, edge_m + 200, -50 };
+	const int32_t middle = (int32_t)(extent / 2);
+	CityTestPath path = { .x = 0 };
+	CityTestBytes layer = { NULL, 0, 0 };
+	city_test_put_text(&layer, 1, "building");
+	city_test_put_ring_m(&path, middle, city_test_house, 4);
+	city_test_put_feature(&layer, &path, house_tags, 2);
+	city_test_put_text(&layer, 3, "render_height");
+	city_test_put_value(&layer, 6, city_test_zigzag(30));
+	city_test_put_number(&layer, 5, extent);
+	city_test_put_number(&layer, 15, 2);
+	city_test_put_part(tile, 3, layer.bytes, layer.size);
+	free(layer.bytes);
+
+	layer = (CityTestBytes){ NULL, 0, 0 };
+	city_test_put_text(&layer, 1, "landcover");
+	city_test_put_ring_m(&path, middle, city_test_wood, 4);
+	city_test_put_ring_m(&path, middle, city_test_clearing, 4);
+	city_test_put_feature(&layer, &path, wood_tags, 4);
+	city_test_put_ring_m(&path, middle, city_test_park, 4);
+	city_test_put_feature(&layer, &path, park_tags, 4);
+	city_test_put_ring_m(&path, middle, city_test_meadow, 4);
+	city_test_put_feature(&layer, &path, meadow_tags, 4);
+	city_test_put_ring_m(&path, middle, city_test_meadow, 4);
+	city_test_put_feature(&layer, &path, named_tags, 4);
+	city_test_put_ring_m(&path, middle, past_edge, 4);
+	city_test_put_feature(&layer, &path, wood_tags, 4);
+	city_test_end_land(tile, &layer, extent);
+}
+
+// A tree of a mesh as its seven vertices have it: where it stands, how high its top is over the land at the
+// tile's middle and over its own ground, how wide its crown is, and whether the seven are a tree's.
+typedef struct {
+	float east;
+	float north;
+	float top_m;
+	float height;
+	float radius;
+	uint32_t tint;
+	bool sound;
+} CityTestTree;
+
+static uint32_t city_test_first_tree(const CityMesh *mesh)
+{
+	return mesh->tree_parts ? mesh->parts[mesh->part_count - mesh->tree_parts].first_vertex : mesh->vertex_count;
+}
+
+static CityTestTree city_test_tree(const CityMesh *mesh, uint32_t number)
+{
+	const uint32_t first = city_test_first_tree(mesh) + number * CITY_TREE_VERTICES;
+	const CityTestVertex under = city_test_vertex(mesh, first);
+	const CityTestVertex top = city_test_vertex(mesh, first + CITY_TREE_VERTICES - 1);
+	CityTestTree tree = {
+		.east = top.east, .north = top.north, .top_m = top.up, .height = -top.along, .tint = top.tint,
+	};
+	// The top and the point under it are one over the other and face up, as a roof does; the top is as high over
+	// the tree's ground as the tree is, and the point under it is over the ground and under the corners.
+	tree.sound = top.normal_up == 127 && under.normal_up == 127 && near(under.east, top.east, 1e-3f) &&
+		near(under.north, top.north, 1e-3f) && near(under.along, top.along, 1e-3f) && under.tint == top.tint &&
+		tree.height >= 2.0f && tree.height < 40.0f && near(top.own, tree.height, 0.13f) && under.own > 0.1f &&
+		near(top.up - top.own, under.up - under.own, 0.26f);
+	for (uint32_t k = 1; k + 1 < CITY_TREE_VERTICES; k++) {
+		const CityTestVertex corner = city_test_vertex(mesh, first + k);
+		const float east = corner.east - top.east;
+		const float north = corner.north - top.north;
+		const float radius = hypotf(east, north);
+		if (k == 1)
+			tree.radius = radius;
+		// The corners are at one height between the two, as far from the middle as one another, and face out.
+		tree.sound = tree.sound && corner.normal_up == 0 && near(corner.along, top.along, 1e-3f) &&
+			corner.tint == top.tint && corner.own > under.own + 0.1f && corner.own < top.own - 0.5f &&
+			near(corner.up - corner.own, top.up - top.own, 0.26f) && near(radius, tree.radius, 0.4f) &&
+			radius > 0.8f && radius < 0.7f * tree.height + 0.4f &&
+			(float)corner.normal_east * east + (float)corner.normal_north * north > 0.97f * 127.0f * radius;
+	}
+	// Its triangles are of its own vertices.
+	const uint32_t first_index = mesh->index_count - (mesh->trees - number) * CITY_TREE_INDICES;
+	for (uint32_t i = 0; i < CITY_TREE_INDICES; i++) {
+		const uint32_t index = mesh->indices[first_index + i];
+		tree.sound = tree.sound && index >= first && index < first + CITY_TREE_VERTICES;
+	}
+	return tree;
+}
+
+static bool city_test_in(const CityTestTree *tree, const int32_t *ring, float wider_m)
+{
+	// The rings here are rectangles, their first corner the south-west and their third the north-east, or the
+	// other way round.
+	const float west = (float)(ring[0] < ring[4] ? ring[0] : ring[4]) - wider_m;
+	const float east = (float)(ring[0] < ring[4] ? ring[4] : ring[0]) + wider_m;
+	const float south = (float)(ring[1] < ring[5] ? ring[1] : ring[5]) - wider_m;
+	const float north = (float)(ring[1] < ring[5] ? ring[5] : ring[1]) + wider_m;
+	return tree->east > west && tree->east < east && tree->north > south && tree->north < north;
+}
+
+static void city_test_check_trees(void)
+{
+	// The tile over New York the meshes are checked on: 1,854 m wide, so 132 cells of 14 m a side.
+	const uint32_t x = 4824;
+	const uint32_t y = 6153;
+	double lat = 0.0;
+	double lon = 0.0;
+	double width_m = 0.0;
+	city_tile_middle(x, y, &lat, &lon, &width_m);
+	const uint32_t extent = CITY_TEST_UNITS * (uint32_t)lround(width_m);
+	const int32_t edge_m = (int32_t)lround(width_m / 2.0);
+	const float cell_m = (float)(width_m / round(width_m / 14.0));
+	// A tree stands within four tenths of a cell of its cell's middle.
+	const float stray_m = 0.4f * cell_m + 0.2f;
+	CityTestBytes tile = { NULL, 0, 0 };
+	city_test_put_land(&tile, extent, edge_m);
+
+	CityMesh mesh;
+	char why[CITY_WHY_MAX];
+	bool made = city_mesh_make(&mesh, tile.bytes, tile.size, x, y, NULL, why);
+	app_log("city: the trees' tile, %u bytes: %u buildings, %u trees and %u left out, %u vertices in %u parts, %u "
+		"of them of trees%s%s", (unsigned)tile.size, (unsigned)mesh.buildings, (unsigned)mesh.trees,
+		(unsigned)mesh.trees_left_out, (unsigned)mesh.vertex_count, (unsigned)mesh.part_count,
+		(unsigned)mesh.tree_parts, made ? "" : ": ", made ? "" : why);
+	check("city: a tile's woods and parks are planted with trees, after its buildings and in a part of their own",
+		made && city_test_sound(&mesh) && mesh.buildings == 1 && mesh.trees > 100 && mesh.trees_left_out == 0 &&
+			mesh.tree_parts == 1 && mesh.part_count == 2 && !mesh.parts[0].trees && mesh.parts[1].trees &&
+			mesh.vertex_count == 20 + mesh.trees * CITY_TREE_VERTICES &&
+			mesh.index_count == 30 + mesh.trees * CITY_TREE_INDICES);
+	bool sound = made;
+	uint32_t in_wood = 0;
+	uint32_t in_park = 0;
+	uint32_t at_edge = 0;
+	uint32_t astray = 0;
+	uint32_t in_house = 0;
+	uint32_t in_clearing = 0;
+	uint32_t in_meadow = 0;
+	float furthest_east = -1e9f;
+	float lowest = 1e9f;
+	float highest = -1e9f;
+	uint32_t tints = 0;
+	for (uint32_t i = 0; made && i < mesh.trees; i++) {
+		const CityTestTree tree = city_test_tree(&mesh, i);
+		sound = sound && tree.sound;
+		const bool wood = city_test_in(&tree, city_test_wood, stray_m);
+		const bool park = city_test_in(&tree, city_test_park, stray_m);
+		const bool edge = tree.east > (float)edge_m - 50.0f - stray_m && fabsf(tree.north) < 50.0f + stray_m;
+		in_wood += wood;
+		in_park += park;
+		at_edge += edge;
+		astray += !wood && !park && !edge;
+		in_house += city_test_in(&tree, city_test_house, 0.0f);
+		in_clearing += city_test_in(&tree, city_test_clearing, -stray_m);
+		in_meadow += city_test_in(&tree, city_test_meadow, -stray_m);
+		furthest_east = fmaxf(furthest_east, tree.east);
+		lowest = fminf(lowest, tree.height);
+		highest = fmaxf(highest, tree.height);
+		tints += i > 0 && tree.tint != city_test_tree(&mesh, i - 1).tint;
+	}
+	app_log("city: %u trees in the wood, %u in the park, %u by the edge, %u anywhere else; %u in the house, %u in "
+		"the clearing, %u in the meadow; from %.1f m to %.1f m high, the furthest east %.1f m of %d",
+		(unsigned)in_wood, (unsigned)in_park, (unsigned)at_edge, (unsigned)astray, (unsigned)in_house,
+		(unsigned)in_clearing, (unsigned)in_meadow, (double)lowest, (double)highest, (double)furthest_east,
+		(int)edge_m);
+	check("city: a tree is a crown: a point under it, five corners round its widest facing out, and its top",
+		sound);
+	// The wood is 74,800 m2 without its clearing, 379 cells, less the nine or so the house stands in; the park is
+	// 120,000 m2, 608 cells.
+	check("city: a wood has a tree to nearly every cell of 14 m, and a park to one in five or so",
+		made && in_wood > 300 && in_wood < 380 && in_park > 85 && in_park < 190);
+	check("city: no tree stands where nothing is planted, in a clearing, in a meadow or in a building",
+		made && astray == 0 && in_clearing == 0 && in_meadow == 0 && in_house == 0);
+	check("city: a wood that runs past the tile's edge is planted as far as the edge",
+		made && at_edge >= 10 && furthest_east <= (float)edge_m && furthest_east > (float)edge_m - cell_m - 0.5f);
+	check("city: trees are of many heights and tints", made && highest - lowest > 8.0f && tints * 2 > mesh.trees);
+	check("city: the mesh's highest and a part of trees' box hold the trees",
+		made && mesh.highest_m >= highest - 0.07f && mesh.parts[1].top_m >= highest - 0.07f &&
+			mesh.parts[1].bottom_m > 0.0f && mesh.parts[1].west_m < -290.0f && mesh.parts[1].east_m > 490.0f);
+
+	// The same tile makes the same trees.
+	CityMesh again;
+	const bool made_again = city_mesh_make(&again, tile.bytes, tile.size, x, y, NULL, why);
+	check("city: a tile's trees are the same each time it is made",
+		made && made_again && again.vertex_count == mesh.vertex_count && again.index_count == mesh.index_count &&
+			memcmp(again.vertices, mesh.vertices,
+				(size_t)mesh.vertex_count * CITY_VERTEX_WORDS * sizeof *mesh.vertices) == 0 &&
+			memcmp(again.indices, mesh.indices, (size_t)mesh.index_count * sizeof *mesh.indices) == 0);
+	city_mesh_free(&again);
+	city_mesh_free(&mesh);
+
+	// On land that rises a metre in ten to the east, each tree stands on the land under it.
+	static float heights[CITY_GROUND_SIDE * CITY_GROUND_SIDE];
+	const CityGround slope = city_test_slope(x, y, 500.0f, 0.1f, heights);
+	made = city_mesh_make(&mesh, tile.bytes, tile.size, x, y, &slope, why);
+	float worst = 0.0f;
+	for (uint32_t i = 0; made && i < mesh.trees; i++) {
+		const CityTestTree tree = city_test_tree(&mesh, i);
+		worst = fmaxf(worst, fabsf(tree.top_m - tree.height - 0.1f * tree.east));
+	}
+	check("city: on a slope each tree stands on the land under it",
+		made && mesh.trees > 100 && city_test_sound(&mesh) && worst < 0.2f);
+	city_mesh_free(&mesh);
+	free(tile.bytes);
+
+	// A tile that is all one wood, with no buildings: more trees than a mesh has room for.
+	static const uint32_t wood_tags[] = { 0, 0 };
+	const int32_t all[] = { -edge_m - 100, -edge_m - 100, -edge_m - 100, edge_m + 100, edge_m + 100, edge_m + 100,
+		edge_m + 100, -edge_m - 100 };
+	tile = (CityTestBytes){ NULL, 0, 0 };
+	CityTestBytes layer = { NULL, 0, 0 };
+	CityTestPath path = { .x = 0 };
+	city_test_put_text(&layer, 1, "landcover");
+	city_test_put_ring_m(&path, (int32_t)(extent / 2), all, 4);
+	city_test_put_feature(&layer, &path, wood_tags, 2);
+	city_test_end_land(&tile, &layer, extent);
+	made = city_mesh_make(&mesh, tile.bytes, tile.size, x, y, NULL, why);
+	const uint32_t room = CITY_TREE_PARTS_MAX * CITY_TREES_A_PART;
+	uint32_t quarters[4] = { 0, 0, 0, 0 };
+	sound = made;
+	for (uint32_t i = 0; made && i < mesh.trees; i++) {
+		const CityTestTree tree = city_test_tree(&mesh, i);
+		sound = sound && tree.sound;
+		quarters[(tree.east > 0.0f) + 2 * (tree.north > 0.0f)]++;
+	}
+	app_log("city: a tile all wood: %u trees and %u left out, in %u parts; %u, %u, %u and %u to its quarters",
+		(unsigned)mesh.trees, (unsigned)mesh.trees_left_out, (unsigned)mesh.part_count, (unsigned)quarters[0],
+		(unsigned)quarters[1], (unsigned)quarters[2], (unsigned)quarters[3]);
+	check("city: a tile all wood has as many trees as a mesh has room for, and no buildings",
+		made && sound && city_test_sound(&mesh) && mesh.buildings == 0 && mesh.trees == room &&
+			mesh.trees_left_out > room / 2 && mesh.tree_parts == CITY_TREE_PARTS_MAX &&
+			mesh.part_count == CITY_TREE_PARTS_MAX && mesh.parts[0].vertex_count == CITY_TREES_A_PART * 7);
+	check("city: the trees left out are from all over the tile",
+		made && quarters[0] > room / 5 && quarters[1] > room / 5 && quarters[2] > room / 5 && quarters[3] > room / 5);
+
+	// Trees stand within 1,300 m of the place looked at: a part whose box is all further isn't drawn, and none of
+	// its trees is nearer, where city.vert would have it stand.
+	const double eye[3] = { 0.0, 0.0, 2.0 };
+	float place[CITY_PLACE_CONSTANTS];
+	const double near_lon = lon - (width_m / 2.0 + 700.0) / (CITY_EARTH_RADIUS_M * cos(lat));
+	city_place(lat, lon, 0.0, eye, lat - (width_m / 2.0) / CITY_EARTH_RADIUS_M, near_lon, 1.0f, place);
+	const float near_east = place[16] / (float)CITY_UNITS_PER_METRE;
+	const float near_north = place[17] / (float)CITY_UNITS_PER_METRE;
+	uint32_t parts_near = 0;
+	uint32_t parts_far = 0;
+	uint32_t wrongly_far = 0;
+	for (uint32_t p = 0; made && p < mesh.part_count; p++) {
+		const CityPart *const part = &mesh.parts[p];
+		const bool is_near = city_part_near(part, place);
+		parts_near += is_near;
+		parts_far += !is_near;
+		for (uint32_t i = 0; !is_near && i < part->vertex_count; i++) {
+			const CityTestVertex vertex = city_test_vertex(&mesh, part->first_vertex + i);
+			wrongly_far += hypotf(vertex.east - near_east, vertex.north - near_north) < (float)CITY_TREES_NEAR_M;
+		}
+	}
+	check("city: a part of trees is drawn only if some of it is near the place looked at, and none nearer is left",
+		made && parts_near > 0 && parts_far > 0 && wrongly_far == 0 &&
+			near(near_east, (float)(-width_m / 2.0 - 700.0), 1.0f));
+	city_mesh_free(&mesh);
+	free(tile.bytes);
+
+	// A layer of woods whose outline has a command no geometry has is refused, the mesh left empty.
+	tile = (CityTestBytes){ NULL, 0, 0 };
+	city_test_put_text(&layer, 1, "landcover");
+	city_test_put_varint(&path.commands, (1u << 3) | 5u);
+	city_test_put_varint(&path.commands, 2);
+	city_test_put_varint(&path.commands, 2);
+	city_test_put_feature(&layer, &path, wood_tags, 2);
+	city_test_end_land(&tile, &layer, extent);
+	const bool garbled = city_mesh_make(&mesh, tile.bytes, tile.size, x, y, NULL, why);
+	check("city: a layer of woods that makes no sense is refused with a reason, the mesh left empty",
+		!garbled && why[0] != 0 && city_test_sound(&mesh) && mesh.vertex_count == 0);
+	free(tile.bytes);
+}
+
 static void check_city(void)
 {
 	city_test_check_grid();
 	city_test_check_meshes();
 	city_test_check_crowd();
 	city_test_check_land();
+	city_test_check_trees();
 }

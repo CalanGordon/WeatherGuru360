@@ -78,10 +78,12 @@ typedef struct {
 	float shown;
 	double near_lat;
 	double near_lon;
-	// Since the start: the meshes put in slots, their buildings, the milliseconds the slowest part took to write,
+	// Since the start: the meshes put in slots, their buildings and their trees, the milliseconds the slowest part
+	// took to write,
 	// the most blocks held at once, and the parts no block was free for.
 	uint32_t meshes_taken;
 	uint32_t buildings_taken;
+	uint32_t trees_taken;
 	float slowest_take_ms;
 	uint32_t blocks_most;
 	uint32_t parts_without_room;

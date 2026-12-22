@@ -541,6 +541,8 @@ static CityDrawn draw_city(const City &city, const Camera &camera, Vec3 sun, flo
 
 	CityDrawn drawn = { 0.0, 0, 0.0, 0, 0 };
 	std::vector<Corner> corners(mesh.vertex_count);
+	// How much of its height each vertex stands at, as city.vert has it.
+	std::vector<float> stand(mesh.vertex_count);
 	{
 		using namespace glsl::city_vert;
 		static_assert(sizeof pc == sizeof camera.ground_projection.m + sizeof place, "city.vert's constants");
@@ -570,7 +572,14 @@ static CityDrawn draw_city(const City &city, const Camera &camera, Vec3 sun, flo
 			const double lat = city.lat + (double)north * per_metre;
 			const double lon = city.lon + (double)east * per_metre / cos(city.lat);
 			const double own = (double)(((words[2] >> 8) & 0x7Fu) | ((words[2] >> 16) & 0x7Fu) << 7) - CITY_OWN_UNDER;
-			const double sunk = (1.0 - (double)stands) * std::fmax(own + CITY_SINK_M * CITY_UNITS_PER_METRE, 0.0);
+			// What stands far from the place looked at stands less, and a tree, which has under 0 for its way along
+			// a wall, from half as far out as a building.
+			const double far_out = std::hypot((double)east - (double)place[16], (double)north - (double)place[17]) *
+				((int16_t)(words[1] >> 16) < 0 ? 2.0 : 1.0);
+			const double stood = (double)stands *
+				std::fmin(std::fmax(1.0 - (far_out - (double)place[18]) * (double)place[19], 0.0), 1.0);
+			stand[i] = (float)stood;
+			const double sunk = (1.0 - stood) * std::fmax(own + CITY_SINK_M * CITY_UNITS_PER_METRE, 0.0);
 			const double radius =
 				1.0 + (double)mesh.ground_m / CITY_EARTH_RADIUS_M + ((double)up - sunk) * per_metre;
 			const double from_eye[3] = {
@@ -595,22 +604,26 @@ static CityDrawn draw_city(const City &city, const Camera &camera, Vec3 sun, flo
 		}
 	}
 
-	// As the console does, a part of the mesh whose box the view has none of isn't drawn. No vertex of such a part
-	// may be in the frame: a part left out wrongly would be a hole in the city.
+	// As the console does, a part of the mesh whose box the view has none of isn't drawn, nor a part of trees
+	// all too far from the place looked at to stand. No vertex of a part out of the view may be in the frame,
+	// and none of a part too far may be in it and stand at all: a part left out wrongly would be a hole in the
+	// city, or in a wood.
 	const float forward[3] = { camera.forward.x, camera.forward.y, camera.forward.z };
 	const float right[3] = { camera.right.x, camera.right.y, camera.right.z };
 	const float up[3] = { camera.up.x, camera.up.y, camera.up.z };
 	std::vector<uint8_t> shown(mesh.index_count / 3, 0);
 	for (uint32_t p = 0; p < mesh.part_count; p++) {
 		const CityPart &part = mesh.parts[p];
-		const bool shows =
+		const bool in_view =
 			city_part_shows(&part, place, forward, right, up, camera.tan_half_fov_x, camera.tan_half_fov_y);
+		const bool shows = in_view && (!part.trees || city_part_near(&part, place));
 		drawn.parts_shown += shows;
 		for (uint32_t i = 0; i < part.index_count / 3; i++)
 			shown[part.first_index / 3 + i] = shows;
 		for (uint32_t i = 0; i < part.vertex_count && !shows; i++) {
 			const vec4 &clip = corners[part.first_vertex + i].clip;
-			drawn.hidden_in_frame += clip.w > 0.0f && std::fabs(clip.x) <= clip.w && std::fabs(clip.y) <= clip.w;
+			const bool in_frame = clip.w > 0.0f && std::fabs(clip.x) <= clip.w && std::fabs(clip.y) <= clip.w;
+			drawn.hidden_in_frame += in_frame && (!in_view || stand[part.first_vertex + i] > 0.0f);
 		}
 	}
 
@@ -933,6 +946,8 @@ struct View {
 	bool city;
 	// Whether the land shows as it stands, drawn as the app draws the ground.
 	bool terrain;
+	// Whether the sky is clear, to show the land: no clouds, nor their shadows.
+	bool clear;
 };
 
 struct Scene {
@@ -987,10 +1002,10 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path, La
 	CloudsLayer layer;
 	clouds_layer(camera.height, &layer);
 	float cloud_constants[CLOUDS_CONSTANTS];
-	clouds_constants(&layer, &camera, sun, 1.0f, CLOUDS_HEIGHT, cloud_constants);
+	clouds_constants(&layer, &camera, sun, view.clear ? 0.0f : 1.0f, CLOUDS_HEIGHT, cloud_constants);
 	// The part of their frame the app draws the clouds in: the rest stays clear, as on the console.
 	uint32_t part[4] = { 0, 0, 0, 0 };
-	if (!clouds_bounds(&layer, &camera, CLOUDS_WIDTH, CLOUDS_HEIGHT, part))
+	if (view.clear || !clouds_bounds(&layer, &camera, CLOUDS_WIDTH, CLOUDS_HEIGHT, part))
 		part[2] = part[3] = 0;
 
 	const vec3 forward = to_glsl(camera.forward);
@@ -1050,7 +1065,8 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path, La
 		using namespace glsl::globe_frag;
 		pc.sun = vec4(to_glsl(sun), 0.0f);
 		pc.eye = vec4(eye, 0.0f);
-		pc.clouds = vec4(CLOUDS_SHADOW, clouds_shadow_height(&layer), CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR));
+		pc.clouds = vec4(view.clear ? 0.0f : CLOUDS_SHADOW, clouds_shadow_height(&layer), CLOUDS_CLEAR,
+			1.0f / (CLOUDS_FULL - CLOUDS_CLEAR));
 		pc.fade = vec4(1.0f, camera_low(&camera), 0.0f, 0.0f);
 		pc.field = vec4(0.0f, 0.0f, 0.0f, 0.0f);
 		u_day.levels = u_under.levels = &scene.day;
@@ -1085,7 +1101,8 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path, La
 			using namespace glsl::atmo_frag;
 			pc.eye = vec4(eye, 0.0f);
 			pc.sun = vec4(to_glsl(sun), 0.95f);
-			pc.clouds = vec4(1.0f / (float)WIDTH, 1.0f / (float)HEIGHT, clouds_hide_air(&layer, camera.height), 0.0f);
+			pc.clouds = vec4(1.0f / (float)WIDTH, 1.0f / (float)HEIGHT,
+				view.clear ? 0.0f : clouds_hide_air(&layer, camera.height), 0.5f * (float)WIDTH / (float)CLOUDS_WIDTH);
 			u_clouds.levels = &clouds_picture;
 		}
 		glsl::over_frag::u_picture.levels = &clouds_picture;
@@ -1166,8 +1183,9 @@ static std::vector<View> land_views(float city_lat, float city_lon)
 		{ "the Alps from 60 km, looking north, the afternoon sun low", 46.0f, 8.0f, 60.0f * km, 60.0f, 0.0f, 2.5f,
 			false, true },
 		{ "Mont Blanc from 9 km, toward the north-east, in the morning", 45.83f, 6.86f, 9.0f * km, 70.0f, 20.0f,
-			-2.5f, false, true },
-		{ "the Himalaya from 300 km, in the morning", 28.5f, 86.0f, 300.0f * km, 50.0f, 0.0f, -8.5f, false, true },
+			-2.5f, false, true, true },
+		{ "the Himalaya from 300 km, in the morning", 28.5f, 86.0f, 300.0f * km, 50.0f, 0.0f, -8.5f, false, true,
+			true },
 		{ "Vienna on its own land from 1,200 m", city_lat, city_lon, 1.2f * km, 60.0f, 300.0f, -1.0f, true, true },
 	};
 }

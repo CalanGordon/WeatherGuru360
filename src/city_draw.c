@@ -10,11 +10,10 @@
 enum {
 	VERTEX_BYTES = CITY_VERTEX_WORDS * 4,
 	FACE_OFFSET_BYTES = 8,
-	// A block holds a part of a mesh at its largest: its vertices, then its indices, 16 bits each. xsdk's memory for
-	// the GPU comes in pages of 64 KiB, and a block is a whole number of them.
-	BLOCK_VERTICES_BYTES = CITY_PART_VERTICES * VERTEX_BYTES,
-	BLOCK_INDICES_BYTES = CITY_PART_INDICES * 2,
-	BLOCK_BYTES = BLOCK_VERTICES_BYTES + BLOCK_INDICES_BYTES,
+	// A block holds a part of a mesh at its largest: its vertices, then its indices, 16 bits each, which start where
+	// the part's own vertices end. xsdk's memory for the GPU comes in pages of 64 KiB, and a block is a whole
+	// number of them.
+	BLOCK_BYTES = CITY_PART_BYTES,
 	PAGE_BYTES = 64 * 1024,
 	// A block is written again only once this many frames have gone by without its tile's being drawn, so the
 	// GPU has done with what it held.
@@ -22,7 +21,7 @@ enum {
 };
 _Static_assert(BLOCK_BYTES % PAGE_BYTES == 0, "a block of the buildings' memory is whole pages");
 _Static_assert(CITY_PART_VERTICES <= 65536, "a part's indices are written as 16 bits each");
-_Static_assert(CITY_PART_INDICES <= 65535 && BLOCK_INDICES_BYTES % 4 == 0, "xsdk draws a part's indices at once");
+_Static_assert(CITY_PART_INDICES <= 65535 && VERTEX_BYTES % 4 == 0, "xsdk draws a part's indices at once");
 _Static_assert(CITY_BLOCKS <= 256 && CITY_BLOCKS % CITY_BLOCKS_TOGETHER == 0, "a slot names a block in 8 bits");
 _Static_assert(CITY_VERT_PUSH_REGISTERS * 4 == 16 + CITY_PLACE_CONSTANTS, "city.vert takes a mat4 and five vec4");
 _Static_assert(CITY_FRAG_PUSH_REGISTERS * 4 == CITY_LIGHT_CONSTANTS, "city.frag takes three vec4");
@@ -196,12 +195,13 @@ static int32_t free_block(CityDraw *city)
 }
 
 // Writes a part of a mesh into a block with volatile 32-bit stores (xsdk:docs/PITFALLS.md, "Plain stores to GPU
-// memory"): its vertices as they are, then its indices, each counted from the part's first vertex, two to a word,
+// memory"): its vertices as they are, then its indices after them, each counted from the part's first vertex, two
+// to a word,
 // the first in the word's high half, which is the order the console's memory has them in.
 static void write_part(const CityDraw *city, uint32_t block, const CityMesh *mesh, const CityPart *part)
 {
 	volatile uint32_t *const vertices = block_memory(city, block);
-	volatile uint32_t *const indices = vertices + BLOCK_VERTICES_BYTES / 4;
+	volatile uint32_t *const indices = vertices + (size_t)part->vertex_count * CITY_VERTEX_WORDS;
 	const uint32_t *const words = mesh->vertices + (size_t)part->first_vertex * CITY_VERTEX_WORDS;
 	const uint32_t word_count = part->vertex_count * CITY_VERTEX_WORDS;
 	for (uint32_t i = 0; i < word_count; i++)
@@ -302,6 +302,7 @@ static void take_mesh(CityDraw *city)
 		slot->whole = true;
 		city->meshes_taken++;
 		city->buildings_taken += mesh->buildings;
+		city->trees_taken += mesh->trees;
 	}
 	end_arrival(city);
 }
@@ -400,8 +401,10 @@ void city_draw(CityDraw *city, const Camera *camera, Vec3 sun)
 		// Nor is a part of it whose buildings all stand out of the view: from low down that is most of them.
 		uint32_t parts_drawn = 0;
 		for (uint32_t p = 0; p < slot->part_count; p++) {
-			if (!city_part_shows(
-					&slot->parts[p], place, forward, right, up, camera->tan_half_fov_x, camera->tan_half_fov_y))
+			// Nor are a part's trees, if all of them are too far from the place looked at to stand.
+			const CityPart *const part = &slot->parts[p];
+			if (!city_part_shows(part, place, forward, right, up, camera->tan_half_fov_x, camera->tan_half_fov_y) ||
+				(part->trees && !city_part_near(part, place)))
 				continue;
 			if (parts_drawn == 0)
 				xsdk_gpu_set_vertex_constants(CITY_VERT_PUSH, vertex_constants, CITY_VERT_PUSH_REGISTERS);
@@ -410,7 +413,8 @@ void city_draw(CityDraw *city, const Camera *camera, Vec3 sun)
 			const uint32_t address = xsdk_gpu_address(block_memory(city, slot->blocks[p]));
 			xsdk_gpu_set_vertices(0, address, slot->vertex_counts[p] * VERTEX_BYTES);
 			xsdk_gpu_draw_indexed(
-				XSDK_PRIMITIVE_TRIANGLE_LIST, address + BLOCK_VERTICES_BYTES, slot->index_counts[p], false);
+				XSDK_PRIMITIVE_TRIANGLE_LIST, address + slot->vertex_counts[p] * VERTEX_BYTES, slot->index_counts[p],
+				false);
 		}
 		city->tiles_drawn += parts_drawn > 0;
 	}

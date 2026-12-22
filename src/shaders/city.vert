@@ -4,7 +4,8 @@
 // there. So, as with the ground (tile.vert), a position is a small step from a place near the camera, and stays
 // exact to the centimetre where a position on the whole sphere would not. The middle is on the land, and a
 // vertex's height is from the land's there; how high it is above its own building's ground comes besides, for
-// the building to rise by and its windows to be counted from.
+// the building to rise by and its windows to be counted from. A tree is in the mesh as a building is, a crown of
+// a few triangles: its vertices have under 0 where a wall's have how far along the wall they are.
 layout(location = 0) in vec4 a_place;
 layout(location = 2) in vec4 a_face;
 layout(location = 0) out vec4 v_look;
@@ -36,8 +37,11 @@ void main()
 	float own = floor(a_face.y * 127.0 + 0.5) + floor(a_face.z * 127.0 + 0.5) * 128.0 - 512.0;
 	float tinted = a_face.w * 127.0;
 	float roof = step(tinted, -0.5);
+	float tree = step(a_place.w, -0.5);
 	vec2 from_near = a_place.xy - pc.near.xy;
-	float stands = pc.east.w * clamp(1.0 - (length(from_near) - pc.near.z) * pc.near.w, 0.0, 1.0);
+	// Trees sink from half as far out as buildings do: there are far more of them.
+	float out_there = length(from_near) * (1.0 + tree);
+	float stands = pc.east.w * clamp(1.0 - (out_there - pc.near.z) * pc.near.w, 0.0, 1.0);
 	float fallen = dot(a_place.xy, a_place.xy) * pc.up.w;
 	// What doesn't stand whole is so much under its building's ground, 12 m at the most (CITY_SINK_M), where the
 	// land hides it: flat on the ground a roof would show through it in patches.
@@ -53,6 +57,7 @@ void main()
 	// Along the wall and up it from the building's ground in metres, at the height the building has when it stands
 	// whole, so its windows rise with it; the building's tint; and 1 on a roof, 0 on a wall.
 	v_look = vec4(a_place.w * pc.north.w, own * pc.north.w, (abs(tinted) - roof) * (1.0 / 127.0), roof);
-	v_normal = mix(out_of_wall, pc.up.xyz, roof);
+	// A crown's corners face out and up, its top and the point under it up.
+	v_normal = mix(out_of_wall + pc.up.xyz * (0.8 * tree), pc.up.xyz, roof);
 	v_from_eye = from_eye;
 }

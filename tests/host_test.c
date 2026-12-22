@@ -1747,6 +1747,12 @@ static void check_city_sample(void)
 		mesh.left_out == 0 && mesh.buildings > 2000 && mesh.part_count > 1);
 	// The cathedral's spire is 136 m, and nothing in the middle of Vienna is three times that.
 	check("city: its tallest roof is a tower's and no skyscraper's", mesh.tallest_m > 40.0f && mesh.tallest_m < 400.0f);
+	// Its parks: the Stadtpark, the Volksgarten, the Burggarten and the gardens along the Ring.
+	app_log("city: and %u trees, %u left out, in %u parts of their own after the buildings'", (unsigned)mesh.trees,
+		(unsigned)mesh.trees_left_out, (unsigned)mesh.tree_parts);
+	check("city: the parks of the middle of Vienna are planted with trees, in parts after the buildings'",
+		mesh.trees > 30 && mesh.tree_parts >= 1 && mesh.tree_parts < mesh.part_count &&
+			mesh.vertex_count > mesh.trees * CITY_TREE_VERTICES);
 	// The middle of Vienna is blocks built round courtyards. A roof cut wrongly lies over itself or over a hole,
 	// and its triangles then come to more than the roof is to cover.
 	const CityTestFound roofs = city_test_find(&mesh, (CityTestBox){ -4000.0f, -4000.0f, 4000.0f, 4000.0f });
@@ -1776,15 +1782,16 @@ static void check_city_sample(void)
 	}
 	check("city: every vertex of it lies in the tile or just past its edges, from the ground to the tallest roof",
 		within && fabs(highest / CITY_UNITS_PER_METRE - (double)mesh.tallest_m) < 0.2);
-	// Its parts are each of one corner of the tile, so a view of a street needs few of them.
+	// Its buildings' parts are each of one corner of the tile, so a view of a street needs few of them.
 	double boxes_m2 = 0.0;
-	for (uint32_t p = 0; p < mesh.part_count; p++)
+	const uint32_t built_parts = mesh.part_count - mesh.tree_parts;
+	for (uint32_t p = 0; p < built_parts; p++)
 		boxes_m2 += ((double)mesh.parts[p].east_m - (double)mesh.parts[p].west_m) *
 			((double)mesh.parts[p].north_m - (double)mesh.parts[p].south_m);
-	const double share = boxes_m2 / (double)mesh.part_count / (width_m * width_m);
+	const double share = boxes_m2 / (double)built_parts / (width_m * width_m);
 	app_log("city: the box about a part of it is %.0f%% of the tile on average", share * 100.0);
 	check("city: a part of it holds neighbours: the box about one is a third of the tile at most, on average",
-		mesh.part_count > 1 && share <= 0.33);
+		built_parts > 1 && share <= 0.33);
 	city_mesh_free(&mesh);
 }
 

@@ -1,7 +1,7 @@
 #version 450
 // A building's walls and roof, with no picture of either: walls of plaster, stone or brick by the building's tint,
 // with a window to every few metres along and every storey up, which mirrors the sky and the sun by day and is
-// lit, some of them, by night.
+// lit, some of them, by night. And a tree's crown, in the same mesh: green, darker toward its foot.
 layout(location = 0) in vec4 v_look;
 layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec3 v_from_eye;
@@ -24,6 +24,8 @@ void main()
 {
 	vec3 normal = normalize(v_normal);
 	float roof = v_look.w;
+	// A tree has its height, under 0, where a wall has how far along it the pixel is.
+	float tree = step(v_look.x, -0.06);
 	float far = length(v_from_eye);
 	vec3 ray = v_from_eye * (1.0 / far);
 
@@ -39,7 +41,7 @@ void main()
 	vec2 which = floor(cell);
 	vec2 within = cell - which;
 	float window = clamp((0.33 - abs(within.x - 0.5)) * 14.0, 0.0, 1.0) *
-		clamp((0.29 - abs(within.y - 0.56)) * 14.0, 0.0, 1.0) * (1.0 - roof);
+		clamp((0.29 - abs(within.y - 0.56)) * 14.0, 0.0, 1.0) * (1.0 - roof) * (1.0 - tree);
 	float shows = clamp(1.6 - far * pc.light.w, 0.0, 1.0);
 	float pane = window * shows;
 	// A number from 0 to 1 for each window of each building, with no pattern to it.
@@ -57,12 +59,18 @@ void main()
 	glint = glint * glint * glint;
 	vec3 glass = mix(vec3(0.07, 0.10, 0.15), vec3(0.40, 0.55, 0.78), 0.15 + 0.75 * along * along);
 	// A wall too far off to show its windows is the darker for them.
-	vec3 surface = mix(mix(wall * (0.86 + 0.14 * shows), top, roof), glass, pane);
+	vec3 built = mix(mix(wall * (0.86 + 0.14 * shows), top, roof), glass, pane);
+	// A crown is a conifer's dark green or a lighter leaf's by its tint.
+	vec3 leaf = mix(vec3(0.040, 0.105, 0.055), vec3(0.165, 0.245, 0.075), v_look.z);
+	vec3 surface = mix(built, leaf, tree);
 
 	float facing = max(dot(normal, pc.sun.xyz), 0.0);
 	float open = 0.62 + 0.38 * dot(normal, pc.up.xyz);
 	// A wall is darker toward the street, where its neighbours keep the sky from it.
-	float foot = mix(0.70 + 0.30 * clamp(v_look.y * (1.0 / 9.0), 0.0, 1.0), 1.0, roof);
+	float by_wall = mix(0.70 + 0.30 * clamp(v_look.y * (1.0 / 9.0), 0.0, 1.0), 1.0, roof);
+	// And a crown toward its foot, where its own leaves do: how far up the tree the pixel is.
+	float up_tree = clamp(v_look.y / max(-v_look.x, 0.5), 0.0, 1.0);
+	float foot = mix(by_wall, 0.34 + 0.66 * up_tree, tree);
 	// The sun, the sky, and by night what a city's own lights give back from its sky.
 	vec3 lit = pc.light.rgb * (facing * 0.92 * pc.sun.w) + vec3(0.36, 0.41, 0.48) * (open * pc.sun.w) +
 		vec3(0.010, 0.013, 0.022) + vec3(0.046, 0.040, 0.036) * pc.up.w;
@@ -71,6 +79,7 @@ void main()
 	// light; and the street's lamps reach a little way up the walls.
 	float lamp = clamp((chance - 0.6) * 30.0, 0.0, 1.0) * clamp(1.6 - far * pc.light.w * 0.3, 0.0, 1.0);
 	color += vec3(1.0, 0.80, 0.50) * (window * lamp * pc.up.w * 0.85);
-	color += wall * vec3(1.0, 0.74, 0.44) * ((1.0 - roof) * pc.up.w * 0.30 * (1.0 - clamp(v_look.y * 0.06, 0.0, 1.0)));
+	float lamps = (1.0 - roof) * (1.0 - tree) * pc.up.w * 0.30 * (1.0 - clamp(v_look.y * 0.06, 0.0, 1.0));
+	color += wall * vec3(1.0, 0.74, 0.44) * lamps;
 	o_color = vec4(color, 1.0);
 }

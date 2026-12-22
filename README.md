@@ -4,9 +4,11 @@ A live weather globe for the Xbox 360: the whole Earth as it is now. The sun is 
 night fall where they do, with the cities' lights in the dark; the stars turn with the hour; the air glows at the
 limb; and the clouds are the ones the world's weather satellites saw this hour, a layer of the air with depth to
 it, lit by the sun and throwing their shadows on the ground. Come down toward the ground and it
-sharpens, tile by tile of Sentinel-2 satellite imagery, until a pixel is 10 metres of the Earth; come down
+sharpens, tile by tile of Sentinel-2 satellite imagery, until a pixel is 10 metres of the Earth, and stands up
+at the land's real heights, its mountains and valleys lit by the sun; come down
 further, to a few kilometres, and the buildings of the place rise from it, each as high as OpenStreetMap knows
-it to be, with windows that mirror the sky by day and are lit by night. Over it goes the
+it to be, with windows that mirror the sky by day and are lit by night, and trees stand in its woods and
+parks. Over it goes the
 forecast: the air's temperature, its humidity or the rain, from NOAA's GFS model, for any moment of the next 48
 hours, or played through them.
 
@@ -25,11 +27,13 @@ hours, or played through them.
 | Back | leave, as Xbox Home in the Guide does |
 
 It needs the console on a network with a way out to the internet for the clouds, the time, the forecast, the
-satellite tiles and the buildings; without one it still draws the globe from the maps built into it, and
+satellite tiles, the land's heights and the buildings; without one it still draws the globe from the maps built
+into it, and
 whatever tiles, buildings and forecast it has kept. The maps are NASA's Blue Marble and Black Marble, through
 NASA's GIBS; the tiles are EOX's Sentinel-2
 cloudless of 2016; the clouds are NOAA nowCOAST's mosaic of the geostationary satellites' infrared pictures; the
-forecast is NOAA's GFS, a new run a day, through PacIOOS; the buildings are OpenStreetMap's, through
+forecast is NOAA's GFS, a new run a day, through PacIOOS; the land's heights are Mapzen's Terrain Tiles, kept by
+Amazon; the buildings, the woods and the parks are OpenStreetMap's, through
 OpenFreeMap's tiles; the time is asked of Open-Meteo (`assets/README.md`).
 
 The tiles it fetches are kept in `Hdd1:\Apps\WeatherGuru360\cache\`, so a place seen once comes back at once, and

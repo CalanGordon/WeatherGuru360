@@ -50,7 +50,7 @@ to be agreed with the user first.
 A live globe: the Earth as it is now, with the sun, the night's city lights, the stars and the air where they really
 are, the clouds as the weather satellites see them this hour, a layer of the air with depth to it, and the ground
 in satellite tiles that sharpen as the camera comes down, to 10 m a pixel, standing up at the land's real
-heights, mountains and valleys, with the buildings of the place
+heights, mountains and valleys, with the buildings of the place and the trees of its woods and parks
 standing on it from a few kilometres up, and over it the forecast for the next 48 hours: temperature, humidity
 or rain. The graphics are the point of it.
 
@@ -92,6 +92,12 @@ or rain. The graphics are the point of it.
   Each building stands on the land: `src/city_loader.c` waits for the heights under a tile, the ground's own
   at the corners of its finest cells, and `src/city.c` puts a roof at its height over the land between its
   outline's corners and each wall's foot a little under the land at its own corner.
+  Trees are in the mesh too, after the buildings and in parts of their own: `src/city.c` plants them where the
+  tile's `landcover` layer has a wood, a park, an orchard or scrub, one to a cell of 14 m or so, none where a
+  building is, the same each time for a tile; a tree is a crown of ten triangles, which `city.vert` knows by
+  its way along a wall being under 0 and `city.frag` paints green. A mesh has 7,280 at the most, left out by
+  chance past that, and they stand only within 1.3 km of the place looked at: a part of trees all further
+  off isn't drawn.
 - `src/http.c`: libcurl for every thread that asks the network anything. `src/net.c`: a thread that asks the time
   over plain HTTP and fetches the clouds over HTTPS, so no frame waits for the network. `src/threads.c` puts each
   thread on a core. `src/image.c` decodes pictures with stb (`third_party/stb`).
