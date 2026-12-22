@@ -1472,8 +1472,9 @@ static void check_terrain(void)
 			near((made_beside.low - made.low) / metre, 640.0f, 2.0f));
 
 	// The land for buildings to stand on: the ground's own heights at the corners of its finest cells, which are
-	// the vertices of a patch of its finest level, here one just north of the equator at 0.1 east.
-	const TileKey finest = tile_key(TILE_Z_MAX, (1u << TILE_Z_MAX) / 2 - 1, (1u << TILE_Z_MAX) + 5);
+	// the vertices of a patch of its finest level, here one a little north of the equator at 0.1 east, clear of
+	// the equator, where the tile of heights ends.
+	const TileKey finest = tile_key(TILE_Z_MAX, (1u << TILE_Z_MAX) / 2 - 2, (1u << TILE_Z_MAX) + 5);
 	static float ground[(TILE_SEGMENTS + 1) * (TILE_SEGMENTS + 1)];
 	const uint32_t ground_zoom = terrain_ground(&terrain, (int64_t)tile_row(finest) * TILE_SEGMENTS,
 		(int64_t)tile_col(finest) * TILE_SEGMENTS, side, side, ground);
