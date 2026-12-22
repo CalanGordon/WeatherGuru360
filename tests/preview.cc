@@ -830,6 +830,10 @@ struct GroundDrawn {
 	uint32_t in_frame;
 	uint32_t patches;
 	float highest_m;
+	// How many patches took any height of their relief from a coarser zoom than theirs, and the patches' levels.
+	uint32_t short_of;
+	uint32_t coarsest_level;
+	uint32_t finest_level;
 };
 
 // Draws the ground's patches as the console does: tile.vert for every vertex, with the constants src/globe.c gives
@@ -844,6 +848,7 @@ static GroundDrawn draw_ground(Land &land, const std::vector<TileSeen> &seen, co
 	static float vertices[TILE_VERTICES][TILE_VERTEX_FLOATS];
 	static uint32_t words[TERRAIN_RELIEF_WORDS];
 	GroundDrawn drawn = { 0.0, 0, (uint32_t)seen.size(), 0.0f };
+	drawn.coarsest_level = 99;
 	std::vector<GroundCorner> corners(seen.size() * (size_t)TILE_VERTICES);
 	const float *const m = camera.ground_projection.m;
 	const float to_sun[3] = { sun.x, sun.y, sun.z };
@@ -853,6 +858,9 @@ static GroundDrawn draw_ground(Land &land, const std::vector<TileSeen> &seen, co
 		tile_grid_vertices(tile_z(key), vertices);
 		TerrainPatch made;
 		terrain_relief(&land.terrain, key, words, &made);
+		drawn.short_of += terrain_coarsest(&land.terrain, key) < terrain_zoom_for(key);
+		drawn.coarsest_level = std::min(drawn.coarsest_level, (uint32_t)tile_z(key));
+		drawn.finest_level = std::max(drawn.finest_level, (uint32_t)tile_z(key));
 		drawn.highest_m = std::fmax(drawn.highest_m, made.high * (float)TERRAIN_EARTH_RADIUS_M);
 		TilePlace place;
 		tile_place_exact(key, camera.eye_exact, &place);
@@ -1409,6 +1417,8 @@ int main(int argc, char **argv)
 			snprintf(path, sizeof path, "%s/preview_%u.jpg", folder, (unsigned)(i + before));
 			GroundDrawn ground = { 1e9, 0, 0, 0.0f };
 			const CityDrawn drawn = draw(scene, lands[i], path, &land, made ? &on_land : nullptr, &ground);
+			printf("%s: the ground's patches are of levels %u to %u, %u of them with heights coarser than theirs\n",
+				path, (unsigned)ground.coarsest_level, (unsigned)ground.finest_level, (unsigned)ground.short_of);
 			// A test: tile.vert, with the constants the app gives it and a relief in its second stream, puts
 			// every vertex of the ground where the land has it.
 			const bool placed = ground.in_frame > 1000 && ground.worst_pixels < 0.5;
