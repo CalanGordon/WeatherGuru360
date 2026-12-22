@@ -1,0 +1,40 @@
+#version 450
+// The air's glow, added to the frame: a band of haze inside the limb, thickest where the ray grazes the ground, and a
+// halo outside it that dies away with height. Blue where the sun is high, the colour of dusk at the terminator, and
+// nothing on the night side.
+layout(location = 0) in vec3 v_ray;
+layout(location = 0) out vec4 o_color;
+layout(push_constant) uniform Push {
+	// xyz: where the camera is.
+	vec4 eye;
+	// xyz: the unit vector to the sun. w: how strong the glow is.
+	vec4 sun;
+} pc;
+
+void main()
+{
+	vec3 ray = normalize(v_ray);
+	// The ray's nearest point to the Earth's centre, and how far from the centre that is.
+	float along = -dot(pc.eye.xyz, ray);
+	vec3 nearest = pc.eye.xyz + ray * along;
+	float miss = length(nearest);
+	// Half the ray's chord through the ground, which is also the cosine of the angle it meets the ground at; 0 for a
+	// ray that misses.
+	float chord = sqrt(max(1.0 - miss * miss, 0.0));
+	// Where the ray meets the ground, or the point of the limb it passes.
+	vec3 spot = normalize(nearest - ray * chord);
+	float height = dot(spot, pc.sun.xyz);
+
+	float graze = 1.0 - chord;
+	float graze2 = graze * graze;
+	float haze = graze2 * graze2 * graze * 0.94 + 0.06;
+	float above = max(miss - 1.0, 0.0);
+	float halo = exp(-above * 70.0) * 0.88 + exp(-above * 10.0) * 0.12;
+
+	float lit = smoothstep(-0.20, 0.25, height);
+	vec3 air = mix(vec3(1.0, 0.42, 0.18), vec3(0.30, 0.56, 1.0), smoothstep(-0.05, 0.35, height));
+	// Brighter looking toward the sun, as air scatters most light forward.
+	float forward = max(dot(ray, pc.sun.xyz), 0.0);
+	float glow = haze * halo * lit * (1.0 + 1.5 * forward * forward) * step(0.0, along) * pc.sun.w;
+	o_color = vec4(air * glow, 1.0);
+}

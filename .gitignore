@@ -7,3 +7,6 @@ out/
 *.xex
 
 .DS_Store
+
+# Screenshots mac/shots.sh fetched from the console.
+shots/

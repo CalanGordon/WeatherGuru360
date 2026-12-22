@@ -1,4 +1,30 @@
-# x360-app-template
+# WeatherGuru 360
+
+A live weather globe for the Xbox 360: the whole Earth as it is now. The sun is where it really is, so day, dusk and
+night fall where they do, with the cities' lights in the dark; the stars turn with the hour; the air glows at the
+limb; and the clouds are the ones the world's weather satellites saw this hour.
+
+| Control | What it does |
+|---|---|
+| Left stick | fly over the globe |
+| Triggers | right goes down toward the ground, left back out to space |
+| A | stop or start the globe's slow turn |
+| D-pad left and right | move the clock back and on, to watch the night sweep round; up puts it back to now |
+| X | hide or show the text |
+| Y | take a screenshot (`mac/shots.sh` fetches them) |
+| Back | leave, as Xbox Home in the Guide does |
+
+It needs the console on a network with a way out to the internet for the clouds and the time; without one it still
+draws the globe from the maps built into it. The maps are NASA's Blue Marble and Black Marble, through NASA's GIBS;
+the clouds are NOAA nowCOAST's mosaic of the geostationary satellites' infrared pictures; the time is asked of
+Open-Meteo (`assets/README.md`).
+
+Made from [x360-app-template](https://github.com/CalanGordon/x360-app-template), and what follows is the template's
+own account of how it is built and shipped, which holds here too. This app adds two things to the template's build,
+each built once on GitHub and kept in its cache: glslang for its shaders, and libcurl on Mbed TLS for HTTPS
+(`CLAUDE.md`, "What this app adds to the build").
+
+## How it is built: x360-app-template
 
 A template for Xbox 360 homebrew apps built with [xSDK](https://github.com/xenosworks/xsdk), an open-source SDK that
 builds `.xex` titles for the retail kernel. No Microsoft XDK and no leaked SDK material, here or in xSDK.
@@ -11,9 +37,6 @@ It is set up for a Mac that has nothing installed on it:
 - **The Mac edits, pushes, watches and deploys,** with what macOS ships: git, curl, sh, osascript and the Keychain. One
   command, `mac/ship.sh`, pushes your commits, follows the build, copies the new `default.xex` to the console over FTP
   and sends a notification.
-
-The app in `src/` is a hello world: a 1280x720 screen reading "Hello from xSDK" with the console's IP address under
-it, which goes back to Aurora on B or Back.
 
 ```
   Mac                         GitHub Actions (ubuntu-latest)                Xbox 360
@@ -132,6 +155,7 @@ Aurora's FTP server only runs while Aurora is on screen, so deploy and read the 
 | `mac/watch-build.sh [--rebuild] [--no-deploy] [ip]` | follow the build of the commit you are on, then deploy |
 | `mac/deploy.sh [ip]` | copy the latest build to the console |
 | `mac/log.sh [ip]` | print the app's log from the console |
+| `mac/shots.sh [ip]` | fetch the screenshots the last run took into `shots/` |
 | `mac/toolchain.sh [--force]` | start and follow the Toolchain workflow |
 | `mac/setup-keychain.sh` | store the console's FTP password in the Keychain |
 
@@ -163,9 +187,13 @@ follow by changing their own `.xsdk-version` to match.
 
 ## Licences
 
-The app's start, `src/main.c`, is based on xSDK's `samples/template`, under the MIT licence
+The app's start, `src/main.c`, is based on xSDK's `samples/template` and `samples/cube`, under the MIT licence
 (`LICENSES/xsdk-MIT.txt`). Every build links `libxsdk.a`, which carries code from libxenon and Xenia under the 3-clause
 BSD licence; the build publishes their notices as `NOTICES.txt` beside `default.xex`, and they should go with the
 `.xex` wherever you share it. The toolchain release's notes say where its GPL sources are.
+
+It also links libcurl (the curl licence) and Mbed TLS (Apache 2.0), carries Mozilla's certificate roots (MPL 2.0),
+and builds in stb_image and stb_image_write (`third_party/stb`, public domain); `NOTICES.txt` holds each licence and
+the credits for the maps and the live data.
 
 Not affiliated with or endorsed by Microsoft. Xbox and Xbox 360 are trademarks of Microsoft.

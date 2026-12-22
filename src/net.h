@@ -1,0 +1,26 @@
+// What the globe takes from the network, fetched on a thread of its own so the frames never wait for it: the true
+// time, and the clouds as the weather satellites see them now.
+
+#ifndef APP_NET_H
+#define APP_NET_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "image.h"
+
+// Starts the network thread. Once.
+void net_start(void);
+// Has the thread stop and waits a few seconds for it; a thread still inside a name lookup then is left to the
+// title's exit.
+void net_stop(void);
+// A clouds map that has arrived since the last call: a picture of the whole Earth, longitude 180 west at its left
+// edge, brighter the colder and so the higher the cloud top, and 0 where no satellite sees. The caller frees it.
+bool net_take_clouds(Gray *clouds);
+// Seconds to add to the console's clock for the true time, from the network's own; 0 until it has been heard, and
+// where the two agree to within a minute.
+double net_clock_correction(void);
+// A line for the screen on how the network stands.
+void net_status(char *text, size_t size_bytes);
+
+#endif

@@ -28,6 +28,11 @@ env:
   # Where toolchain.yml built it.
   XSDK_HOME: /opt/xsdk
   GH_TOKEN: ${{ github.token }}
+  # What this app adds to the template's build, each pinned to one commit and built once, then kept in the cache:
+  # glslang for the shaders, and libcurl on Mbed TLS for HTTPS, all from xsdk's own ports (github.com/xenosworks).
+  GLSLANG_SHA: d2f00185cf5feaa449f6e15c1894fb232b2b6bcd
+  MBEDTLS_SHA: 591b04adbec4bc5582649601f4407506a610162b
+  CURL_SHA: a6b70bd06820e1c625f47fe0e592e08c5daaa6b4
 
 jobs:
   build:
@@ -90,12 +95,119 @@ jobs:
           fi
           "$gcc" --version | head -n 1
 
+      - name: Name the caches
+        id: caches
+        env:
+          XSDK_SHA: ${{ steps.toolchain.outputs.xsdk }}
+          DEPS_HASH: ${{ hashFiles('deps/CMakeLists.txt') }}
+        run: |
+          set -euo pipefail
+          # glslang runs here, so its copy is good only for this runner image; the libraries are for the console, and
+          # good only for the xsdk they were built against.
+          echo "glslang=glslang-$GLSLANG_SHA-${ImageOS:-linux}-$(uname -m)" >> "$GITHUB_OUTPUT"
+          echo "deps=deps-$MBEDTLS_SHA-$CURL_SHA-xsdk-$XSDK_SHA-$DEPS_HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Look for glslang in the cache
+        id: glslang
+        uses: actions/cache/restore@v6
+        with:
+          path: /opt/xsdk/cache/glslang
+          key: ${{ steps.caches.outputs.glslang }}
+
+      - name: Build glslang
+        if: steps.glslang.outputs.cache-hit != 'true'
+        run: |
+          # xsdk's docs/GETTING_STARTED.md, section 4, at one commit. The toolchain release doesn't hold glslang, and
+          # the shaders need it (CLAUDE.md, "What this app adds to the build").
+          set -euo pipefail
+          src="$RUNNER_TEMP/glslang-xenon"
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/xenosworks/glslang-xenon.git "$GLSLANG_SHA"
+          git -C "$src" checkout -q FETCH_HEAD
+          (cd "$src" && python3 update_glslang_sources.py)
+          cmake -S "$src" -B "$src/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_OPT=ON \
+            -DSPIRV_SKIP_EXECUTABLES=ON -DGLSLANG_TESTS=OFF
+          cmake --build "$src/build"
+          mkdir -p "$XSDK_HOME/cache/glslang"
+          cp "$src/build/StandAlone/glslang" "$XSDK_HOME/cache/glslang/glslang"
+
+      - name: Keep glslang in the cache
+        if: steps.glslang.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: /opt/xsdk/cache/glslang
+          key: ${{ steps.caches.outputs.glslang }}
+
+      - name: Put glslang beside the toolchain
+        run: |
+          set -euo pipefail
+          # Where xsdk's CMake looks for it: XSDK_GLSLANG in cmake/xsdk.cmake.
+          install -m 755 "$XSDK_HOME/cache/glslang/glslang" "$XSDK_HOME/xsdk-gcc/bin/glslang"
+          "$XSDK_HOME/xsdk-gcc/bin/glslang" --version | head -n 1
+
+      - name: Look for the HTTPS libraries in the cache
+        id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: /opt/xsdk/cache/deps
+          key: ${{ steps.caches.outputs.deps }}
+
+      - name: Build the HTTPS libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          # libcurl on Mbed TLS for the console, from xsdk's own ports, each at one commit (deps/CMakeLists.txt).
+          set -euo pipefail
+          fetch() {
+            git init -q "$3"
+            git -C "$3" fetch -q --depth 1 "https://github.com/xenosworks/$1.git" "$2"
+            git -C "$3" checkout -q FETCH_HEAD
+          }
+          fetch mbedtls-xenon "$MBEDTLS_SHA" "$RUNNER_TEMP/mbedtls-xenon"
+          # Mbed TLS's build needs its framework submodule.
+          git -C "$RUNNER_TEMP/mbedtls-xenon" submodule update -q --init --recursive --depth 1 ||
+            git -C "$RUNNER_TEMP/mbedtls-xenon" submodule update -q --init --recursive
+          fetch curl-xenon "$CURL_SHA" "$RUNNER_TEMP/curl-xenon"
+          cmake -S deps -B "$RUNNER_TEMP/deps-build" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$XSDK_HOME/xsdk/cmake/xsdk.cmake" -DXSDK_TOOLCHAIN="$XSDK_HOME/xsdk-gcc" \
+            -DCMAKE_BUILD_TYPE=Release -DMBEDTLS_XENON_DIR="$RUNNER_TEMP/mbedtls-xenon" \
+            -DCURL_XENON_DIR="$RUNNER_TEMP/curl-xenon"
+          cmake --build "$RUNNER_TEMP/deps-build"
+          # What the app's build takes: the libraries, curl's headers, Mozilla's roots, and the licences for NOTICES.txt.
+          out="$XSDK_HOME/cache/deps"
+          rm -rf "$out"
+          mkdir -p "$out/lib" "$out/include" "$out/share" "$out/licenses"
+          find "$RUNNER_TEMP/deps-build" -name '*.a' -exec cp {} "$out/lib/" \;
+          cp -R "$RUNNER_TEMP/curl-xenon/include/curl" "$out/include/curl"
+          cp "$RUNNER_TEMP/mbedtls-xenon/programs/xsdk/cacert.pem" "$out/share/cacert.pem"
+          cp "$RUNNER_TEMP/curl-xenon/COPYING" "$out/licenses/curl.txt"
+          cp "$RUNNER_TEMP/mbedtls-xenon/LICENSE" "$out/licenses/mbedtls.txt"
+          ls -l "$out/lib" "$out/share"
+          test -s "$out/lib/libcurl.a"
+
+      - name: Keep the HTTPS libraries in the cache
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: /opt/xsdk/cache/deps
+          key: ${{ steps.caches.outputs.deps }}
+
+      - name: Test what runs anywhere
+        run: |
+          # The camera, the sun, the meshes and the pictures are plain C, so this machine checks them before the
+          # console has to (tests/host_test.c).
+          set -euo pipefail
+          cc -std=gnu17 -O2 -w -Ithird_party/stb -c src/stb_impl.c -o "$RUNNER_TEMP/stb_impl.o"
+          cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tests/host_test.c src/app_log.c \
+            src/camera.c src/image.c src/mesh.c src/sun.c "$RUNNER_TEMP/stb_impl.o" -lm -pthread -o "$RUNNER_TEMP/host_test"
+          "$RUNNER_TEMP/host_test"
+
       - name: Build the app
         run: |
           # xsdk's docs/GETTING_STARTED.md, section 8.
           set -euo pipefail
           cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$XSDK_HOME/xsdk/cmake/xsdk.cmake" \
-            -DXSDK_TOOLCHAIN="$XSDK_HOME/xsdk-gcc" -DCMAKE_BUILD_TYPE=RelWithDebInfo
+            -DXSDK_TOOLCHAIN="$XSDK_HOME/xsdk-gcc" -DAPP_DEPS="$XSDK_HOME/cache/deps" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo
           cmake --build build
 
       - name: Collect what the release holds
@@ -129,6 +241,23 @@ jobs:
             cat "$XSDK_HOME/xsdk/LICENSE"
             echo
             cat "$XSDK_HOME/xsdk/THIRD_PARTY_NOTICES.md"
+            echo
+            echo "It also holds libcurl (https://github.com/xenosworks/curl-xenon, commit $CURL_SHA), under this licence:"
+            echo
+            cat "$XSDK_HOME/cache/deps/licenses/curl.txt"
+            echo
+            echo "Mbed TLS (https://github.com/xenosworks/mbedtls-xenon, commit $MBEDTLS_SHA), under this licence:"
+            echo
+            cat "$XSDK_HOME/cache/deps/licenses/mbedtls.txt"
+            echo
+            echo "Mozilla's CA certificate list, as curl publishes it (https://curl.se/docs/caextract.html), under the"
+            echo "Mozilla Public License 2.0 (https://www.mozilla.org/MPL/2.0/)."
+            echo
+            echo "stb_image and stb_image_write (https://github.com/nothings/stb, commit $(cat third_party/stb/COMMIT)):"
+            echo
+            cat third_party/stb/LICENSE
+            echo
+            cat assets/README.md
           } > out/NOTICES.txt
           {
             echo "The newest build of this app, replaced by every push."

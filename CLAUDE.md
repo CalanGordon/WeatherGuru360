@@ -41,10 +41,47 @@ from xsdk's docs, Xenia or libxenon.
 push. A copy that needs a commit the template has no release for can run its own Toolchain workflow: `build.yml` looks
 for the release in its own repository first.
 
-**Not in the toolchain release:** glslang. An app that draws text (`xsdk/text.h`) or clears the screen needs no
-shaders of its own, but `xsdk_add_shaders` needs glslang, and HLSL needs glslang-xenon (xsdk's
-`docs/GETTING_STARTED.md`, section 4). Adding it means a step in `toolchain.yml` and a new release: agree it with the
-user first.
+**Not in the toolchain release:** glslang, and any HTTPS library. This app builds both in its own `build.yml`
+("What this app adds to the build", below); a change to the toolchain release itself is still the template's, and
+to be agreed with the user first.
+
+## This app: WeatherGuru 360
+
+A live globe: the Earth as it is now, with the sun, the night's city lights, the stars and the air where they really
+are, and the clouds as the weather satellites see them this hour. The graphics are the point of it.
+
+- `src/main.c`: the frame loop, the controls, the text on screen, and the check of the first frames.
+- `src/globe.c` and `src/shaders/`: the maps as textures, the sphere, the stars and the air; `src/mesh.c` builds the
+  meshes, `src/camera.c` the view, `src/sun.c` the sun's place. Axes and matrix conventions are in `src/vecmath.h`.
+- `src/net.c`: a thread that asks the time over plain HTTP and fetches the clouds over HTTPS with libcurl, so no
+  frame waits for the network. `src/image.c` decodes pictures with stb (`third_party/stb`).
+- `src/shot.c`: screenshots, written beside the `.xex` (see "The console is the real test").
+- `assets/`: the day and night maps built into the `.xex` with `#embed`; `assets/README.md` says where each came from
+  and whom to credit. Anything the app shows from someone else's data is credited on screen and in `NOTICES.txt`.
+- `tests/host_test.c`: checks of everything that needs no console, compiled and run by the build on GitHub's own
+  machine before the app is built. Code that touches no xsdk call belongs where this can test it.
+
+### What this app adds to the build
+
+The template's toolchain release holds neither glslang nor an HTTPS library, and this app needs both, so its
+`build.yml` builds them itself, the user having agreed to that over a new toolchain release:
+
+- **glslang** (xsdk's `glslang-xenon`), for `xsdk_add_shaders`, built as xsdk's `docs/GETTING_STARTED.md`, section 4,
+  says and copied to `/opt/xsdk/xsdk-gcc/bin/glslang`, where xsdk's CMake looks for it.
+- **libcurl on Mbed TLS** (xsdk's `curl-xenon` and `mbedtls-xenon`), built for the console by `deps/CMakeLists.txt` and
+  gathered, with curl's headers and Mozilla's certificate roots, in `/opt/xsdk/cache/deps`, which the app's
+  `CMakeLists.txt` takes as `APP_DEPS`.
+
+Each is pinned to one commit in `build.yml`'s `env` and kept in the Actions cache, so only the first build after a
+pin changes pays for it, a few minutes. Nothing of this is in the template, and none of it is ever built on the Mac.
+
+### What the console has taught so far
+
+- **HTTPS checks certificates against the console's clock.** `src/net.c` asks the time over plain HTTP first and logs
+  how far the console's clock is from it; a clock far out fails every HTTPS request.
+- **Shaders are GLSL 4.50 through xost, a subset** (xsdk's `docs/PITFALLS.md`, "xost's GLSL subset", and
+  `xenos-toolchain/docs/xsc.md`): angles for `sin` and `cos` within -pi to pi, no `atan` of two arguments, no bitwise
+  operations, 64 registers a shader.
 
 ## Where to look in xsdk
 
@@ -98,6 +135,7 @@ Commit first; only commits ship.
 | `mac/watch-build.sh [--rebuild] [--no-deploy] [ip]` | follows the build of `HEAD` (`--rebuild` starts a new one first), prints a failed build's log up to its first error, runs `deploy.sh` on success, notifies |
 | `mac/deploy.sh [ip]` | downloads `latest`'s `default.xex`, checks its SHA-256, FTPs it to `Hdd1/Apps/<repo>/default.xex` |
 | `mac/log.sh [ip]` | prints `default.log` from the console |
+| `mac/shots.sh [ip]` | fetches the screenshots the last run took into `shots/`, which git ignores |
 | `mac/toolchain.sh [--force]` | starts and follows the Toolchain workflow (template repository only) |
 | `mac/setup-keychain.sh` | once: stores the console's FTP password in the Keychain |
 
@@ -113,6 +151,9 @@ emulator in the loop, and Xenia has no display controller and gets much else wro
   console to settle it, and say what they should see and do.
 - **The log is how you see it.** After the user leaves the app, `mac/log.sh` prints it. xsdk writes the first and
   last lines; a log without `exit: status <n>` at its end hung or crashed where it stops.
+- **Screenshots are how you see the picture.** The app writes a frame as `shot_<n>.jpg` beside the `.xex` when Y is
+  pressed, and by itself a few seconds after it starts and after the clouds arrive; `mac/shots.sh` fetches them
+  into `shots/`. Look at them before asking the user what the screen showed.
 - **Have the app check itself.** `src/main.c` reads its first frame back and logs `PASS:` or `FAIL:` for what it can
   tell, then `checks: <n> passed, <m> failed`. Add a check for each thing a change must get right, and make each one
   able to fail.

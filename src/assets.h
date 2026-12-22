@@ -1,0 +1,21 @@
+// The files built into the .xex, so the globe has its maps before anything arrives over the network (assets/README.md
+// says where each came from).
+
+#ifndef APP_ASSETS_H
+#define APP_ASSETS_H
+
+#include <stddef.h>
+
+typedef struct {
+	const unsigned char *bytes;
+	size_t size_bytes;
+} Asset;
+
+// The Earth by day and by night, each a JPEG of the whole planet, longitude 180 west at the left edge and the north
+// pole at the top.
+extern const Asset asset_earth_day;
+extern const Asset asset_earth_night;
+// The certificate authorities HTTPS trusts: Mozilla's roots as mbedtls-xenon carries them, in PEM, with a 0 after them.
+extern const Asset asset_ca_roots;
+
+#endif

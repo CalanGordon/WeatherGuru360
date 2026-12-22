@@ -1,0 +1,23 @@
+# The maps built into the app
+
+Each is a picture of the whole Earth, 4096 by 2048 pixels, longitude 180 west at its left edge and the north pole at
+its top, fetched once from NASA's Global Imagery Browse Services (GIBS) as PNG and saved as JPEG at quality 88 with
+macOS's `sips`:
+
+```
+https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&STYLES=&SRS=EPSG:4326&BBOX=-180,-90,180,90&WIDTH=4096&HEIGHT=2048&FORMAT=image/png&LAYERS=<layer>
+```
+
+- `earth_day.jpg`: the layer `BlueMarble_ShadedRelief_Bathymetry`. NASA's Blue Marble: Next Generation, by Reto
+  Stöckli, NASA Earth Observatory.
+- `earth_night.jpg`: the layer `VIIRS_Black_Marble`. NASA's Black Marble 2016: NASA Earth Observatory images by
+  Joshua Stevens, using Suomi NPP VIIRS data from Miguel Román, NASA's Goddard Space Flight Center.
+
+NASA's imagery is free to use. We acknowledge the use of imagery provided by services from NASA's Global Imagery
+Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS).
+
+While it runs, the app fetches:
+
+- the clouds, from NOAA nowCOAST's `global_longwave_imagery_mosaic`: the longwave infrared pictures of the world's
+  geostationary weather satellites as one map, hourly. A work of the United States government.
+- the time, from the `Date` of an answer by Open-Meteo (https://open-meteo.com), whose weather data is under CC BY 4.0.

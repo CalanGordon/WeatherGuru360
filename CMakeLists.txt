@@ -1,22 +1,63 @@
-# An Xbox 360 app built with xSDK. It is only ever built by .github/workflows/build.yml, on GitHub's runners:
+# WeatherGuru 360, an Xbox 360 app built with xSDK. It is only ever built by .github/workflows/build.yml, on GitHub's
+# runners:
 #   cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=<xsdk>/cmake/xsdk.cmake -DXSDK_TOOLCHAIN=<prefix> \
-#     -DCMAKE_BUILD_TYPE=RelWithDebInfo
+#     -DAPP_DEPS=<where the workflow built libcurl and Mbed TLS> -DCMAKE_BUILD_TYPE=RelWithDebInfo
 #   cmake --build build
 # That makes build/app.xex, which the workflow publishes as default.xex. Keep it to one xsdk_add_xex target: the
 # workflow expects exactly one .xex in build/.
 cmake_minimum_required(VERSION 3.25)
 project(app C)
 
+# The workflow's "HTTPS libraries" step fills this: include/curl, lib/*.a and share/cacert.pem (deps/CMakeLists.txt).
+set(APP_DEPS "" CACHE PATH "Where libcurl and Mbed TLS for the console were built")
+if(NOT EXISTS "${APP_DEPS}/include/curl/curl.h" OR NOT EXISTS "${APP_DEPS}/share/cacert.pem")
+	message(FATAL_ERROR "APP_DEPS (\"${APP_DEPS}\") must hold include/curl/curl.h, lib/*.a and share/cacert.pem")
+endif()
+file(GLOB APP_DEPS_LIBRARIES "${APP_DEPS}/lib/*.a")
+if(NOT APP_DEPS_LIBRARIES)
+	message(FATAL_ERROR "APP_DEPS (\"${APP_DEPS}\") holds no libraries in lib/")
+endif()
+
 add_executable(app
+	src/app_log.c
+	src/assets.c
+	src/camera.c
+	src/globe.c
+	src/image.c
 	src/main.c
+	src/mesh.c
+	src/net.c
+	src/shot.c
+	src/stb_impl.c
+	src/sun.c
 )
 set_target_properties(app PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 target_compile_options(app PRIVATE -Wall -Wextra -Werror)
+# Other people's headers: no warnings from them.
+target_include_directories(app SYSTEM PRIVATE third_party/stb "${APP_DEPS}/include")
+# libcurl is static.
+target_compile_definitions(app PRIVATE CURL_STATICLIB)
+# xsdk's link rule puts these in one group with libxsdk.a and newlib, so their order doesn't matter.
+target_link_libraries(app PRIVATE ${APP_DEPS_LIBRARIES})
 
-# GLSL and HLSL shaders go through xsdk_add_shaders(app a.vert a.frag), which writes app_shaders.h. HLSL needs
-# glslang-xenon, which the toolchain release doesn't hold yet (CLAUDE.md, "Not in the toolchain release").
-#
-# An app that keeps saves, or should show a name of its own on the dashboard, takes a title ID and a name:
-#   xsdk_add_xex(app TITLE_ID 0x12345678 NAME "My app" VERSION 1.0.0.0)
-# Without them it shares xsdk's default title ID, 0x5853444B, with every other title that has none.
-xsdk_add_xex(app)
+# stb's code isn't this app's, and warns under -Wall -Wextra; the last option wins.
+set_source_files_properties(src/stb_impl.c PROPERTIES COMPILE_OPTIONS "-w")
+# The maps and the certificate roots are built into the .xex with #embed (src/assets.c).
+set_source_files_properties(src/assets.c PROPERTIES
+	COMPILE_OPTIONS "--embed-dir=${APP_DEPS}/share"
+	OBJECT_DEPENDS
+		"${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_day.jpg;${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_night.jpg;${APP_DEPS}/share/cacert.pem")
+
+# GLSL goes through glslang and xost's compiler into app_shaders.h (src/globe.c). The workflow builds glslang, which
+# the toolchain release doesn't hold, and puts it where xsdk looks for it.
+xsdk_add_shaders(app
+	src/shaders/atmo.frag
+	src/shaders/atmo.vert
+	src/shaders/globe.frag
+	src/shaders/globe.vert
+	src/shaders/star.frag
+	src/shaders/star.vert
+)
+
+# A title ID of its own, "WG36", keeps the app apart from other titles on the dashboard.
+xsdk_add_xex(app TITLE_ID 0x57473336 NAME "WeatherGuru 360" VERSION 0.1.0.0)
