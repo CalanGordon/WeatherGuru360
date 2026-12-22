@@ -405,6 +405,14 @@ static bool city_test_sound(const CityMesh *mesh)
 			part->index_count > CITY_PART_INDICES || part->index_count % 3 != 0 ||
 			part->vertex_count > mesh->vertex_count - vertices || part->index_count > mesh->index_count - indices)
 			return false;
+		// Every vertex of a part stands in the part's box, to the sixteenth of a metre a vertex is rounded by.
+		for (uint32_t i = 0; i < part->vertex_count; i++) {
+			const CityTestVertex vertex = city_test_vertex(mesh, part->first_vertex + i);
+			if (vertex.east < part->west_m - 0.07f || vertex.east > part->east_m + 0.07f ||
+				vertex.north < part->south_m - 0.07f || vertex.north > part->north_m + 0.07f ||
+				vertex.up > part->top_m + 0.07f)
+				return false;
+		}
 		for (uint32_t i = 0; i < part->index_count; i++) {
 			const uint32_t index = mesh->indices[part->first_index + i];
 			if (index < part->first_vertex || index - part->first_vertex >= part->vertex_count)

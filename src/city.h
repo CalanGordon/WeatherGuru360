@@ -49,12 +49,19 @@ enum {
 // so meshes laid on a sphere with their metres over this radius meet at their tiles' edges.
 #define CITY_EARTH_RADIUS_M 6378137.0
 
-// A part of a mesh: its vertices and its indices, which are of those vertices and no others.
+// A part of a mesh: its vertices and its indices, which are of those vertices and no others, and the box its
+// buildings stand in: metres east and north of the tile's middle, and the height of its highest roof. The
+// buildings of a part are neighbours, so a view that has none of the box needs none of the part.
 typedef struct {
 	uint32_t first_vertex;
 	uint32_t vertex_count;
 	uint32_t first_index;
 	uint32_t index_count;
+	float west_m;
+	float south_m;
+	float east_m;
+	float north_m;
+	float top_m;
 } CityPart;
 
 typedef struct {
@@ -133,6 +140,11 @@ enum {
 // buildings stand; and how much of their height they stand at, 0 to 1.
 void city_place(double tile_lat, double tile_lon, const double eye[3], double near_lat, double near_lon,
 	float stands, float constants[CITY_PLACE_CONSTANTS]);
+// Whether any of a part of a tile's mesh may show in a view: false only if all of its box lies behind the eye,
+// or past one edge of what the view takes in. `place` is the tile's, as city_place makes it; forward, right and
+// up are the view's unit vectors, and the tangents those of half the angle it takes in across and down.
+bool city_part_shows(const CityPart *part, const float place[CITY_PLACE_CONSTANTS], const float forward[3],
+	const float right[3], const float up[3], float tan_across, float tan_down);
 // What src/shaders/city.frag is given: the light at the place the camera looks at, radians, for the unit vector to
 // the sun, the same on all the buildings about it.
 void city_light(double near_lat, double near_lon, const float sun[3], float constants[CITY_LIGHT_CONSTANTS]);

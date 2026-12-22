@@ -281,6 +281,7 @@ static void take_mesh(CityDraw *city)
 		slot->blocks[slot->part_count] = (uint8_t)block;
 		slot->vertex_counts[slot->part_count] = part->vertex_count;
 		slot->index_counts[slot->part_count] = part->index_count;
+		slot->parts[slot->part_count] = *part;
 		slot->part_count++;
 		slot->triangles += part->index_count / 3;
 		const float ms = (float)((seconds_now() - start) * 1000.0);
@@ -372,6 +373,9 @@ void city_draw(CityDraw *city, const Camera *camera, Vec3 sun)
 	xsdk_built_shader_set_literals(&city_frag);
 	xsdk_gpu_set_pixel_constants(CITY_FRAG_PUSH, pixel_constants, CITY_FRAG_PUSH_REGISTERS);
 
+	const float forward[3] = { camera->forward.x, camera->forward.y, camera->forward.z };
+	const float right[3] = { camera->right.x, camera->right.y, camera->right.z };
+	const float up[3] = { camera->up.x, camera->up.y, camera->up.z };
 	float vertex_constants[CITY_VERT_PUSH_REGISTERS * 4];
 	memcpy(vertex_constants, camera->ground_projection.m, sizeof camera->ground_projection.m);
 	for (uint32_t i = 0; i < CITY_SLOTS; i++) {
@@ -390,15 +394,22 @@ void city_draw(CityDraw *city, const Camera *camera, Vec3 sun)
 		if (ahead < -reach || beside > (ahead + reach) * camera->tan_half_fov_x + 2.0f * reach ||
 			above > (ahead + reach) * camera->tan_half_fov_y + 2.0f * reach)
 			continue;
-		xsdk_gpu_set_vertex_constants(CITY_VERT_PUSH, vertex_constants, CITY_VERT_PUSH_REGISTERS);
+		// Nor is a part of it whose buildings all stand out of the view: from low down that is most of them.
+		uint32_t parts_drawn = 0;
 		for (uint32_t p = 0; p < slot->part_count; p++) {
+			if (!city_part_shows(
+					&slot->parts[p], place, forward, right, up, camera->tan_half_fov_x, camera->tan_half_fov_y))
+				continue;
+			if (parts_drawn == 0)
+				xsdk_gpu_set_vertex_constants(CITY_VERT_PUSH, vertex_constants, CITY_VERT_PUSH_REGISTERS);
+			parts_drawn++;
+			city->triangles_drawn += slot->index_counts[p] / 3;
 			const uint32_t address = xsdk_gpu_address(block_memory(city, slot->blocks[p]));
 			xsdk_gpu_set_vertices(0, address, slot->vertex_counts[p] * VERTEX_BYTES);
 			xsdk_gpu_draw_indexed(
 				XSDK_PRIMITIVE_TRIANGLE_LIST, address + BLOCK_VERTICES_BYTES, slot->index_counts[p], false);
 		}
-		city->tiles_drawn++;
-		city->triangles_drawn += slot->triangles;
+		city->tiles_drawn += parts_drawn > 0;
 	}
 	xsdk_gpu_set_depth_stencil(&city->depth_off);
 }

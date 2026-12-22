@@ -289,6 +289,15 @@ typedef struct {
 	// How many corners its roof's ring has with every hole cut out of it: the outline's, each hole's, and two more a
 	// hole for the bridge to it.
 	uint32_t corners;
+	// The box its rings lie in, metres east and north of the tile's middle; then its place among the tile's
+	// buildings, and where it goes in the mesh's order, which arrange() says.
+	float west;
+	float south;
+	float east;
+	float north;
+	uint32_t number;
+	uint32_t band;
+	float along;
 	// What its walls and its roof take of a mesh.
 	uint32_t vertices;
 	uint32_t indices;
@@ -411,6 +420,10 @@ static bool close_ring(
 			.top_m = heights->top_m,
 			.tint = chance & 127,
 			.corners = kept,
+			.west = INFINITY,
+			.south = INFINITY,
+			.east = -INFINITY,
+			.north = -INFINITY,
 			.vertices = kept,
 			.indices = 3 * (kept - 2),
 		};
@@ -437,6 +450,12 @@ static bool close_ring(
 		building->indices += 3 * (kept + 2);
 		building->corners += kept + 2;
 		g->most_corners = building->corners > g->most_corners ? building->corners : g->most_corners;
+	}
+	for (uint32_t i = 0; i < kept; i++) {
+		building->west = fminf(building->west, points[i].east);
+		building->south = fminf(building->south, points[i].north);
+		building->east = fmaxf(building->east, points[i].east);
+		building->north = fmaxf(building->north, points[i].north);
 	}
 	g->rings[g->ring_count++] = (Ring){ .first = start, .count = kept };
 	g->point_count = start + kept;
@@ -614,11 +633,63 @@ static bool choose(Gathered *g)
 	return true;
 }
 
-// Divides the buildings kept among the mesh's parts, in the order the tile has them, a new part where the next
-// building is more than the last has room for. A building the last part of all has no room for isn't kept.
+// Which of two buildings comes first in a mesh: by the band across the tile each stands in, then by how far along
+// the band, then as the tile has them.
+static int earlier(const void *a, const void *b)
+{
+	const Building *const one = a;
+	const Building *const other = b;
+	if (one->band != other->band)
+		return one->band < other->band ? -1 : 1;
+	if (one->along != other->along)
+		return one->along < other->along ? -1 : 1;
+	if (one->number != other->number)
+		return one->number < other->number ? -1 : 1;
+	return 0;
+}
+
+// Puts the buildings kept in an order that keeps neighbours together, and the rest after them: each part of the
+// mesh holds buildings that follow one another, so it is then of one corner of the tile, and isn't drawn when the
+// view has none of that corner. They go in bands from south to north, as many as leave a part about as long as
+// wide, eastward along one band and back westward along the next.
+static void arrange(Gathered *g)
+{
+	uint32_t vertices = 0;
+	float south = INFINITY;
+	float north = -INFINITY;
+	for (uint32_t i = 0; i < g->building_count; i++) {
+		const Building *const building = &g->buildings[i];
+		if (!building->kept)
+			continue;
+		vertices += building->vertices;
+		south = fminf(south, building->south + building->north);
+		north = fmaxf(north, building->south + building->north);
+	}
+	if (vertices == 0)
+		return;
+	const uint32_t bands = (uint32_t)lroundf(sqrtf((float)(vertices / CITY_PART_VERTICES + 1)));
+	const float span = fmaxf(north - south, 1.0f);
+	for (uint32_t i = 0; i < g->building_count; i++) {
+		Building *const building = &g->buildings[i];
+		const float up_tile = (building->south + building->north - south) / span * (float)bands;
+		const uint32_t band = (uint32_t)fminf(fmaxf(up_tile, 0.0f), (float)(bands - 1));
+		const float along = building->west + building->east;
+		building->number = i;
+		building->band = building->kept ? band : bands;
+		building->along = band % 2 == 0 ? along : -along;
+	}
+	qsort(g->buildings, g->building_count, sizeof *g->buildings, earlier);
+}
+
+// Divides the buildings kept among the mesh's parts, in the order they are in, a new part where the next building
+// is more than the last has room for, and notes the box each part's buildings stand in. A building the last part
+// of all has no room for isn't kept.
 static void divide(CityMesh *mesh, Gathered *g)
 {
-	CityPart part = { 0, 0, 0, 0 };
+	const CityPart nothing = {
+		.west_m = INFINITY, .south_m = INFINITY, .east_m = -INFINITY, .north_m = -INFINITY, .top_m = 0.0f,
+	};
+	CityPart part = nothing;
 	for (uint32_t i = 0; i < g->building_count; i++) {
 		Building *const building = &g->buildings[i];
 		if (!building->kept)
@@ -630,13 +701,19 @@ static void divide(CityMesh *mesh, Gathered *g)
 				continue;
 			}
 			mesh->parts[mesh->part_count++] = part;
-			part = (CityPart){
-				.first_vertex = part.first_vertex + part.vertex_count,
-				.first_index = part.first_index + part.index_count,
-			};
+			const uint32_t first_vertex = part.first_vertex + part.vertex_count;
+			const uint32_t first_index = part.first_index + part.index_count;
+			part = nothing;
+			part.first_vertex = first_vertex;
+			part.first_index = first_index;
 		}
 		part.vertex_count += building->vertices;
 		part.index_count += building->indices;
+		part.west_m = fminf(part.west_m, building->west);
+		part.south_m = fminf(part.south_m, building->south);
+		part.east_m = fmaxf(part.east_m, building->east);
+		part.north_m = fmaxf(part.north_m, building->north);
+		part.top_m = fmaxf(part.top_m, building->top_m);
 	}
 	if (part.vertex_count > 0)
 		mesh->parts[mesh->part_count++] = part;
@@ -946,6 +1023,7 @@ static bool build(CityMesh *mesh, Gathered *g)
 {
 	if (!choose(g))
 		return false;
+	arrange(g);
 	divide(mesh, g);
 	uint32_t vertices = 0;
 	uint32_t indices = 0;
@@ -1178,6 +1256,44 @@ static float eased(float low, float high, float x)
 {
 	const float t = fminf(fmaxf((x - low) / (high - low), 0.0f), 1.0f);
 	return t * t * (3.0f - 2.0f * t);
+}
+
+bool city_part_shows(const CityPart *part, const float place[CITY_PLACE_CONSTANTS], const float forward[3],
+	const float right[3], const float up[3], float tan_across, float tan_down)
+{
+	// The box about the part's buildings, in the mesh's units: a metre wider each way than they are, and from as
+	// far under the ground as city.vert sinks a building, and a metre, to a metre over the highest roof.
+	const float units = (float)CITY_UNITS_PER_METRE;
+	const float east[2] = { (part->west_m - 1.0f) * units, (part->east_m + 1.0f) * units };
+	const float north[2] = { (part->south_m - 1.0f) * units, (part->north_m + 1.0f) * units };
+	const float height[2] = { -4.0f * units, (part->top_m + 1.0f) * units };
+	// Whether every corner so far is behind the eye, or past one and the same edge of what the view takes in.
+	bool behind = true;
+	bool left = true;
+	bool rightward = true;
+	bool below = true;
+	bool above = true;
+	for (uint32_t corner = 0; corner < 8; corner++) {
+		// As city.vert places a vertex, but for the ground's falling away, which is centimetres across a tile.
+		const float e = east[corner & 1];
+		const float n = north[corner >> 1 & 1];
+		const float h = height[corner >> 2];
+		float ahead = 0.0f;
+		float across = 0.0f;
+		float over = 0.0f;
+		for (uint32_t k = 0; k < 3; k++) {
+			const float from_eye = place[k] + (place[4 + k] * e + place[8 + k] * n + place[12 + k] * h) * place[3];
+			ahead += from_eye * forward[k];
+			across += from_eye * right[k];
+			over += from_eye * up[k];
+		}
+		behind = behind && ahead <= 0.0f;
+		left = left && across < -ahead * tan_across;
+		rightward = rightward && across > ahead * tan_across;
+		below = below && over < -ahead * tan_down;
+		above = above && over > ahead * tan_down;
+	}
+	return !(behind || left || rightward || below || above);
 }
 
 void city_light(double near_lat, double near_lon, const float sun[3], float constants[CITY_LIGHT_CONSTANTS])

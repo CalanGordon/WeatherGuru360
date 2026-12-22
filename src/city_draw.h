@@ -28,11 +28,13 @@ enum {
 typedef struct {
 	// CITY_NONE for a slot with nothing in it.
 	uint32_t key;
-	// The parts of its mesh that are written: the block each is in, and how much of the block it fills. A mesh is
+	// The parts of its mesh that are written: the block each is in, how much of the block it fills, and the part
+	// as the mesh has it, for the box its buildings stand in. A mesh is
 	// written a part a frame, and drawn once it is whole.
 	uint8_t blocks[CITY_PARTS_MAX];
 	uint32_t vertex_counts[CITY_PARTS_MAX];
 	uint32_t index_counts[CITY_PARTS_MAX];
+	CityPart parts[CITY_PARTS_MAX];
 	uint32_t part_count;
 	bool whole;
 	uint32_t triangles;

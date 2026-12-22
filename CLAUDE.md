@@ -77,7 +77,7 @@ or rain. The graphics are the point of it.
   meshes in blocks of GPU memory, a part of a mesh each, written a part a frame, and draws them with
   `src/shaders/city.vert` and `city.frag`: each from its
   tile's middle, as the ground is drawn from the camera, with windows that mirror the sky by day and are lit
-  by night.
+  by night. A part holds buildings that stand together, and only the parts the view has any of are drawn.
 - `src/http.c`: libcurl for every thread that asks the network anything. `src/net.c`: a thread that asks the time
   over plain HTTP and fetches the clouds over HTTPS, so no frame waits for the network. `src/threads.c` puts each
   thread on a core. `src/image.c` decodes pictures with stb (`third_party/stb`).
@@ -95,7 +95,8 @@ or rain. The graphics are the point of it.
 - `tests/preview.cc`: draws a few frames with the app's own shaders, compiled as C++ on GitHub's machine, and
   the build publishes them beside the `.xex` (see "The console is the real test"). The buildings it draws as
   the console does, triangle by triangle, from the tile `tests/osm_sample.pbf.gz`, and fails the build if
-  `city.vert` puts a vertex anywhere but where the sphere has its place. The shaders it takes, `cloud.frag`,
+  `city.vert` puts a vertex anywhere but where the sphere has its place, or if a part left undrawn as out of
+  the view has a vertex in the frame. The shaders it takes, `cloud.frag`,
   `globe.frag`, `atmo.frag`, `over.frag`, `city.vert` and `city.frag`, keep to what GLSL and C++ both take:
   of swizzles only `.xy`, `.zw`, `.xyz` and `.rgb`, read and never stored to.
 

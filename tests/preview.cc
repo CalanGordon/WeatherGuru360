@@ -420,11 +420,14 @@ struct City {
 };
 
 // What comes of drawing them: how far, in pixels, the worst of the vertices in the frame is from where the sphere
-// has its place, how many were in it, and the share of the frame the buildings cover.
+// has its place, how many were in it, and the share of the frame the buildings cover; then how many of the mesh's
+// parts the view was taken to show, and how many vertices of the others were in the frame all the same.
 struct CityDrawn {
 	double worst_pixels;
 	uint32_t in_frame;
 	double cover;
+	uint32_t parts_shown;
+	uint32_t hidden_in_frame;
 };
 
 // A corner of a triangle as city.vert leaves it.
@@ -516,7 +519,7 @@ static CityDrawn draw_city(const City &city, const Camera &camera, Vec3 sun, std
 	const float to_sun[3] = { sun.x, sun.y, sun.z };
 	city_light(camera.lat, camera.lon, to_sun, light);
 
-	CityDrawn drawn = { 0.0, 0, 0.0 };
+	CityDrawn drawn = { 0.0, 0, 0.0, 0, 0 };
 	std::vector<Corner> corners(mesh.vertex_count);
 	{
 		using namespace glsl::city_vert;
@@ -567,6 +570,25 @@ static CityDrawn draw_city(const City &city, const Camera &camera, Vec3 sun, std
 		}
 	}
 
+	// As the console does, a part of the mesh whose box the view has none of isn't drawn. No vertex of such a part
+	// may be in the frame: a part left out wrongly would be a hole in the city.
+	const float forward[3] = { camera.forward.x, camera.forward.y, camera.forward.z };
+	const float right[3] = { camera.right.x, camera.right.y, camera.right.z };
+	const float up[3] = { camera.up.x, camera.up.y, camera.up.z };
+	std::vector<uint8_t> shown(mesh.index_count / 3, 0);
+	for (uint32_t p = 0; p < mesh.part_count; p++) {
+		const CityPart &part = mesh.parts[p];
+		const bool shows =
+			city_part_shows(&part, place, forward, right, up, camera.tan_half_fov_x, camera.tan_half_fov_y);
+		drawn.parts_shown += shows;
+		for (uint32_t i = 0; i < part.index_count / 3; i++)
+			shown[part.first_index / 3 + i] = shows;
+		for (uint32_t i = 0; i < part.vertex_count && !shows; i++) {
+			const vec4 &clip = corners[part.first_vertex + i].clip;
+			drawn.hidden_in_frame += clip.w > 0.0f && std::fabs(clip.x) <= clip.w && std::fabs(clip.y) <= clip.w;
+		}
+	}
+
 	// Each thread draws a band of rows, of every triangle, so no two write the same pixel.
 	const int32_t bands = 24;
 #pragma omp parallel for schedule(dynamic, 1)
@@ -575,6 +597,8 @@ static CityDrawn draw_city(const City &city, const Camera &camera, Vec3 sun, std
 		const uint32_t row_from = (uint32_t)band * HEIGHT / (uint32_t)bands;
 		const uint32_t row_to = ((uint32_t)band + 1) * HEIGHT / (uint32_t)bands;
 		for (uint32_t i = 0; i + 2 < mesh.index_count; i += 3) {
+			if (!shown[i / 3])
+				continue;
 			const Corner *const triangle[3] = {
 				&corners[mesh.indices[i]], &corners[mesh.indices[i + 1]], &corners[mesh.indices[i + 2]] };
 			// What is nearer than the near plane is cut off: a triangle becomes none, one or two.
@@ -798,8 +822,9 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path)
 		cover_sum / (double)clouds.size() * 100.0);
 	if (view.city)
 		printf("%s: the buildings cover %.0f%% of the frame, %u of their vertices in it, the worst %.2f pixels "
-			"from its place on the sphere\n",
-			path, city_drawn.cover * 100.0, (unsigned)city_drawn.in_frame, city_drawn.worst_pixels);
+			"from its place on the sphere; %u of the mesh's %u parts drawn\n",
+			path, city_drawn.cover * 100.0, (unsigned)city_drawn.in_frame, city_drawn.worst_pixels,
+			(unsigned)city_drawn.parts_shown, (unsigned)scene.city.mesh.part_count);
 	return city_drawn;
 }
 
@@ -888,6 +913,11 @@ int main(int argc, char **argv)
 		printf("%s: preview: city.vert puts the buildings where the sphere has them, to a pixel: %s\n",
 			placed ? "PASS" : "FAIL", city_views[i].name);
 		failed = failed || !placed;
+		// And the other: leaving out the parts of the mesh the view has none of leaves out nothing it has.
+		const bool all_shown = drawn.parts_shown > 0 && drawn.hidden_in_frame == 0;
+		printf("%s: preview: no part of the buildings left undrawn has a vertex in the frame: %s\n",
+			all_shown ? "PASS" : "FAIL", city_views[i].name);
+		failed = failed || !all_shown;
 	}
 	city_mesh_free(&scene.city.mesh);
 	clouds_cube_free(&scene.cube);

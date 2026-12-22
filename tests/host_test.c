@@ -1370,6 +1370,42 @@ static void check_city_near(void)
 }
 
 
+static void check_city_view(void)
+{
+	// A tile on the equator, seen straight down from a kilometre over its middle by a view that takes in 500 m of
+	// the ground each way: east is to its right and north up.
+	const double eye[3] = { 0.0, 0.0, 1.0 + 1000.0 / CITY_EARTH_RADIUS_M };
+	float place[CITY_PLACE_CONSTANTS];
+	city_place(0.0, 0.0, eye, 0.0, 0.0, 1.0f, place);
+	const float down[3] = { 0.0f, 0.0f, -1.0f };
+	const float away[3] = { 0.0f, 0.0f, 1.0f };
+	const float east[3] = { 1.0f, 0.0f, 0.0f };
+	const float north[3] = { 0.0f, 1.0f, 0.0f };
+	const CityPart under = { .west_m = -50.0f, .south_m = -50.0f, .east_m = 50.0f, .north_m = 50.0f, .top_m = 20.0f };
+	const CityPart far_east = { .west_m = 900.0f, .south_m = -50.0f, .east_m = 1000.0f, .north_m = 50.0f, .top_m = 20.0f };
+	const CityPart far_south = {
+		.west_m = -50.0f, .south_m = -1000.0f, .east_m = 50.0f, .north_m = -900.0f, .top_m = 20.0f,
+	};
+	const CityPart on_edge = { .west_m = 450.0f, .south_m = -50.0f, .east_m = 560.0f, .north_m = 50.0f, .top_m = 20.0f };
+	// A kilometre east, a low block and a tower nearly as high as the camera, for a view that looks level.
+	const CityPart low = { .west_m = 1000.0f, .south_m = -50.0f, .east_m = 1100.0f, .north_m = 50.0f, .top_m = 20.0f };
+	const CityPart tall = { .west_m = 1000.0f, .south_m = -50.0f, .east_m = 1100.0f, .north_m = 50.0f, .top_m = 950.0f };
+	const float south[3] = { 0.0f, -1.0f, 0.0f };
+	check("city view: a part under the camera shows", city_part_shows(&under, place, down, east, north, 0.5f, 0.5f));
+	check("city view: and doesn't to a view turned the other way",
+		!city_part_shows(&under, place, away, east, north, 0.5f, 0.5f));
+	check("city view: a part past the view's east edge, or past its south edge, doesn't show",
+		!city_part_shows(&far_east, place, down, east, north, 0.5f, 0.5f) &&
+		!city_part_shows(&far_south, place, down, east, north, 0.5f, 0.5f));
+	check("city view: a wider view shows it", city_part_shows(&far_east, place, down, east, north, 1.2f, 0.5f));
+	check("city view: a part across the edge shows", city_part_shows(&on_edge, place, down, east, north, 0.5f, 0.5f));
+	// Looking east, south is to the right and away from the Earth's middle is up: the view takes in a hundred
+	// metres over and under its own height at a kilometre.
+	check("city view: a view that looks level from high up shows a tower that reaches it, and not a low block",
+		city_part_shows(&tall, place, east, south, away, 0.5f, 0.1f) &&
+		!city_part_shows(&low, place, east, south, away, 0.5f, 0.1f));
+}
+
 static void check_city_sample(void)
 {
 	// A tile as OpenFreeMap sent it on 22 December 2026, gzipped as it came: the middle of Vienna, column 8937,
@@ -1434,6 +1470,15 @@ static void check_city_sample(void)
 	}
 	check("city: every vertex of it lies in the tile or just past its edges, from the ground to the tallest roof",
 		within && fabs(highest / CITY_UNITS_PER_METRE - (double)mesh.tallest_m) < 0.2);
+	// Its parts are each of one corner of the tile, so a view of a street needs few of them.
+	double boxes_m2 = 0.0;
+	for (uint32_t p = 0; p < mesh.part_count; p++)
+		boxes_m2 += ((double)mesh.parts[p].east_m - (double)mesh.parts[p].west_m) *
+			((double)mesh.parts[p].north_m - (double)mesh.parts[p].south_m);
+	const double share = boxes_m2 / (double)mesh.part_count / (width_m * width_m);
+	app_log("city: the box about a part of it is %.0f%% of the tile on average", share * 100.0);
+	check("city: a part of it holds neighbours: the box about one is a third of the tile at most, on average",
+		mesh.part_count > 1 && share <= 0.33);
 	city_mesh_free(&mesh);
 }
 
@@ -1453,6 +1498,7 @@ int main(void)
 	check_clouds();
 	check_city();
 	check_city_near();
+	check_city_view();
 	check_city_sample();
 	check_files();
 	app_log_checks();
