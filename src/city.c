@@ -981,3 +981,55 @@ bool city_tiles_base(const char *json, size_t size_bytes, char base[CITY_BASE_MA
 	}
 	return false;
 }
+
+void city_place(double tile_lat, double tile_lon, const double eye[3], double near_lat, double near_lon,
+	float stands, float constants[CITY_PLACE_CONSTANTS])
+{
+	const double sin_lat = sin(tile_lat);
+	const double cos_lat = cos(tile_lat);
+	const double sin_lon = sin(tile_lon);
+	const double cos_lon = cos(tile_lon);
+	// Earth radii to one of the mesh's units, and the units to a radian along the ground.
+	const double per_radian = (double)CITY_UNITS_PER_METRE * CITY_EARTH_RADIUS_M;
+	const float unit = (float)(1.0 / per_radian);
+	const float sink_over = (float)((CITY_NEAR_M - CITY_SINK_FROM_M) * CITY_UNITS_PER_METRE);
+	const float place[CITY_PLACE_CONSTANTS] = {
+		// The middle from the camera, and Earth radii to a unit.
+		(float)(cos_lat * sin_lon - eye[0]), (float)(sin_lat - eye[1]), (float)(cos_lat * cos_lon - eye[2]), unit,
+		// East there, and how much of their height the buildings stand at.
+		(float)cos_lon, 0.0f, (float)-sin_lon, stands,
+		// North, and metres to a unit.
+		(float)(-sin_lat * sin_lon), (float)cos_lat, (float)(-sin_lat * cos_lon), 1.0f / (float)CITY_UNITS_PER_METRE,
+		// Up, and how far the round ground has fallen away from the flat mesh, in units, a unit squared from the
+		// middle: the square of the way there over twice the radius.
+		(float)(cos_lat * sin_lon), (float)sin_lat, (float)(cos_lat * cos_lon), unit * 0.5f,
+		// The place looked at, east and north of the middle in units, and the ring the buildings sink over.
+		(float)((near_lon - tile_lon) * cos_lat * per_radian), (float)((near_lat - tile_lat) * per_radian),
+		(float)(CITY_SINK_FROM_M * CITY_UNITS_PER_METRE), 1.0f / sink_over,
+	};
+	memcpy(constants, place, sizeof place);
+}
+
+// 0 below `low`, 1 above `high`, and smoothly between.
+static float eased(float low, float high, float x)
+{
+	const float t = fminf(fmaxf((x - low) / (high - low), 0.0f), 1.0f);
+	return t * t * (3.0f - 2.0f * t);
+}
+
+void city_light(double near_lat, double near_lon, const float sun[3], float constants[CITY_LIGHT_CONSTANTS])
+{
+	const float ground[3] = {
+		(float)(cos(near_lat) * sin(near_lon)), (float)sin(near_lat), (float)(cos(near_lat) * cos(near_lon)) };
+	// The sun's height there decides the daylight, as the ground's shader has it (src/shaders/globe.frag), and a
+	// low sun's light is red.
+	const float height = ground[0] * sun[0] + ground[1] * sun[1] + ground[2] * sun[2];
+	const float daylight = eased(-0.10f, 0.22f, height);
+	const float dusk = eased(-0.10f, 0.02f, height) * (1.0f - eased(0.02f, 0.30f, height));
+	const float light[CITY_LIGHT_CONSTANTS] = {
+		sun[0], sun[1], sun[2], daylight,
+		ground[0], ground[1], ground[2], 1.0f - daylight,
+		1.0f, 1.0f - 0.38f * dusk, 1.0f - 0.62f * dusk, (float)(CITY_EARTH_RADIUS_M / CITY_WINDOWS_TO_M),
+	};
+	memcpy(constants, light, sizeof light);
+}

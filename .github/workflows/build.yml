@@ -206,15 +206,17 @@ jobs:
       - name: Draw the previews
         run: |
           # Nothing here can run the app, so this machine draws a few frames with the app's own pixel shaders,
-          # compiled as C++ (tests/preview.cc): how the clouds, the ground and the air look, seen before the
-          # console shows it. The release publishes them, and mac/previews.sh fetches them.
+          # compiled as C++ (tests/preview.cc): how the clouds, the ground, the air and the buildings look, seen
+          # before the console shows it, and whether the buildings' vertex shader puts them where they are.
+          # The release publishes them, and mac/previews.sh fetches them.
           set -euo pipefail
           work="$RUNNER_TEMP/preview"
           mkdir -p "$work" "$RUNNER_TEMP/previews"
-          for name in atmo cloud globe over; do
+          for name in atmo city cloud globe over; do
             sed 1d "src/shaders/$name.frag" > "$work/$name.frag.h"
           done
-          for name in app_log camera clouds image sun; do
+          sed 1d src/shaders/city.vert > "$work/city.vert.h"
+          for name in app_log camera city clouds gzip image sun; do
             cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb -c "src/$name.c" -o "$work/$name.o"
           done
           c++ -std=gnu++20 -O2 -fopenmp -I"$work" -isystem third_party/stb tests/preview.cc "$work"/*.o \

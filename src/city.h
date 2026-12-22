@@ -108,4 +108,26 @@ uint32_t city_tiles_near(double lat, double lon, double radius_m, uint32_t *keys
 // it, so nothing a server says sends the app's requests anywhere else.
 bool city_tiles_base(const char *json, size_t size_bytes, char base[CITY_BASE_MAX]);
 
+
+enum {
+	// The floats city.vert takes after its matrix, five vec4, and those city.frag takes, three.
+	CITY_PLACE_CONSTANTS = 20,
+	CITY_LIGHT_CONSTANTS = 12,
+};
+// The tiles within this of the place the camera looks at are asked for, metres, and within it the buildings sink
+// into the ground from this far out, so the last of them are no higher than the ground past them, which has none.
+#define CITY_NEAR_M 2600.0
+#define CITY_SINK_FROM_M 1900.0
+// Windows show to this far from the camera, metres to a pixel of a frame 720 high being then a third of one.
+#define CITY_WINDOWS_TO_M 1100.0
+// What src/shaders/city.vert is given for a tile after its matrix: where the tile's middle, radians, is from the
+// camera, whose place on the unit sphere `eye` is, in doubles, as close to the ground a float of either has too few
+// digits for their difference; the ground's axes there; the place the camera looks at, radians, about which the
+// buildings stand; and how much of their height they stand at, 0 to 1.
+void city_place(double tile_lat, double tile_lon, const double eye[3], double near_lat, double near_lon,
+	float stands, float constants[CITY_PLACE_CONSTANTS]);
+// What src/shaders/city.frag is given: the light at the place the camera looks at, radians, for the unit vector to
+// the sun, the same on all the buildings about it.
+void city_light(double near_lat, double near_lon, const float sun[3], float constants[CITY_LIGHT_CONSTANTS]);
+
 #endif

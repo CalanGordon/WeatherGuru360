@@ -1,12 +1,15 @@
 // Draws frames of the globe on GitHub's machine with the app's own pixel shaders, compiled here as C++, and writes
 // them as JPEGs, which the build publishes beside the .xex (mac/previews.sh fetches them). Nothing can run the app
 // but the console, so this is how a change to how the clouds, the ground or the air look is seen before it goes
-// there. It is a stand-in for the GPU, not a test: it draws the ground as a plain sphere under the day map, with no
-// tiles, stars or text, and it knows nothing of what xost makes of a shader.
+// there. It is a stand-in for the GPU: it draws the ground as a plain sphere under the day map, with no tiles,
+// stars or text, and it knows nothing of what xost makes of a shader. The buildings it draws as the console
+// does, a tile of them (tests/osm_sample.pbf.gz) through city.vert and city.frag, and there it is a test
+// too: it fails if city.vert puts a vertex anywhere but where the sphere has its place.
 //
-//   sed 1d src/shaders/cloud.frag > cloud.frag.h   (and atmo, globe and over: each without its #version line)
-//   c++ -std=gnu++20 -O2 -fopenmp -I. -isystem third_party/stb tests/preview.cc app_log.o camera.o clouds.o image.o
-//     sun.o stb_impl.o -o preview && ./preview out
+//   sed 1d src/shaders/cloud.frag > cloud.frag.h   (and atmo, globe, over and city, and city.vert as
+//     city.vert.h: each without its #version line)
+//   c++ -std=gnu++20 -O2 -fopenmp -I. -isystem third_party/stb tests/preview.cc app_log.o camera.o city.o
+//     clouds.o gzip.o image.o sun.o stb_impl.o -o preview && ./preview out
 // It reads the maps from assets/ and tests/, so it runs from the repository's root.
 
 // The C headers the app's own headers ask for come first, outside the extern "C" below.
@@ -26,7 +29,9 @@
 
 extern "C" {
 #include "../src/camera.h"
+#include "../src/city.h"
 #include "../src/clouds.h"
+#include "../src/gzip.h"
 #include "../src/image.h"
 #include "../src/sun.h"
 #include "stb_image_write.h"
@@ -141,6 +146,19 @@ inline vec3 &operator*=(vec3 &a, float s) { return a = a * s; }
 inline vec4 operator+(vec4 a, vec4 b) { return vec4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w); }
 inline vec4 operator-(vec4 a, vec4 b) { return vec4(a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w); }
 inline vec4 operator*(vec4 a, float s) { return vec4(a.x * s, a.y * s, a.z * s, a.w * s); }
+inline vec2 operator+(vec2 a, float s) { return vec2(a.x + s, a.y + s); }
+
+// A matrix as GLSL reads one from constants: a column after another.
+struct mat4 {
+	float m[16];
+};
+inline vec4 operator*(const mat4 &a, vec4 v)
+{
+	return vec4(a.m[0] * v.x + a.m[4] * v.y + a.m[8] * v.z + a.m[12] * v.w,
+		a.m[1] * v.x + a.m[5] * v.y + a.m[9] * v.z + a.m[13] * v.w,
+		a.m[2] * v.x + a.m[6] * v.y + a.m[10] * v.z + a.m[14] * v.w,
+		a.m[3] * v.x + a.m[7] * v.y + a.m[11] * v.z + a.m[15] * v.w);
+}
 
 inline float sqrt(float x) { return std::sqrt(x); }
 inline float exp(float x) { return std::exp(x); }
@@ -149,6 +167,8 @@ inline float pow(float x, float y) { return std::pow(x, y); }
 inline float abs(float x) { return std::fabs(x); }
 inline float floor(float x) { return std::floor(x); }
 inline float fract(float x) { return x - std::floor(x); }
+inline vec2 floor(vec2 a) { return vec2(std::floor(a.x), std::floor(a.y)); }
+inline vec2 fract(vec2 a) { return vec2(a.x - std::floor(a.x), a.y - std::floor(a.y)); }
 inline float max(float a, float b) { return a > b ? a : b; }
 inline float min(float a, float b) { return a < b ? a : b; }
 inline float clamp(float x, float low, float high) { return x < low ? low : x > high ? high : x; }
@@ -289,6 +309,8 @@ inline vec4 texture(const sampler3D &sampler, vec3 place)
 
 // The pixel being drawn, as a shader reads it; each thread draws its own.
 thread_local vec4 gl_FragCoord;
+// And where a vertex shader puts its vertex.
+thread_local vec4 gl_Position;
 
 // A shader's inputs, outputs, textures and constants become a thread's own variables, and its block of constants a
 // struct, so each file below is C++ as it stands, less its #version line.
@@ -308,6 +330,12 @@ namespace atmo_frag {
 }
 namespace over_frag {
 #include "over.frag.h"
+}
+namespace city_vert {
+#include "city.vert.h"
+}
+namespace city_frag {
+#include "city.frag.h"
 }
 
 #undef layout
@@ -381,6 +409,198 @@ static void write_bytes(void *context, void *data, int size)
 	fwrite(data, 1, (size_t)size, (FILE *)context);
 }
 
+
+// The buildings of one tile, as the app makes them of the server's answer (src/city.c): the sample the build's
+// checks use, the middle of Vienna.
+struct City {
+	CityMesh mesh;
+	// The tile's middle, radians.
+	double lat;
+	double lon;
+};
+
+// What comes of drawing them: how far, in pixels, the worst of the vertices in the frame is from where the sphere
+// has its place, how many were in it, and the share of the frame the buildings cover.
+struct CityDrawn {
+	double worst_pixels;
+	uint32_t in_frame;
+	double cover;
+};
+
+// A corner of a triangle as city.vert leaves it.
+struct Corner {
+	vec4 clip;
+	vec4 look;
+	vec3 normal;
+	vec3 from_eye;
+};
+
+static Corner between(const Corner &a, const Corner &b, float t)
+{
+	Corner c;
+	c.clip = a.clip + (b.clip - a.clip) * t;
+	c.look = a.look + (b.look - a.look) * t;
+	c.normal = a.normal + (b.normal - a.normal) * t;
+	c.from_eye = a.from_eye + (b.from_eye - a.from_eye) * t;
+	return c;
+}
+
+// Draws the triangle's part in rows row_from to row_to with city.frag, where it is no further than what `depth`
+// holds, as the console's depth test has it; neither side of it is left out, as on the console.
+static void fill(const Corner corner[3], uint32_t row_from, uint32_t row_to, std::vector<vec3> &colour,
+	std::vector<float> &depth)
+{
+	float x[3];
+	float y[3];
+	float z[3];
+	float over_w[3];
+	for (int i = 0; i < 3; i++) {
+		over_w[i] = 1.0f / corner[i].clip.w;
+		x[i] = (corner[i].clip.x * over_w[i] * 0.5f + 0.5f) * (float)WIDTH;
+		y[i] = (0.5f - corner[i].clip.y * over_w[i] * 0.5f) * (float)HEIGHT;
+		z[i] = corner[i].clip.z * over_w[i];
+	}
+	const float area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+	if (std::fabs(area) < 1e-6f)
+		return;
+	const float left = std::fmin(x[0], std::fmin(x[1], x[2]));
+	const float right = std::fmax(x[0], std::fmax(x[1], x[2]));
+	const float top = std::fmin(y[0], std::fmin(y[1], y[2]));
+	const float bottom = std::fmax(y[0], std::fmax(y[1], y[2]));
+	if (right < 0.0f || left >= (float)WIDTH || bottom < (float)row_from || top >= (float)row_to)
+		return;
+	const uint32_t x_from = (uint32_t)std::fmax(std::floor(left), 0.0f);
+	const uint32_t x_to = (uint32_t)std::fmin(std::ceil(right) + 1.0f, (float)WIDTH);
+	const uint32_t y_from = (uint32_t)std::fmax(std::floor(top), (float)row_from);
+	const uint32_t y_to = (uint32_t)std::fmin(std::ceil(bottom) + 1.0f, (float)row_to);
+	using namespace glsl::city_frag;
+	for (uint32_t row = y_from; row < y_to; row++) {
+		for (uint32_t column = x_from; column < x_to; column++) {
+			const float px = (float)column + 0.5f;
+			const float py = (float)row + 0.5f;
+			// How much of each corner the pixel's middle has, none of them less than nothing inside the triangle.
+			const float b0 = ((x[1] - px) * (y[2] - py) - (x[2] - px) * (y[1] - py)) / area;
+			const float b1 = ((x[2] - px) * (y[0] - py) - (x[0] - px) * (y[2] - py)) / area;
+			const float b2 = 1.0f - b0 - b1;
+			if (b0 < 0.0f || b1 < 0.0f || b2 < 0.0f)
+				continue;
+			const size_t at = (size_t)row * WIDTH + column;
+			const float far = b0 * z[0] + b1 * z[1] + b2 * z[2];
+			if (far > depth[at])
+				continue;
+			// What the shader is given runs straight across the triangle in space, not across the frame.
+			const float q0 = b0 * over_w[0];
+			const float q1 = b1 * over_w[1];
+			const float q2 = b2 * over_w[2];
+			const float q = 1.0f / (q0 + q1 + q2);
+			v_look = (corner[0].look * q0 + corner[1].look * q1 + corner[2].look * q2) * q;
+			v_normal = (corner[0].normal * q0 + corner[1].normal * q1 + corner[2].normal * q2) * q;
+			v_from_eye = (corner[0].from_eye * q0 + corner[1].from_eye * q1 + corner[2].from_eye * q2) * q;
+			glsl::city_frag::main();
+			depth[at] = far;
+			colour[at] = vec3(o_color.r, o_color.g, o_color.b);
+		}
+	}
+}
+
+// Draws the tile's buildings as the console does: city.vert for every vertex, with the constants src/city.c makes
+// for the app, each triangle cut at the near plane, and city.frag for every pixel of it that is nearest. `depth`
+// is left under 2 where a building is.
+static CityDrawn draw_city(const City &city, const Camera &camera, Vec3 sun, std::vector<vec3> &colour,
+	std::vector<float> &depth)
+{
+	const CityMesh &mesh = city.mesh;
+	float place[CITY_PLACE_CONSTANTS];
+	city_place(city.lat, city.lon, camera.eye_exact, camera.lat, camera.lon, 1.0f, place);
+	float light[CITY_LIGHT_CONSTANTS];
+	const float to_sun[3] = { sun.x, sun.y, sun.z };
+	city_light(camera.lat, camera.lon, to_sun, light);
+
+	CityDrawn drawn = { 0.0, 0, 0.0 };
+	std::vector<Corner> corners(mesh.vertex_count);
+	{
+		using namespace glsl::city_vert;
+		static_assert(sizeof pc == sizeof camera.ground_projection.m + sizeof place, "city.vert's constants");
+		memcpy(&pc, camera.ground_projection.m, sizeof camera.ground_projection.m);
+		memcpy((char *)&pc + sizeof camera.ground_projection.m, place, sizeof place);
+		const float *const m = camera.ground_projection.m;
+		for (uint32_t i = 0; i < mesh.vertex_count; i++) {
+			// As the console unpacks a vertex: four signed 16-bit numbers, then four signed bytes as -1 to 1.
+			const uint32_t *const words = mesh.vertices + (size_t)i * CITY_VERTEX_WORDS;
+			const float east = (float)(int16_t)(words[0] & 0xFFFFu);
+			const float north = (float)(int16_t)(words[0] >> 16);
+			const float up = (float)(int16_t)(words[1] & 0xFFFFu);
+			a_place = vec4(east, north, up, (float)(int16_t)(words[1] >> 16));
+			a_face = vec4((float)(int8_t)(words[2] & 0xFFu) / 127.0f, (float)(int8_t)((words[2] >> 8) & 0xFFu) / 127.0f,
+				(float)(int8_t)((words[2] >> 16) & 0xFFu) / 127.0f, (float)(int8_t)(words[2] >> 24) / 127.0f);
+			glsl::city_vert::main();
+			corners[i].clip = glsl::gl_Position;
+			corners[i].look = v_look;
+			corners[i].normal = v_normal;
+			corners[i].from_eye = v_from_eye;
+
+			// Where the sphere has that place, worked out another way, in doubles: so many metres north and east of
+			// the tile's middle as latitude and longitude, and so many up as a longer radius.
+			const double per_metre = 1.0 / ((double)CITY_UNITS_PER_METRE * CITY_EARTH_RADIUS_M);
+			const double lat = city.lat + (double)north * per_metre;
+			const double lon = city.lon + (double)east * per_metre / cos(city.lat);
+			const double radius = 1.0 + (double)up * per_metre;
+			const double from_eye[3] = {
+				radius * cos(lat) * sin(lon) - camera.eye_exact[0],
+				radius * sin(lat) - camera.eye_exact[1],
+				radius * cos(lat) * cos(lon) - camera.eye_exact[2],
+			};
+			const double clip_x = m[0] * from_eye[0] + m[4] * from_eye[1] + m[8] * from_eye[2] + m[12];
+			const double clip_y = m[1] * from_eye[0] + m[5] * from_eye[1] + m[9] * from_eye[2] + m[13];
+			const double clip_w = m[3] * from_eye[0] + m[7] * from_eye[1] + m[11] * from_eye[2] + m[15];
+			if (clip_w <= 0.0 || std::fabs(clip_x) > clip_w || std::fabs(clip_y) > clip_w)
+				continue;
+			const double across = ((double)glsl::gl_Position.x / (double)glsl::gl_Position.w - clip_x / clip_w) *
+				0.5 * (double)WIDTH;
+			const double down = ((double)glsl::gl_Position.y / (double)glsl::gl_Position.w - clip_y / clip_w) *
+				0.5 * (double)HEIGHT;
+			const double off = sqrt(across * across + down * down);
+			// A vertex the shader puts nowhere at all counts as far off, not as none.
+			if (!(off <= drawn.worst_pixels))
+				drawn.worst_pixels = off == off ? off : 1e9;
+			drawn.in_frame++;
+		}
+	}
+
+	// Each thread draws a band of rows, of every triangle, so no two write the same pixel.
+	const int32_t bands = 24;
+#pragma omp parallel for schedule(dynamic, 1)
+	for (int32_t band = 0; band < bands; band++) {
+		memcpy(&glsl::city_frag::pc, light, sizeof light);
+		const uint32_t row_from = (uint32_t)band * HEIGHT / (uint32_t)bands;
+		const uint32_t row_to = ((uint32_t)band + 1) * HEIGHT / (uint32_t)bands;
+		for (uint32_t i = 0; i + 2 < mesh.index_count; i += 3) {
+			const Corner *const triangle[3] = {
+				&corners[mesh.indices[i]], &corners[mesh.indices[i + 1]], &corners[mesh.indices[i + 2]] };
+			// What is nearer than the near plane is cut off: a triangle becomes none, one or two.
+			Corner kept[4];
+			int count = 0;
+			for (int k = 0; k < 3; k++) {
+				const Corner &a = *triangle[k];
+				const Corner &b = *triangle[(k + 1) % 3];
+				if (a.clip.z >= 0.0f)
+					kept[count++] = a;
+				if ((a.clip.z >= 0.0f) != (b.clip.z >= 0.0f))
+					kept[count++] = between(a, b, a.clip.z / (a.clip.z - b.clip.z));
+			}
+			for (int k = 1; k + 1 < count; k++) {
+				const Corner fan[3] = { kept[0], kept[k], kept[k + 1] };
+				fill(fan, row_from, row_to, colour, depth);
+			}
+		}
+	}
+	size_t covered = 0;
+	for (size_t i = 0; i < depth.size(); i++)
+		covered += depth[i] < 2.0f;
+	drawn.cover = (double)covered / (double)depth.size();
+	return drawn;
+}
+
 struct View {
 	const char *name;
 	// Where the camera looks, in degrees, from how far, in Earth radii, tipped up and turned by how many degrees.
@@ -391,6 +611,8 @@ struct View {
 	float heading;
 	// The moment, as hours after 2026 December 22, 12:00 UTC, when the sun is over longitude 0.
 	float hours;
+	// Whether it is over the buildings' tile, low enough to show them.
+	bool city;
 };
 
 struct Scene {
@@ -399,6 +621,7 @@ struct Scene {
 	std::vector<Level> none;
 	CloudsCube cube;
 	std::vector<uint8_t> noise;
+	City city;
 };
 
 static vec3 to_glsl(Vec3 v)
@@ -415,7 +638,7 @@ static float level_for(const Camera &camera, float texels_round, float frame_hei
 	return fmaxf(log2f(pixel / texel), 0.0f);
 }
 
-static void draw(const Scene &scene, const View &view, const char *path)
+static CityDrawn draw(const Scene &scene, const View &view, const char *path)
 {
 	Camera camera = {};
 	camera.lat = view.lat * APP_DEGREES;
@@ -476,6 +699,17 @@ static void draw(const Scene &scene, const View &view, const char *path)
 			clouds_picture[0].texels[i * 4 + (size_t)c] = (uint8_t)(glsl::clamp(channels[c], 0.0f, 1.0f) * 255.0f + 0.5f);
 	}
 
+	// The buildings, into a frame of their own, which goes under the clouds or over them as on the console.
+	std::vector<vec3> city_colour;
+	std::vector<float> city_depth;
+	CityDrawn city_drawn = { 0.0, 0, 0.0 };
+	if (view.city) {
+		city_colour.resize((size_t)WIDTH * HEIGHT);
+		city_depth.assign((size_t)WIDTH * HEIGHT, 2.0f);
+		city_drawn = draw_city(scene.city, camera, sun, city_colour, city_depth);
+	}
+	const bool under_clouds = camera.height < layer.base;
+
 	std::vector<uint8_t> frame((size_t)WIDTH * HEIGHT * 3);
 #pragma omp parallel for schedule(dynamic, 8)
 	for (int32_t y = 0; y < (int32_t)HEIGHT; y++) {
@@ -528,6 +762,9 @@ static void draw(const Scene &scene, const View &view, const char *path)
 				glsl::globe_frag::main();
 				colour = o_color.rgb;
 			}
+			const size_t at = (size_t)y * WIDTH + x;
+			if (view.city && !under_clouds && city_depth[at] < 2.0f)
+				colour = city_colour[at];
 			{
 				// The clouds over it: their colour is already multiplied by their cover.
 				using namespace glsl::over_frag;
@@ -535,6 +772,8 @@ static void draw(const Scene &scene, const View &view, const char *path)
 				glsl::over_frag::main();
 				colour = colour * (1.0f - o_color.a) + o_color.rgb;
 			}
+			if (view.city && under_clouds && city_depth[at] < 2.0f)
+				colour = city_colour[at];
 			{
 				using namespace glsl::atmo_frag;
 				v_ray = ray;
@@ -554,9 +793,14 @@ static void draw(const Scene &scene, const View &view, const char *path)
 		exit(1);
 	}
 	fclose(file);
-	printf("%s: %s, %.0f km up, the layer %.1f to %.1f km, the clouds cover %.0f%% of the frame\n", path, view.name,
+	printf("%s: %s, %.1f km up, the layer %.1f to %.1f km, the clouds cover %.0f%% of the frame\n", path, view.name,
 		(double)camera.height * 6371.0, (double)layer.base * 6371.0, (double)layer.top * 6371.0,
 		cover_sum / (double)clouds.size() * 100.0);
+	if (view.city)
+		printf("%s: the buildings cover %.0f%% of the frame, %u of their vertices in it, the worst %.2f pixels "
+			"from its place on the sphere\n",
+			path, city_drawn.cover * 100.0, (unsigned)city_drawn.in_frame, city_drawn.worst_pixels);
+	return city_drawn;
 }
 
 int main(int argc, char **argv)
@@ -588,6 +832,22 @@ int main(int argc, char **argv)
 	scene.noise.resize((size_t)CLOUDS_NOISE_SIZE * CLOUDS_NOISE_SIZE * CLOUDS_NOISE_SIZE);
 	clouds_noise(scene.noise.data());
 
+	// The buildings: the tile of them the build's checks use, made into a mesh as the app makes one.
+	enum { SAMPLE_X = 8937, SAMPLE_Y = 5681 };
+	const std::vector<uint8_t> packed = read_file("tests/osm_sample.pbf.gz");
+	uint8_t *tile = NULL;
+	size_t tile_bytes = 0;
+	char why[CITY_WHY_MAX] = "";
+	if (packed.empty() || !gzip_unpack(packed.data(), packed.size(), &tile, &tile_bytes) ||
+		!city_mesh_make(&scene.city.mesh, tile, tile_bytes, SAMPLE_X, SAMPLE_Y, why) ||
+		scene.city.mesh.vertex_count == 0) {
+		fprintf(stderr, "preview: tests/osm_sample.pbf.gz made no buildings: %s\n", why);
+		return 1;
+	}
+	free(tile);
+	double width_m = 0.0;
+	city_tile_middle(SAMPLE_X, SAMPLE_Y, &scene.city.lat, &scene.city.lon, &width_m);
+
 	static const View views[] = {
 		{ "the whole Earth at noon over Africa", 5.0f, 15.0f, 2.3f, 0.0f, 0.0f, 0.0f },
 		{ "the day's edge over the Atlantic", -20.0f, -75.0f, 0.9f, 0.0f, 0.0f, 0.0f },
@@ -605,6 +865,31 @@ int main(int argc, char **argv)
 		snprintf(path, sizeof path, "%s/preview_%u.jpg", folder, (unsigned)i);
 		draw(scene, views[i], path);
 	}
+	// Over the buildings' tile, from as low as the app shows them.
+	const float city_lat = (float)(scene.city.lat * 180.0 / 3.14159265358979323846);
+	const float city_lon = (float)(scene.city.lon * 180.0 / 3.14159265358979323846);
+	const float metre = 1.0f / (float)CITY_EARTH_RADIUS_M;
+	const View city_views[] = {
+		{ "Vienna's middle from 1,500 m, tipped, at noon", city_lat, city_lon, 1500.0f * metre, 55.0f, 30.0f, -1.0f,
+			true },
+		{ "over Vienna's roofs from 400 m, the afternoon sun behind", city_lat, city_lon, 400.0f * metre, 74.0f,
+			45.0f, 1.5f, true },
+		{ "Vienna at night from 900 m", city_lat, city_lon, 900.0f * metre, 62.0f, 120.0f, 8.0f, true },
+		{ "Vienna's middle from 3 km, straight down", city_lat, city_lon, 3000.0f * metre, 0.0f, 0.0f, -1.0f, true },
+	};
+	bool failed = false;
+	for (size_t i = 0; i < sizeof city_views / sizeof city_views[0]; i++) {
+		char path[512];
+		snprintf(path, sizeof path, "%s/preview_%u.jpg", folder, (unsigned)(i + sizeof views / sizeof views[0]));
+		const CityDrawn drawn = draw(scene, city_views[i], path);
+		// The one thing here that is a test: city.vert, with the constants the app gives it, puts every vertex where
+		// the sphere has its place, and the tile's buildings are in the frame.
+		const bool placed = drawn.in_frame > 1000 && drawn.worst_pixels < 1.0 && drawn.cover > 0.02;
+		printf("%s: preview: city.vert puts the buildings where the sphere has them, to a pixel: %s\n",
+			placed ? "PASS" : "FAIL", city_views[i].name);
+		failed = failed || !placed;
+	}
+	city_mesh_free(&scene.city.mesh);
 	clouds_cube_free(&scene.cube);
-	return 0;
+	return failed ? 1 : 0;
 }

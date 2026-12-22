@@ -24,21 +24,15 @@ _Static_assert(BLOCK_BYTES % PAGE_BYTES == 0, "a block of the buildings' memory 
 _Static_assert(CITY_PART_VERTICES <= 65536, "a part's indices are written as 16 bits each");
 _Static_assert(CITY_PART_INDICES <= 65535 && BLOCK_INDICES_BYTES % 4 == 0, "xsdk draws a part's indices at once");
 _Static_assert(CITY_BLOCKS <= 256, "a slot names a block in 8 bits");
-_Static_assert(CITY_VERT_PUSH_REGISTERS == 9, "city.vert's push constants are one mat4 and five vec4");
-_Static_assert(CITY_FRAG_PUSH_REGISTERS == 3, "city.frag's push constants are three vec4");
+_Static_assert(CITY_VERT_PUSH_REGISTERS * 4 == 16 + CITY_PLACE_CONSTANTS, "city.vert takes a mat4 and five vec4");
+_Static_assert(CITY_FRAG_PUSH_REGISTERS * 4 == CITY_LIGHT_CONSTANTS, "city.frag takes three vec4");
 
 // Buildings show from under this height of the camera above the place it looks at, in Earth radii, 6 km, and
 // stand whole from under 5 km.
 static const float SHOWN_UNDER = 6000.0f / (float)CITY_EARTH_RADIUS_M;
 static const float WHOLE_UNDER = 5000.0f / (float)CITY_EARTH_RADIUS_M;
-// The tiles within this of the place looked at are asked for, metres, and within it the buildings sink into the
-// ground from this far out, so the last of them are no higher than the ground past them, which has none.
-static const double NEAR_M = 2600.0;
-static const float SINK_FROM_M = 1900.0f;
 // A mesh's buildings take this long to rise.
 static const float RISE_SECONDS = 0.9f;
-// Windows show to this far from the camera, metres to a pixel of a frame 720 high being then a third of one.
-static const float WINDOWS_TO_M = 1100.0f;
 
 // The vertex shader's inputs, by location: 0 a position, 2 the first texture coordinates (src/city.h has the
 // words).
@@ -311,7 +305,7 @@ void city_draw_prepare(CityDraw *city, const Camera *camera, float now)
 	city->near_lon = camera->lon;
 	uint32_t nearby[CITY_NEAR_MAX];
 	const uint32_t near_count =
-		city->shown > 0.0f ? city_tiles_near(city->near_lat, city->near_lon, NEAR_M, nearby, CITY_NEAR_MAX) : 0;
+		city->shown > 0.0f ? city_tiles_near(city->near_lat, city->near_lon, CITY_NEAR_M, nearby, CITY_NEAR_MAX) : 0;
 	for (uint32_t i = 0; i < CITY_SLOTS; i++) {
 		CitySlot *const slot = &city->slots[i];
 		slot->wanted = false;
@@ -361,20 +355,8 @@ void city_draw(CityDraw *city, const Camera *camera, Vec3 sun)
 	city->triangles_drawn = 0;
 	if (!city_draw_any(city))
 		return;
-	// The light is the same on all of them: the sun's height at the place looked at, as the ground's shader has
-	// it (src/shaders/globe.frag).
-	const Vec3 ground = sphere_point((float)city->near_lat, (float)city->near_lon);
-	const float height = vec3_dot(ground, sun);
-	const float day = fminf(fmaxf((height + 0.10f) / 0.32f, 0.0f), 1.0f);
-	const float daylight = day * day * (3.0f - 2.0f * day);
-	const float rising = fminf(fmaxf((height + 0.10f) / 0.12f, 0.0f), 1.0f);
-	const float risen = fminf(fmaxf((height - 0.02f) / 0.28f, 0.0f), 1.0f);
-	const float dusk = rising * rising * (3.0f - 2.0f * rising) * (1.0f - risen * risen * (3.0f - 2.0f * risen));
-	const float pixel_constants[CITY_FRAG_PUSH_REGISTERS * 4] = {
-		sun.x, sun.y, sun.z, daylight,
-		ground.x, ground.y, ground.z, 1.0f - daylight,
-		1.0f, 1.0f - 0.38f * dusk, 1.0f - 0.62f * dusk, (float)CITY_EARTH_RADIUS_M / WINDOWS_TO_M,
-	};
+	float pixel_constants[CITY_LIGHT_CONSTANTS];
+	city_light(city->near_lat, city->near_lon, (const float[3]){ sun.x, sun.y, sun.z }, pixel_constants);
 	xsdk_gpu_set_blend(&city->opaque);
 	xsdk_gpu_set_depth_stencil(&city->depth_on);
 	xsdk_gpu_set_shaders(&city->vertex, &city->pixel);
@@ -382,28 +364,17 @@ void city_draw(CityDraw *city, const Camera *camera, Vec3 sun)
 	xsdk_built_shader_set_literals(&city_frag);
 	xsdk_gpu_set_pixel_constants(CITY_FRAG_PUSH, pixel_constants, CITY_FRAG_PUSH_REGISTERS);
 
-	const float units = 1.0f / ((float)CITY_UNITS_PER_METRE * (float)CITY_EARTH_RADIUS_M);
 	float vertex_constants[CITY_VERT_PUSH_REGISTERS * 4];
 	memcpy(vertex_constants, camera->ground_projection.m, sizeof camera->ground_projection.m);
 	for (uint32_t i = 0; i < CITY_SLOTS; i++) {
 		const CitySlot *const slot = &city->slots[i];
 		if (slot->key == CITY_NONE || !slot->wanted || !slot->whole)
 			continue;
-		// The tile's middle from the camera, in doubles, as close to the ground a float of either has too few
-		// digits for their difference; and the ground's axes there.
-		const double sin_lat = sin(slot->lat);
-		const double cos_lat = cos(slot->lat);
-		const double sin_lon = sin(slot->lon);
-		const double cos_lon = cos(slot->lon);
-		const Vec3 centre = {
-			(float)(cos_lat * sin_lon - camera->eye_exact[0]),
-			(float)(sin_lat - camera->eye_exact[1]),
-			(float)(cos_lat * cos_lon - camera->eye_exact[2]),
-		};
-		const Vec3 east = { (float)cos_lon, 0.0f, (float)-sin_lon };
-		const Vec3 north = { (float)(-sin_lat * sin_lon), (float)cos_lat, (float)(-sin_lat * cos_lon) };
-		const Vec3 up = { (float)(cos_lat * sin_lon), (float)sin_lat, (float)(cos_lat * cos_lon) };
+		float *const place = &vertex_constants[16];
+		city_place(slot->lat, slot->lon, camera->eye_exact, city->near_lat, city->near_lon,
+			slot->risen * slot->risen * (3.0f - 2.0f * slot->risen) * city->shown, place);
 		// A tile wholly behind the camera or off to a side of what it sees isn't drawn.
+		const Vec3 centre = { place[0], place[1], place[2] };
 		const float reach = slot->width * 0.75f + slot->tallest;
 		const float ahead = vec3_dot(centre, camera->forward);
 		const float beside = fabsf(vec3_dot(centre, camera->right));
@@ -411,20 +382,6 @@ void city_draw(CityDraw *city, const Camera *camera, Vec3 sun)
 		if (ahead < -reach || beside > (ahead + reach) * camera->tan_half_fov_x + 2.0f * reach ||
 			above > (ahead + reach) * camera->tan_half_fov_y + 2.0f * reach)
 			continue;
-		// The place looked at, east and north of the middle, in the mesh's units.
-		const double per_radian = (double)CITY_UNITS_PER_METRE * CITY_EARTH_RADIUS_M;
-		const float near_east = (float)((city->near_lon - slot->lon) * cos_lat * per_radian);
-		const float near_north = (float)((city->near_lat - slot->lat) * per_radian);
-		const float sink_from = SINK_FROM_M * (float)CITY_UNITS_PER_METRE;
-		const float sink_over = ((float)NEAR_M - SINK_FROM_M) * (float)CITY_UNITS_PER_METRE;
-		const float place[20] = {
-			centre.x, centre.y, centre.z, units,
-			east.x, east.y, east.z, slot->risen * slot->risen * (3.0f - 2.0f * slot->risen) * city->shown,
-			north.x, north.y, north.z, 1.0f / (float)CITY_UNITS_PER_METRE,
-			up.x, up.y, up.z, units * 0.5f,
-			near_east, near_north, sink_from, 1.0f / sink_over,
-		};
-		memcpy(&vertex_constants[16], place, sizeof place);
 		xsdk_gpu_set_vertex_constants(CITY_VERT_PUSH, vertex_constants, CITY_VERT_PUSH_REGISTERS);
 		for (uint32_t p = 0; p < slot->part_count; p++) {
 			const uint32_t address = xsdk_gpu_address(block_memory(city, slot->blocks[p]));

@@ -91,10 +91,12 @@ or rain. The graphics are the point of it.
 - `tests/host_test.c`: checks of everything that needs no console, compiled and run by the build on GitHub's own
   machine before the app is built, with a sample of the forecast server's answer beside it. Code that touches no
   xsdk call belongs where this can test it.
-- `tests/preview.cc`: draws a few frames with the app's own pixel shaders, compiled as C++ on GitHub's machine, and
-  the build publishes them beside the `.xex` (see "The console is the real test"). The four shaders it takes,
-  `cloud.frag`, `globe.frag`, `atmo.frag` and `over.frag`, keep to what GLSL and C++ both take: of swizzles only
-  `.xy`, `.zw`, `.xyz` and `.rgb`, read and never stored to.
+- `tests/preview.cc`: draws a few frames with the app's own shaders, compiled as C++ on GitHub's machine, and
+  the build publishes them beside the `.xex` (see "The console is the real test"). The buildings it draws as
+  the console does, triangle by triangle, from the tile `tests/osm_sample.pbf.gz`, and fails the build if
+  `city.vert` puts a vertex anywhere but where the sphere has its place. The shaders it takes, `cloud.frag`,
+  `globe.frag`, `atmo.frag`, `over.frag`, `city.vert` and `city.frag`, keep to what GLSL and C++ both take:
+  of swizzles only `.xy`, `.zw`, `.xyz` and `.rgb`, read and never stored to.
 
 ### What this app adds to the build
 

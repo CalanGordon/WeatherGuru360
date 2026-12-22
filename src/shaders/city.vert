@@ -31,7 +31,10 @@ void main()
 	vec2 from_near = a_place.xy - pc.near.xy;
 	float stands = pc.east.w * clamp(1.0 - (length(from_near) - pc.near.z) * pc.near.w, 0.0, 1.0);
 	float fallen = dot(a_place.xy, a_place.xy) * pc.up.w;
-	vec3 aside = pc.east.xyz * a_place.x + pc.north.xyz * a_place.y + pc.up.xyz * (a_place.z * stands - fallen);
+	// What doesn't stand whole is so much under the ground, 3 m at the most, where the ground hides it: flat on the
+	// ground a roof would show through it in patches.
+	float height = a_place.z * stands - fallen - (1.0 - stands) * 24.0;
+	vec3 aside = pc.east.xyz * a_place.x + pc.north.xyz * a_place.y + pc.up.xyz * height;
 	vec3 from_eye = pc.centre.xyz + aside * pc.centre.w;
 	gl_Position = pc.ground_projection * vec4(from_eye, 1.0);
 	// Along the wall and up it in metres, at the height the building has when it stands whole, so its windows rise
