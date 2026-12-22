@@ -151,6 +151,8 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   `xenos-toolchain/docs/xsc.md`): angles for `sin` and `cos` within -pi to pi, no `atan` of two arguments, no bitwise
   operations, 64 registers a shader. A fetch in a loop keeps registers for as long as the loop is unrolled:
   `cloud.frag` with ten steps of four fetches needed 72 and xost refused it; eight steps of three fit.
+  `tile.vert` has none to spare: keeping its `pow` in a variable to use twice took it to 69, so anything
+  more that the ground's light needs is worked out in `globe.frag`.
 - **A thread starts on its creator's hardware thread** (xsdk's `docs/GUIDE.md`), so every thread the app starts moves
   itself off the drawing thread's core with `threads_move` (`src/threads.h`).
 - **Close to the ground, floats run out.** A position on the unit sphere in floats is good to half a metre, so the
