@@ -1,11 +1,11 @@
-// Checks of the code that needs no console: the camera, the sun, the stars, the ground's tiles and the pictures. The
-// build workflow compiles and runs this on GitHub's machine before it builds the app, so a globe drawn mirrored, a
-// sun on the wrong side, a view with a hole in its tiles or a map that doesn't decode stops the build and never
-// reaches the console.
+// Checks of the code that needs no console: the camera, the sun, the stars, the ground's tiles, the pictures and
+// the forecast. The build workflow compiles and runs this on GitHub's machine before it builds the app, so a globe
+// drawn mirrored, a sun on the wrong side, a view with a hole in its tiles, a map that doesn't decode or a forecast
+// read the wrong way round stops the build and never reaches the console.
 //
-//   cc -std=gnu17 -isystem third_party/stb tests/host_test.c src/app_log.c src/camera.c src/image.c src/mesh.c
-//     src/sun.c src/tiles.c stb_impl.o -lm -pthread
-// It reads the maps from assets/ and tests/, so it runs from the repository's root.
+//   cc -std=gnu17 -isystem third_party/stb tests/host_test.c src/app_log.c src/camera.c src/forecast.c src/gzip.c
+//     src/image.c src/mesh.c src/sun.c src/tiles.c stb_impl.o -lm -pthread
+// It reads the maps from assets/ and the samples from tests/, so it runs from the repository's root.
 
 #include <math.h>
 #include <stdbool.h>
@@ -17,6 +17,8 @@
 
 #include "../src/app_log.h"
 #include "../src/camera.h"
+#include "../src/forecast.h"
+#include "../src/gzip.h"
 #include "../src/image.h"
 #include "../src/mesh.h"
 #include "../src/sun.h"
@@ -673,6 +675,247 @@ static void check_pictures(void)
 	}
 }
 
+// A DAP2 answer made here, as PacIOOS's server makes one: text, then the values as big-endian floats and the three
+// axes as big-endian doubles, each with its count twice. The caller frees it.
+static void put_u32(uint8_t **at, uint32_t value)
+{
+	for (int shift = 24; shift >= 0; shift -= 8)
+		*(*at)++ = (uint8_t)(value >> shift);
+}
+
+static void put_double(uint8_t **at, double value)
+{
+	uint64_t word;
+	memcpy(&word, &value, sizeof word);
+	put_u32(at, (uint32_t)(word >> 32));
+	put_u32(at, (uint32_t)word);
+}
+
+static void put_axis(uint8_t **at, uint32_t count, double first, double step)
+{
+	put_u32(at, count);
+	put_u32(at, count);
+	for (uint32_t i = 0; i < count; i++)
+		put_double(at, first + step * i);
+}
+
+typedef float (*FieldValue)(uint32_t step, double lat, double lon);
+
+static uint8_t *make_answer(uint32_t steps, uint32_t rows, uint32_t cols, double lat_first, double lat_step,
+	double lon_first, double lon_step, FieldValue value, size_t *size_bytes)
+{
+	static const char text[] =
+		"Dataset {\n  GRID {\n    ARRAY:\n      Float32 made[time = 2];\n  } made;\n} made;\n\nData:\n";
+	const uint32_t count = steps * rows * cols;
+	*size_bytes = sizeof text - 1 + 8 + (size_t)count * 4 + 3 * 8 + ((size_t)steps + rows + cols) * 8;
+	uint8_t *const bytes = malloc(*size_bytes);
+	uint8_t *at = bytes;
+	memcpy(at, text, sizeof text - 1);
+	at += sizeof text - 1;
+	put_u32(&at, count);
+	put_u32(&at, count);
+	for (uint32_t step = 0; step < steps; step++) {
+		for (uint32_t row = 0; row < rows; row++) {
+			for (uint32_t col = 0; col < cols; col++) {
+				const float number = value(step, lat_first + lat_step * row, lon_first + lon_step * col);
+				uint32_t word;
+				memcpy(&word, &number, sizeof word);
+				put_u32(&at, word);
+			}
+		}
+	}
+	put_axis(&at, steps, 1797940800.0, FORECAST_STEP_SECONDS);
+	put_axis(&at, rows, lat_first, lat_step);
+	put_axis(&at, cols, lon_first, lon_step);
+	return bytes;
+}
+
+// As cold as the scale goes everywhere, but for one place as hot as it goes: 40 north, 100 west.
+static float hot_spot(uint32_t step, double lat, double lon)
+{
+	(void)step;
+	return lat == 40.0 && lon == 260.0 ? 328.15f : 213.15f;
+}
+
+// Freezing at the first step and 23 degrees at the second, everywhere.
+static float warming(uint32_t step, double lat, double lon)
+{
+	(void)lat;
+	(void)lon;
+	return step == 0 ? 273.15f : 296.15f;
+}
+
+static void check_forecast(void)
+{
+	// What PacIOOS sent on 22 December 2026 for the temperature at two times, five latitudes and four longitudes,
+	// and the same gzipped; the numbers below are from the server's own text of it.
+	size_t size_bytes = 0;
+	uint8_t *const sample = read_file("tests/pacioos_tmp2m.dods", &size_bytes);
+	size_t packed_bytes = 0;
+	uint8_t *const packed = read_file("tests/pacioos_tmp2m.dods.gz", &packed_bytes);
+	check("forecast: the server's sample and its gzipped copy are read", sample && packed && size_bytes == 521);
+	if (!sample || !packed)
+		return;
+	uint8_t *unpacked = NULL;
+	size_t unpacked_bytes = 0;
+	check("gzip: a gzip file is known by its first bytes, and an answer as it is isn't",
+		gzip_is(packed, packed_bytes) && !gzip_is(sample, size_bytes));
+	check("gzip: the gzipped sample, its name in its header, unpacks to the sample byte for byte",
+		gzip_unpack(packed, packed_bytes, &unpacked, &unpacked_bytes) && unpacked_bytes == size_bytes &&
+			memcmp(unpacked, sample, size_bytes) == 0);
+	free(unpacked);
+	check("gzip: one cut short doesn't unpack, nor do bytes that aren't gzip",
+		!gzip_unpack(packed, packed_bytes - 40, &unpacked, &unpacked_bytes) && !unpacked &&
+			!gzip_unpack(sample, size_bytes, &unpacked, &unpacked_bytes) && !unpacked);
+
+	ForecastGrid grid;
+	char why[FORECAST_WHY_MAX];
+	const bool parsed = forecast_parse(&grid, sample, size_bytes, why);
+	check("forecast: the sample reads as 2 times, 5 latitudes from the north pole and 4 longitudes round the Earth",
+		parsed && grid.steps == 2 && grid.rows == 5 && grid.cols == 4 && grid.lat_first == 90.0 &&
+			grid.lat_step == -45.0 && grid.lon_first == 0.0 && grid.lon_step == 90.0 && grid.around);
+	if (!parsed) {
+		app_log("forecast: %s", why);
+		return;
+	}
+	check("forecast: its times are 12:00 and 15:00 UTC on 22 December 2026",
+		grid.times[0] == (double)utc_time(2026, 12, 22, 12) && grid.times[1] == (double)utc_time(2026, 12, 22, 15));
+	// The server's text gives 251.1834 at the pole, 300.0834 at the equator at 90 east, and 282.2166 at 45 north on
+	// the meridian at the second time.
+	check("forecast: its values are the server's own: the pole, the equator at 90 east, and 45 north three hours on",
+		near(grid.values[0], 251.1834f, 1e-3f) && near(grid.values[2 * 4 + 1], 300.0834f, 1e-3f) &&
+			near(grid.values[5 * 4 + 1 * 4], 282.2166f, 1e-3f));
+	const float east = 90.0f * APP_DEGREES;
+	check("forecast: the value at a place and a time on the grid is the grid's",
+		near(forecast_at(&grid, grid.times[0], 0.0f, east), 300.0834f, 1e-3f) &&
+			near(forecast_at(&grid, grid.times[1], 45.0f * APP_DEGREES, 0.0f), 282.2166f, 1e-3f));
+	check("forecast: halfway between two times it is halfway between their values",
+		near(forecast_at(&grid, grid.times[0] + 5400.0, 45.0f * APP_DEGREES, 0.0f), (282.2834f + 282.2166f) / 2.0f, 1e-3f));
+	// Between the last longitude, 270 east, and the first, at the equator: 301.4834 and 300.3834.
+	check("forecast: between the last longitude and the first it goes round, by either name for the place",
+		near(forecast_at(&grid, grid.times[0], 0.0f, -45.0f * APP_DEGREES), 300.9334f, 1e-3f) &&
+			near(forecast_at(&grid, grid.times[0], 0.0f, 315.0f * APP_DEGREES), 300.9334f, 1e-3f));
+	check("forecast: before the first time it is the first's, and past the last the last's",
+		near(forecast_at(&grid, grid.times[0] - 99999.0, 0.0f, east), 300.0834f, 1e-3f) &&
+			near(forecast_at(&grid, grid.times[1] + 99999.0, 45.0f * APP_DEGREES, 0.0f), 282.2166f, 1e-3f));
+	forecast_free(&grid);
+
+	check("forecast: a sample cut short is refused, with the reason",
+		!forecast_parse(&grid, sample, size_bytes - 9, why) && why[0] != 0 && !grid.values);
+	static const char refusal[] =
+		"Error {\n    code=404;\n    message=\"Not Found: Your query produced no matching results.\";\n}\n";
+	check("forecast: what the server says when it refuses is given as the reason",
+		!forecast_parse(&grid, (const uint8_t *)refusal, sizeof refusal - 1, why) && strstr(why, "Not Found") != NULL);
+	// A value in the sample is no number: the longitudes are no longer evenly stepped.
+	sample[size_bytes - 8] = 0x7F;
+	sample[size_bytes - 7] = 0xF8;
+	check("forecast: an axis with a value that is no number is refused", !forecast_parse(&grid, sample, size_bytes, why));
+	free(sample);
+	free(packed);
+
+	uint32_t step = 9;
+	float part = 9.0f;
+	const double times[3] = { 100.0, 110.0, 120.0 };
+	bool steps = forecast_step_at(times, 3, 105.0, &step, &part) && step == 0 && near(part, 0.5f, 1e-6f);
+	steps = steps && forecast_step_at(times, 3, 110.0, &step, &part) && step == 1 && part == 0.0f;
+	steps = steps && forecast_step_at(times, 3, 120.0, &step, &part) && step == 1 && part == 1.0f;
+	check("forecast: a moment is found between its two steps, and on a step", steps);
+	bool outside = !forecast_step_at(times, 3, 99.0, &step, &part) && step == 0 && part == 0.0f;
+	outside = outside && !forecast_step_at(times, 3, 121.0, &step, &part) && step == 1 && part == 1.0f;
+	check("forecast: a moment outside the steps takes the nearest end, and is said to be outside", outside);
+
+	check("forecast: the three hours a moment is in start on the hour, at 12:00 for 13:23",
+		forecast_window_start((double)utc_time(2026, 12, 22, 13) + 1380.0) == (double)utc_time(2026, 12, 22, 12) &&
+			forecast_window_start((double)utc_time(2026, 12, 22, 12)) == (double)utc_time(2026, 12, 22, 12));
+	// The request PacIOOS answered on 22 December 2026 with 17 times, 181 latitudes and 360 longitudes.
+	char url[FORECAST_URL_MAX];
+	forecast_url(FORECAST_TEMPERATURE, 1797940800.0, url);
+	check("forecast: the request is the one the server was seen to answer",
+		strcmp(url, "https://pae-paha.pacioos.hawaii.edu/erddap/griddap/ncep_global.dods"
+			"?tmp2m[(1797940800):1:(1798113600)][(90):2:(-90)][(0):2:(359.5)]") == 0);
+	check("forecast: 48 hours in steps of three is 17 steps", FORECAST_STEPS == 17);
+
+	check("forecast: kelvin shows as Celsius, and a kilogram a square metre a second as millimetres an hour",
+		near(forecast_shown(FORECAST_TEMPERATURE, 273.15f), 0.0f, 1e-4f) &&
+			near(forecast_shown(FORECAST_RAIN, 0.001f), 3.6f, 1e-4f) &&
+			forecast_shown(FORECAST_HUMIDITY, 55.0f) == 55.0f);
+	bool scales = true;
+	for (uint32_t field = 0; field < FORECAST_FIELDS; field++) {
+		float before = -1000.0f;
+		for (float at = 0.0f; at <= 1.0f; at += 0.125f) {
+			const float shown = forecast_from_part((ForecastField)field, at);
+			scales = scales && near(forecast_part((ForecastField)field, shown), at, 1e-4f) && shown > before;
+			before = shown;
+		}
+		float ticks[FORECAST_TICKS_MAX];
+		const uint32_t count = forecast_ticks((ForecastField)field, ticks);
+		scales = scales && count >= 3 && count <= FORECAST_TICKS_MAX;
+		for (uint32_t i = 1; i < count; i++)
+			scales = scales && forecast_part((ForecastField)field, ticks[i]) > forecast_part((ForecastField)field, ticks[i - 1]);
+	}
+	check("forecast: each field's scale and its inverse agree, and the legend's marks go up along it", scales);
+	check("forecast: values off a scale's ends stay at its ends",
+		forecast_part(FORECAST_TEMPERATURE, -90.0f) == 0.0f && forecast_part(FORECAST_TEMPERATURE, 70.0f) == 1.0f &&
+			forecast_part(FORECAST_RAIN, -1.0f) == 0.0f && forecast_part(FORECAST_RAIN, 500.0f) == 1.0f);
+
+	// A grid as the app asks for it, a degree apart, with one hot place: on the map it is where the globe's maps
+	// have 40 north, 100 west, which is 80 of 360 degrees across and 50 of 180 down.
+	uint8_t *answer = make_answer(2, 181, 360, 90.0, -1.0, 0.0, 1.0, hot_spot, &size_bytes);
+	const bool made = forecast_parse(&grid, answer, size_bytes, why);
+	free(answer);
+	static uint8_t map[FORECAST_MAP_WIDTH * FORECAST_MAP_HEIGHT];
+	uint32_t hottest = 0;
+	if (made) {
+		forecast_paint(&grid, 1, FORECAST_TEMPERATURE, map);
+		for (uint32_t i = 0; i < sizeof map; i++)
+			hottest = map[i] > map[hottest] ? i : hottest;
+	}
+	const uint32_t hot_x = hottest % FORECAST_MAP_WIDTH;
+	const uint32_t hot_y = hottest / FORECAST_MAP_WIDTH;
+	app_log("forecast: the hot place is painted brightest at pixel (%u, %u), %u there", (unsigned)hot_x, (unsigned)hot_y,
+		(unsigned)map[hottest]);
+	check("forecast: a hot place at 40 north, 100 west is painted there on the map, and nowhere else",
+		made && map[hottest] > 120 && hot_x >= 113 && hot_x <= 114 && hot_y >= 70 && hot_y <= 71 && map[0] == 0 &&
+			map[hot_y * FORECAST_MAP_WIDTH + (hot_x + FORECAST_MAP_WIDTH / 2) % FORECAST_MAP_WIDTH] == 0 &&
+			map[(FORECAST_MAP_HEIGHT - 1 - hot_y) * FORECAST_MAP_WIDTH + hot_x] == 0);
+	if (made) {
+		check("forecast: the place itself reads as hot as it is, and a degree away as cold",
+			near(forecast_at(&grid, grid.times[0], 40.0f * APP_DEGREES, -100.0f * APP_DEGREES), 328.15f, 0.05f) &&
+				near(forecast_at(&grid, grid.times[0], 39.0f * APP_DEGREES, -100.0f * APP_DEGREES), 213.15f, 0.05f));
+		forecast_free(&grid);
+	}
+
+	answer = make_answer(2, 91, 180, 90.0, -2.0, 0.0, 2.0, warming, &size_bytes);
+	const bool warmed = forecast_parse(&grid, answer, size_bytes, why);
+	free(answer);
+	if (warmed) {
+		forecast_paint(&grid, 0, FORECAST_TEMPERATURE, map);
+		const uint8_t freezing = map[sizeof map / 2];
+		forecast_paint(&grid, 1, FORECAST_TEMPERATURE, map);
+		// Of the scale's 115 degrees from 60 below, freezing is 60 up and 23 degrees is 83 up.
+		check("forecast: freezing everywhere paints every pixel 133 of 255, and 23 degrees 184",
+			freezing == 133 && map[0] == 184 && map[sizeof map - 1] == 184 && map[sizeof map / 2] == 184);
+		forecast_free(&grid);
+	}
+	check("forecast: grids a degree and two degrees apart both read", made && warmed);
+
+	static uint32_t ramp[FORECAST_RAMP_SIZE];
+	forecast_ramp(FORECAST_TEMPERATURE, ramp);
+	// 22 degrees is a stop of the scale, yellow; a map's byte for it is 82 of 115 of the way along.
+	const uint32_t mild = ramp[(uint32_t)(forecast_part(FORECAST_TEMPERATURE, 22.0f) * 255.0f + 0.5f)];
+	check("forecast: the temperature's colours are lilac at the coldest, yellow at 22 degrees, dark red at the hottest",
+		(ramp[0] & 0xFFFFFF) == 0xF1E4FF && (ramp[255] & 0xFFFFFF) == 0x4B0B1F && (mild >> 16 & 0xFF) > 240 &&
+			(mild >> 8 & 0xFF) > 200 && (mild & 0xFF) < 90 && ramp[0] >> 24 == ramp[255] >> 24 && ramp[0] >> 24 > 150);
+	forecast_ramp(FORECAST_RAIN, ramp);
+	bool covers = ramp[0] >> 24 == 0 && ramp[255] >> 24 > 230;
+	for (uint32_t i = 1; i < FORECAST_RAMP_SIZE; i++)
+		covers = covers && ramp[i] >> 24 >= ramp[i - 1] >> 24;
+	// A tenth of a millimetre an hour is where the rain starts to show.
+	const uint32_t drizzle = (uint32_t)(forecast_part(FORECAST_RAIN, 0.1f) * 255.0f);
+	check("forecast: the rain's colours cover nothing where it is dry, and more the heavier it is",
+		covers && ramp[drizzle] >> 24 == 0 && ramp[drizzle + 12] >> 24 > 0);
+}
+
 int main(void)
 {
 	check_axes();
@@ -685,6 +928,7 @@ int main(void)
 	check_tile_cache();
 	check_tile_plan();
 	check_pictures();
+	check_forecast();
 	app_log_checks();
 	return failed ? 1 : 0;
 }

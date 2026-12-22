@@ -25,3 +25,10 @@ While it runs, the app fetches:
 - the clouds, from NOAA nowCOAST's `global_longwave_imagery_mosaic`: the longwave infrared pictures of the world's
   geostationary weather satellites as one map, hourly. A work of the United States government.
 - the time, from the `Date` of an answer by Open-Meteo (https://open-meteo.com), whose weather data is under CC BY 4.0.
+- the forecast, from PacIOOS's ERDDAP server (https://pae-paha.pacioos.hawaii.edu/erddap), its dataset `ncep_global`:
+  NOAA/NCEP's Global Forecast System (GFS) model, the air's temperature and relative humidity at 2 m and the rate of
+  precipitation, every three hours from now to 48 hours on, on a grid a degree apart. Data provided by PacIOOS
+  (www.pacioos.org), which is a part of the U.S. Integrated Ocean Observing System (IOOS®), funded in part by National
+  Oceanic and Atmospheric Administration (NOAA) Award #NA21NOS0120091. The dataset's licence: "The data may be used
+  and redistributed for free but is not intended for legal use, since it may contain inaccuracies." The app keeps
+  what it fetched in `cache/wx/` beside the `.xex`, as the server sent it, and names NOAA and PacIOOS on screen.

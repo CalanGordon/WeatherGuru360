@@ -18,6 +18,7 @@
 
 #include "app_log.h"
 #include "camera.h"
+#include "forecast.h"
 #include "globe.h"
 #include "http.h"
 #include "net.h"
@@ -25,6 +26,7 @@
 #include "sun.h"
 #include "threads.h"
 #include "tile_loader.h"
+#include "weather.h"
 #include "xsdk/gpu.h"
 #include "xsdk/kernel.h"
 #include "xsdk/present.h"
@@ -53,6 +55,10 @@ enum {
 	EARTH_AROUND_M = 40075017,
 	// The heights below which a screenshot is taken by itself, the first time the ground there is sharp.
 	LOW_SHOTS = 2,
+	// The forecast's bar of colours, in pixels, and how many half lines of text below the title it starts.
+	LEGEND_WIDTH = 360,
+	LEGEND_HEIGHT = 14,
+	LEGEND_LINE_HALVES = 21,
 };
 
 // Colours stay out of the enum (xsdk:docs/PITFALLS.md, "Colours in an enum").
@@ -85,6 +91,12 @@ static const float CLOCK_SPEED_UP = 1.5f;
 // When the screenshots that need no button are taken, in seconds: after the start, and after the clouds arrive.
 static const float SHOT_AT_SECONDS = 4.0f;
 static const float SHOT_AFTER_CLOUDS_SECONDS = 5.0f;
+// And once a field of the forecast has shown in full this long, once for each field.
+static const float SHOT_AFTER_FIELD_SECONDS = 1.5f;
+// Start plays the forecast's hours: three of them a second, so its 48 take 16 seconds.
+static const float PLAY_RATE = 3.0f * 3600.0f;
+// A field of the forecast fades in and out over this long.
+static const float FIELD_FADE_SECONDS = 0.3f;
 static const float FRAME_SECONDS_MAX = 0.1f;
 // About 300 km and 25 km up.
 static const float low_shot_altitudes[LOW_SHOTS] = { 0.05f, 0.004f };
@@ -139,6 +151,18 @@ typedef struct {
 	bool shot_first;
 	bool shot_clouds;
 	bool shot_low[LOW_SHOTS];
+	bool shot_field[FORECAST_FIELDS];
+	// The forecast's field chosen, or -1 for none; the one drawn, which follows it once it has faded out; how much
+	// of that shows, 0 to 1; and how long it has shown in full.
+	int32_t field;
+	int32_t field_drawn;
+	float field_amount;
+	float field_full_seconds;
+	// The clock is running through the forecast's hours, to this many seconds from now, then from now again.
+	bool playing;
+	double play_seconds;
+	// Every field of the forecast has been on the globe as textures.
+	bool forecast_whole;
 	// Of the ground's tiles: the frames in which every patch showed its own tile, the finest level shown, and the
 	// most patches a frame drew.
 	uint32_t sharp_frames;
@@ -197,6 +221,46 @@ static float stick(int16_t value)
 	return copysignf(scaled > 1.0f ? 1.0f : scaled, reading);
 }
 
+// The buttons that choose the forecast's field and play its hours, over `seconds`: the shoulder buttons go through
+// the fields and none, and Start runs the clock from now to the forecast's end, again and again, till it or the D-pad
+// stops it.
+static void steer_forecast(App *app, uint16_t pressed, uint16_t buttons, float seconds)
+{
+	if (pressed & INPUT_GAMEPAD_RIGHT_SHOULDER)
+		app->field = app->field + 1 < FORECAST_FIELDS ? app->field + 1 : -1;
+	if (pressed & INPUT_GAMEPAD_LEFT_SHOULDER)
+		app->field = app->field >= 0 ? app->field - 1 : FORECAST_FIELDS - 1;
+	if (pressed & INPUT_GAMEPAD_START) {
+		app->playing = !app->playing;
+		// From now, unless the clock is already somewhere in the hours to come.
+		if (app->playing && (app->clock_offset < 0.0 || app->clock_offset >= app->play_seconds))
+			app->clock_offset = 0.0;
+	}
+	if (buttons & (INPUT_GAMEPAD_DPAD_LEFT | INPUT_GAMEPAD_DPAD_RIGHT | INPUT_GAMEPAD_DPAD_UP))
+		app->playing = false;
+	if (app->playing) {
+		app->clock_offset += (double)PLAY_RATE * seconds;
+		if (app->clock_offset >= app->play_seconds)
+			app->clock_offset = 0.0;
+	}
+
+	// The field drawn fades out before the one chosen fades in, once all its steps are on the globe.
+	const float change = seconds / FIELD_FADE_SECONDS;
+	if (app->field_drawn != app->field) {
+		app->field_amount -= change;
+		if (app->field_amount <= 0.0f) {
+			app->field_amount = 0.0f;
+			app->field_drawn = app->field;
+		}
+	} else if (app->field >= 0 && globe_field_ready(&app->globe, (ForecastField)app->field)) {
+		app->field_amount = fminf(app->field_amount + change, 1.0f);
+	} else {
+		app->field_amount = 0.0f;
+	}
+	const bool full = app->field_drawn >= 0 && app->field_amount >= 1.0f;
+	app->field_full_seconds = full ? app->field_full_seconds + seconds : 0.0f;
+}
+
 // Moves the camera and the clock by what the pad says, over `seconds`.
 static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float seconds)
 {
@@ -206,6 +270,7 @@ static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float se
 		app->turning = !app->turning;
 	if (pressed & INPUT_GAMEPAD_X)
 		app->hud = !app->hud;
+	steer_forecast(app, pressed, buttons, seconds);
 
 	const float across = stick(pad->thumb_lx);
 	const float ahead = stick(pad->thumb_ly);
@@ -280,6 +345,78 @@ static time_t shown_time(const App *app)
 	return time(NULL) + (time_t)net_clock_correction() + (time_t)app->clock_offset;
 }
 
+// Where the forecast's bar of colours goes, in pixels: x, y, width and height. Under the text at the top left.
+static void legend_place(const App *app, float place[4])
+{
+	const uint32_t big = app->width >= MAX_WIDTH ? 2 : 1;
+	place[0] = (float)(app->width / 20);
+	place[1] = (float)(app->height / 18 + XSDK_TEXT_CELL_HEIGHT * big + XSDK_TEXT_CELL_HEIGHT * LEGEND_LINE_HALVES / 2);
+	place[2] = (float)LEGEND_WIDTH;
+	place[3] = (float)LEGEND_HEIGHT;
+}
+
+// The forecast's lines of the text at the top left, from `y` down: how it stands, what it says for the place the
+// camera looks at, and the numbers along the bar of the field that shows.
+static void draw_forecast_hud(const App *app, time_t utc, int32_t left, int32_t y)
+{
+	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
+	char text[TEXT_LINE_MAX];
+	weather_status(text, sizeof text);
+	xsdk_text_draw(left, y, 1, DIM_ARGB, text);
+
+	// The place under the middle of the frame, at the moment shown.
+	size_t length = 0;
+	for (uint32_t field = 0; field < FORECAST_FIELDS; field++) {
+		float shown = 0.0f;
+		if (!weather_at((ForecastField)field, (double)utc, app->camera.lat, app->camera.lon, &shown))
+			continue;
+		char value[32];
+		if (field == FORECAST_TEMPERATURE)
+			(void)snprintf(value, sizeof value, "%.1f\xC2\xB0" "C", (double)shown);
+		else if (field == FORECAST_HUMIDITY)
+			(void)snprintf(value, sizeof value, "%.0f%% humidity", (double)shown);
+		else
+			(void)snprintf(value, sizeof value, "rain %.1f mm/h", (double)shown);
+		const int more = snprintf(text + length, sizeof text - length, "%s%s", length ? "   " : "Here: ", value);
+		if (more < 0 || (size_t)more >= sizeof text - length)
+			break;
+		length += (size_t)more;
+	}
+	if (length > 0)
+		xsdk_text_draw(left, y + line * 3 / 2, 1, TEXT_ARGB, text);
+
+	if (app->field_drawn < 0 || app->field_amount <= 0.0f)
+		return;
+	const ForecastField field = (ForecastField)app->field_drawn;
+	double first = 0.0;
+	double last = 0.0;
+	globe_field_span(&app->globe, field, &first, &last);
+	// Outside its hours the field stays as it is at its first or its last.
+	const char *outside = "";
+	if ((double)utc < first)
+		outside = "  (before the forecast: its first hour)";
+	else if ((double)utc > last)
+		outside = "  (past the forecast: its last hour)";
+	(void)snprintf(text, sizeof text, "%s%s", forecast_name(field), outside);
+	xsdk_text_draw(left, y + line * 3, 1, TITLE_ARGB, text);
+
+	// The bar itself is the globe's to draw; its numbers go under it, each centred on its value's place.
+	float place[4];
+	legend_place(app, place);
+	float ticks[FORECAST_TICKS_MAX];
+	const uint32_t count = forecast_ticks(field, ticks);
+	const int32_t under = (int32_t)(place[1] + place[3]) + 2;
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t width = 0;
+		uint32_t height = 0;
+		(void)snprintf(text, sizeof text, "%g", (double)ticks[i]);
+		xsdk_text_measure(text, 1, &width, &height);
+		const int32_t at = (int32_t)(place[0] + forecast_part(field, ticks[i]) * place[2]) - (int32_t)width / 2;
+		xsdk_text_draw(at < left ? left : at, under, 1, TEXT_ARGB, text);
+	}
+	xsdk_text_draw((int32_t)(place[0] + place[2]) + XSDK_TEXT_CELL_WIDTH * 2, under, 1, TEXT_ARGB, forecast_unit(field));
+}
+
 static void draw_hud(const App *app, time_t utc)
 {
 	// Inside the part of the picture every television shows.
@@ -304,7 +441,9 @@ static void draw_hud(const App *app, time_t utc)
 	char when[48];
 	(void)strftime(when, sizeof when, "%a %d %b %Y  %H:%M UTC", &tm);
 	const double hours = app->clock_offset / 3600.0;
-	if (fabs(hours) >= 0.05)
+	if (app->playing)
+		(void)snprintf(text, sizeof text, "%s  (%+.1f h from now, playing)", when, hours);
+	else if (fabs(hours) >= 0.05)
 		(void)snprintf(text, sizeof text, "%s  (%+.1f h from now)", when, hours);
 	else
 		(void)snprintf(text, sizeof text, "%s", when);
@@ -329,6 +468,7 @@ static void draw_hud(const App *app, time_t utc)
 			(void)snprintf(text, sizeof text, "Ground: Sentinel-2, %.0f m a pixel%s", metres, sharpening);
 	}
 	xsdk_text_draw(left, top + big_line + line * 5, 1, DIM_ARGB, text);
+	draw_forecast_hud(app, utc, left, top + big_line + line * 13 / 2);
 
 	uint32_t text_width = 0;
 	uint32_t text_height = 0;
@@ -337,12 +477,13 @@ static void draw_hud(const App *app, time_t utc)
 	xsdk_text_draw((int32_t)(app->width - text_width) - left, top, 1, DIM_ARGB, text);
 
 	const int32_t bottom = (int32_t)app->height - top - line;
-	xsdk_text_draw(left, bottom - line * 3, 1, DIM_ARGB,
-		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: spin   D-pad: clock   X: text"
-		"   Y: screenshot   Back: exit");
+	xsdk_text_draw(left, bottom - line * 9 / 2, 1, DIM_ARGB,
+		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: spin   X: text");
+	xsdk_text_draw(left, bottom - line * 7 / 2, 1, DIM_ARGB,
+		"LB/RB: forecast   Start: play 48 hours   D-pad: clock (up: now)   Y: screenshot   Back: exit");
 	// EOX's licence asks for these words.
 	xsdk_text_draw(left, bottom - line * 3 / 2, 1, DIM_ARGB,
-		"Ground: EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH"
+		"EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH"
 		" (Contains modified Copernicus Sentinel data 2016)");
 	xsdk_text_draw(left, bottom, 1, DIM_ARGB,
 		"Maps: NASA Blue Marble and Black Marble, through GIBS.   Clouds: NOAA nowCOAST.   Time: Open-Meteo.");
@@ -426,6 +567,26 @@ static void check_frame(const App *app, uint32_t address)
 	app_check("app: the frame's corner, off the globe, is black space", got && corner == 0);
 }
 
+// Each frame, of the forecast: how far from now its last hour is, for Start's run through its hours, and whether all
+// of it has reached the globe.
+static void follow_forecast(App *app)
+{
+	app->play_seconds = FORECAST_SPAN_SECONDS - FORECAST_STEP_SECONDS;
+	bool whole = true;
+	for (uint32_t field = 0; field < FORECAST_FIELDS; field++) {
+		if (!globe_field_ready(&app->globe, (ForecastField)field)) {
+			whole = false;
+			continue;
+		}
+		double first = 0.0;
+		double last = 0.0;
+		globe_field_span(&app->globe, (ForecastField)field, &first, &last);
+		const double left = last - ((double)time(NULL) + net_clock_correction());
+		app->play_seconds = left > FORECAST_STEP_SECONDS ? left : FORECAST_STEP_SECONDS;
+	}
+	app->forecast_whole = app->forecast_whole || whole;
+}
+
 // Each frame: read the pads, move the camera, draw the globe and the text into eDRAM, then resolve eDRAM into the next
 // front buffer and show it. A resolve undoes the target and the draws' state, so everything is set again every frame.
 static void run(App *app)
@@ -460,6 +621,7 @@ static void run(App *app)
 				app->camera.altitude = START_ALTITUDE;
 				app->buttons_before = buttons;
 			}
+			follow_forecast(app);
 			steer(app, &pad, buttons, seconds);
 			globe_advance(&app->globe, seconds);
 		}
@@ -475,13 +637,18 @@ static void run(App *app)
 		}
 		camera_update(&app->camera, aspect);
 		const time_t utc = shown_time(app);
-		const GlobeFrame globe_frame = {
+		GlobeFrame globe_frame = {
 			.utc = utc,
 			.plain = checking,
 			.number = frame,
 			.seconds = (float)app->seconds,
+			.width = (float)app->width,
 			.height = (float)app->height,
+			.field = checking ? -1 : app->field_drawn,
+			.field_amount = app->field_amount,
 		};
+		if (app->hud && !checking)
+			legend_place(app, globe_frame.legend);
 		globe_prepare(&app->globe, &app->camera, &globe_frame);
 		const bool sharp = !checking && app->globe.patches_sharp == app->globe.patch_count;
 		app->sharp_frames += sharp;
@@ -521,6 +688,15 @@ static void run(App *app)
 			app->seconds >= app->clouds_at + SHOT_AFTER_CLOUDS_SECONDS) {
 			app->shot_clouds = true;
 			why = "a few seconds after the clouds arrived";
+		} else if (app->field_drawn >= 0 && !app->shot_field[app->field_drawn] &&
+			app->field_full_seconds >= SHOT_AFTER_FIELD_SECONDS) {
+			static const char *const field_shot_names[FORECAST_FIELDS] = {
+				"the forecast's temperature first shown",
+				"the forecast's humidity first shown",
+				"the forecast's rain first shown",
+			};
+			app->shot_field[app->field_drawn] = true;
+			why = field_shot_names[app->field_drawn];
 		} else if (sharp) {
 			static const char *const low_shot_names[LOW_SHOTS] = {
 				"the ground first sharp from under 300 km",
@@ -545,7 +721,8 @@ static void stop_network(void)
 	http_stop();
 	const bool net_ended = net_stop();
 	const bool tiles_ended = tile_loader_stop();
-	if (net_ended && tiles_ended)
+	const bool weather_ended = weather_stop();
+	if (net_ended && tiles_ended && weather_ended)
 		http_finish();
 }
 
@@ -572,6 +749,7 @@ int main(void)
 	if (http) {
 		net_start();
 		tile_loader_start();
+		weather_start();
 	}
 	static App app;
 	app.hud = true;
@@ -579,6 +757,8 @@ int main(void)
 	// Turning from the start, not after a wait as it does once the sticks have been touched.
 	app.idle_seconds = TURN_AFTER_SECONDS * 2.0f;
 	app.clouds_at = -1.0;
+	app.field = -1;
+	app.field_drawn = -1;
 	app.frame_seconds = 1.0f / 60.0f;
 	app.camera = (Camera){ .lat = CHECK_LAT, .lon = CHECK_LON, .altitude = CHECK_ALTITUDE };
 	const double start = seconds_now();
@@ -611,6 +791,15 @@ int main(void)
 		(unsigned)app.finest_shown, (unsigned)app.patches_most, (unsigned)app.sharp_frames);
 	app_check("app: satellite tiles reached the globe as textures", app.globe.tiles_taken > 0);
 	app_check("app: every patch of ground in view came to show its own tile", app.sharp_frames > 0);
+
+	// And for the forecast: three fields fetched or read from the cache, read as numbers, painted as maps and made
+	// into textures. The first time, that takes PacIOOS about a minute.
+	WeatherCounts weather;
+	weather_counts(&weather);
+	app_log("app: of the forecast, %u fields from the cache, %u from the network in %u KB and %.1f s, %u failed",
+		(unsigned)weather.from_cache, (unsigned)weather.from_network, (unsigned)(weather.network_bytes / 1024),
+		weather.network_seconds, (unsigned)weather.failed);
+	app_check("app: the forecast's temperature, humidity and rain reached the globe as maps", app.forecast_whole);
 
 	XsdkPresentStats stats;
 	xsdk_present_stats(&stats);

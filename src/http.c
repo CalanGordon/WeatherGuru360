@@ -9,9 +9,10 @@
 
 #include "app_log.h"
 #include "assets.h"
+#include "gzip.h"
 #include "xsdk/net.h"
 
-static const char USER_AGENT[] = "WeatherGuru360/0.2 (Xbox 360 homebrew; libcurl)";
+static const char USER_AGENT[] = "WeatherGuru360/0.3 (Xbox 360 homebrew; libcurl)";
 
 enum {
 	CONNECT_TIMEOUT_MS = 15000,
@@ -20,6 +21,8 @@ enum {
 	// (xsdk:docs/GUIDE.md, "Downloading").
 	RECEIVE_BUFFER_BYTES = 255 * 1024,
 	BODY_MAX_BYTES = 16 * 1024 * 1024,
+	// A body's memory starts at this and doubles as it fills.
+	BODY_FIRST_BYTES = 64 * 1024,
 };
 
 // More sockets and larger buffers than XAM's own, read as the network starts (xsdk/net.h).
@@ -114,11 +117,17 @@ static size_t on_body(char *data, size_t size, size_t count, void *context)
 	const size_t more = size * count;
 	if (answer->size_bytes + more > BODY_MAX_BYTES)
 		return 0;
-	uint8_t *const bytes = realloc(answer->bytes, answer->size_bytes + more);
-	if (!bytes)
-		return 0;
-	memcpy(bytes + answer->size_bytes, data, more);
-	answer->bytes = bytes;
+	if (answer->size_bytes + more > answer->room_bytes) {
+		size_t room = answer->room_bytes ? answer->room_bytes * 2 : BODY_FIRST_BYTES;
+		while (room < answer->size_bytes + more)
+			room *= 2;
+		uint8_t *const bytes = realloc(answer->bytes, room);
+		if (!bytes)
+			return 0;
+		answer->bytes = bytes;
+		answer->room_bytes = room;
+	}
+	memcpy(answer->bytes + answer->size_bytes, data, more);
 	answer->size_bytes += more;
 	return more;
 }
@@ -177,7 +186,9 @@ static int on_socket(void *context, curl_socket_t socket, curlsocktype purpose)
 	return CURL_SOCKOPT_OK;
 }
 
-bool http_fetch(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer)
+// Fetches url whole into answer, with `headers` added to the request's own, or NULL.
+static bool fetch(
+	CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer, struct curl_slist *headers)
 {
 	memset(answer, 0, sizeof *answer);
 	answer->date = -1;
@@ -190,6 +201,7 @@ bool http_fetch(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswe
 	};
 	curl_easy_setopt(curl, CURLOPT_URL, url);
 	curl_easy_setopt(curl, CURLOPT_USERAGENT, USER_AGENT);
+	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, on_body);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, answer);
 	curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, on_header);
@@ -212,4 +224,32 @@ bool http_fetch(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswe
 	if (code == CURLE_OK && answer->http_status != 200)
 		(void)snprintf(answer->error, sizeof answer->error, "the server answered %ld", answer->http_status);
 	return code == CURLE_OK && answer->http_status == 200;
+}
+
+bool http_fetch(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer)
+{
+	return fetch(curl, url, timeout_seconds, answer, NULL);
+}
+
+bool http_fetch_packed(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer)
+{
+	// libcurl is built without zlib, so the header is this app's own and so is the unpacking.
+	struct curl_slist *const headers = curl_slist_append(NULL, "Accept-Encoding: gzip");
+	const bool fetched = fetch(curl, url, timeout_seconds, answer, headers);
+	curl_slist_free_all(headers);
+	if (!fetched || !gzip_is(answer->bytes, answer->size_bytes))
+		return fetched;
+	uint8_t *bytes = NULL;
+	size_t size_bytes = 0;
+	if (!gzip_unpack(answer->bytes, answer->size_bytes, &bytes, &size_bytes)) {
+		(void)snprintf(answer->error, sizeof answer->error, "the answer's %u gzipped bytes didn't unpack",
+			(unsigned)answer->size_bytes);
+		return false;
+	}
+	free(answer->bytes);
+	answer->packed_bytes = answer->size_bytes;
+	answer->bytes = bytes;
+	answer->size_bytes = size_bytes;
+	answer->room_bytes = size_bytes;
+	return true;
 }

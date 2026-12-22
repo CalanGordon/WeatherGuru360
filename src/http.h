@@ -17,6 +17,9 @@ typedef struct {
 	// The answer's body, from malloc: the caller frees it, whatever http_fetch returned.
 	uint8_t *bytes;
 	size_t size_bytes;
+	// How many bytes `bytes` has room for, and the body's size as it arrived, if it came gzipped.
+	size_t room_bytes;
+	size_t packed_bytes;
 	// The answer's Date header as a time, or -1, the console's clock when it was heard, and its Warning header.
 	time_t date;
 	time_t date_heard_at;
@@ -44,5 +47,8 @@ void http_close(CURL *curl);
 // Fetches url whole into answer, giving up after timeout_seconds. False, with answer's error filled in, unless the
 // server answered 200.
 bool http_fetch(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer);
+// The same, telling the server the answer may come gzipped, which a large answer of numbers is the quicker for,
+// and unpacking it if it does: answer->bytes is then the unpacked body.
+bool http_fetch_packed(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer);
 
 #endif

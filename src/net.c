@@ -56,6 +56,7 @@ static char status_line[STATUS_MAX] = "Network: starting";
 static pthread_t thread;
 static bool thread_started;
 static volatile bool thread_done;
+static volatile bool clock_settled;
 
 static void set_status(const char *format, ...) __attribute__((format(printf, 1, 2)));
 static void set_status(const char *format, ...)
@@ -162,6 +163,7 @@ static void *run(void *context)
 	set_status("Network: waiting for an address");
 	if (!http_wait_for_address(ADDRESS_WAIT_S)) {
 		set_status("Network: the console has no address");
+		clock_settled = true;
 		thread_done = true;
 		return NULL;
 	}
@@ -169,11 +171,13 @@ static void *run(void *context)
 	if (!curl) {
 		app_log("net: no libcurl handle");
 		set_status("Network: libcurl didn't start");
+		clock_settled = true;
 		thread_done = true;
 		return NULL;
 	}
 	set_status("Network: asking the time");
 	(void)ask_time(curl);
+	clock_settled = true;
 	char shown[HTTP_HEADER_MAX] = "";
 	for (bool first = true; !http_stopping(); first = false) {
 		if (first)
@@ -192,6 +196,7 @@ void net_start(void)
 	if (pthread_create(&thread, NULL, run, NULL) != 0) {
 		app_log("net: pthread_create failed");
 		set_status("Network: no thread");
+		clock_settled = true;
 		thread_done = true;
 		return;
 	}
@@ -231,6 +236,11 @@ double net_clock_correction(void)
 	const double correction = clock_correction;
 	pthread_mutex_unlock(&lock);
 	return correction;
+}
+
+bool net_clock_settled(void)
+{
+	return clock_settled;
 }
 
 void net_status(char *text, size_t size_bytes)

@@ -11,13 +11,29 @@
 #include "camera.h"
 #include "image.h"
 #include "tiles.h"
+#include "weather.h"
 #include "xsdk/gpu.h"
 
 enum {
 	// The tile textures' memory comes in a few large blocks (xsdk:docs/GUIDE.md, "Allocate few, large blocks").
 	GLOBE_TILE_BLOCK_SLOTS = 32,
 	GLOBE_TILE_BLOCKS = TILE_SLOTS / GLOBE_TILE_BLOCK_SLOTS,
+	// The forecast's colours are one texture: a band of rows for each field, and one to spare.
+	GLOBE_RAMP_BANDS = 4,
+	GLOBE_RAMP_BAND_ROWS = 8,
 };
+
+// A field of the forecast as textures: a map for each of its steps.
+typedef struct {
+	// How many steps the field has, and how many of them are textures so far; it shows once all are.
+	uint32_t steps;
+	uint32_t ready;
+	// The steps in hand belong together under this number (weather.h), and each step's moment.
+	uint32_t generation;
+	double times[FORECAST_STEPS];
+	// The last frame the field was painted over the ground, or 0 if it never was.
+	uint32_t shown_at;
+} GlobeField;
 
 typedef struct {
 	XsdkShader tile_vertex;
@@ -26,14 +42,19 @@ typedef struct {
 	XsdkShader atmo_pixel;
 	XsdkShader star_vertex;
 	XsdkShader star_pixel;
+	XsdkShader bar_vertex;
+	XsdkShader bar_pixel;
 	XsdkTexture day;
 	XsdkTexture night;
 	XsdkTexture clouds;
+	XsdkTexture ramp;
 	XsdkSamplerState map_sampler;
 	XsdkSamplerState tile_sampler;
+	XsdkSamplerState ramp_sampler;
 	XsdkDepthStencilState depth_on;
 	XsdkDepthStencilState depth_off;
 	XsdkBlendState blend_add;
+	XsdkBlendState blend_over;
 	// Each level's patch mesh, then the indices they share.
 	volatile uint32_t *tile_meshes;
 	volatile uint32_t *star_vertices;
@@ -42,6 +63,13 @@ typedef struct {
 	volatile uint32_t *tile_memory[GLOBE_TILE_BLOCKS];
 	XsdkTexture tile_textures[TILE_SLOTS];
 	TileCache cache;
+	// The forecast: a texture for each step of each field, their memory in one block, and a map that has been
+	// painted and waits to become one.
+	volatile uint32_t *field_memory;
+	XsdkTexture field_textures[FORECAST_FIELDS][FORECAST_STEPS];
+	GlobeField fields[FORECAST_FIELDS];
+	WeatherMap waiting_map;
+	bool map_waiting;
 	// What the frame's ground is drawn as, from globe_prepare.
 	TilePatch patches[TILE_PATCHES_MAX];
 	uint32_t patch_count;
@@ -65,24 +93,35 @@ typedef struct {
 	time_t utc;
 	// The day map alone, as it is, with no sun, sky, air or tiles: what the check compares with the map.
 	bool plain;
-	// The frame's number, the seconds since the app started, and the frame's height in pixels.
+	// The frame's number, the seconds since the app started, and the frame's size in pixels.
 	uint32_t number;
 	float seconds;
+	float width;
 	float height;
+	// The forecast's field painted over the ground, or -1 for none, and how much of it shows, 0 to 1.
+	int32_t field;
+	float field_amount;
+	// Where the field's colours are drawn as a bar, in pixels from the frame's top left: x, y, width and height.
+	// No bar with no width.
+	float legend[4];
 } GlobeFrame;
 
 // Loads the shaders, builds the meshes and decodes the maps built into the .xex into textures. The GPU open; drawing
 // thread. False, with the reason logged, if anything fails.
 bool globe_create(Globe *globe);
-// Before a frame is drawn: chooses the patches of ground the camera sees, makes textures of the tiles that have
-// arrived, and asks for the tiles still wanted. Drawing thread.
+// Before a frame is drawn: chooses the patches of ground the camera sees, makes textures of the tiles and of the
+// forecast's maps that have arrived, and asks for the tiles still wanted. Drawing thread.
 void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame);
-// Draws the frame into the target that's set: the stars, the ground, then the air. Drawing thread. It leaves blending
-// adding and the depth test off.
+// Draws the frame into the target that's set: the stars, the ground, the air, then the forecast's bar of colours.
+// Drawing thread. It leaves the depth test off.
 void globe_draw(const Globe *globe, const Camera *camera, const GlobeFrame *frame);
 // Takes a new clouds map: a picture of the whole Earth, brighter the higher the cloud. Drawing thread; it waits for the
 // GPU to finish with the old one.
 bool globe_set_clouds(Globe *globe, const Gray *clouds);
+// Whether every step of a field of the forecast is a texture, so the field can be shown, and the moments its steps
+// run between.
+bool globe_field_ready(const Globe *globe, ForecastField field);
+void globe_field_span(const Globe *globe, ForecastField field, double *first, double *last);
 // Moves on by seconds: the clouds fade in once they have arrived.
 void globe_advance(Globe *globe, float seconds);
 void globe_destroy(Globe *globe);

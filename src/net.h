@@ -20,6 +20,9 @@ bool net_take_clouds(Gray *clouds);
 // Seconds to add to the console's clock for the true time, from the network's own; 0 until it has been heard, and
 // where the two agree to within a minute.
 double net_clock_correction(void);
+// Whether the time has been asked for and the answer, or none, has come: until then the console's clock is all
+// there is to go by.
+bool net_clock_settled(void);
 // A line for the screen on how the network stands.
 void net_status(char *text, size_t size_bytes);
 

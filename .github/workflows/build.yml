@@ -194,13 +194,13 @@ jobs:
 
       - name: Test what runs anywhere
         run: |
-          # The camera, the sun, the stars, the ground's tiles and the pictures are plain C, so this machine checks
-          # them before the console has to (tests/host_test.c).
+          # The camera, the sun, the stars, the ground's tiles, the pictures and the forecast are plain C, so this
+          # machine checks them before the console has to (tests/host_test.c).
           set -euo pipefail
           cc -std=gnu17 -O2 -w -Ithird_party/stb -c src/stb_impl.c -o "$RUNNER_TEMP/stb_impl.o"
           cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tests/host_test.c src/app_log.c \
-            src/camera.c src/image.c src/mesh.c src/sun.c src/tiles.c "$RUNNER_TEMP/stb_impl.o" -lm -pthread \
-            -o "$RUNNER_TEMP/host_test"
+            src/camera.c src/forecast.c src/gzip.c src/image.c src/mesh.c src/sun.c src/tiles.c \
+            "$RUNNER_TEMP/stb_impl.o" -lm -pthread -o "$RUNNER_TEMP/host_test"
           "$RUNNER_TEMP/host_test"
 
       - name: Build the app
