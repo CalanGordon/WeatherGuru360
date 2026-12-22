@@ -38,3 +38,7 @@ While it runs, the app fetches:
   OpenMapTiles schema is under CC BY 4.0 (https://openmaptiles.org). The app keeps the tiles it has fetched in
   `cache/osm/` beside the `.xex`, as the server sent them unpacked, and shows that credit on screen while
   buildings show.
+
+`tests/osm_sample.pbf.gz` is one of those tiles as OpenFreeMap sent it on 22 December 2026, the middle of Vienna
+(zoom 14, column 8937, row 5681), which the build checks the buildings' code against: © OpenStreetMap contributors,
+under the Open Database License, in the OpenMapTiles schema.

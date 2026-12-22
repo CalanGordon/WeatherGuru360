@@ -1350,6 +1350,61 @@ static void check_city_near(void)
 			!city_tiles_base("", 0, base));
 }
 
+
+static void check_city_sample(void)
+{
+	// A tile as OpenFreeMap sent it on 22 December 2026, gzipped as it came: the middle of Vienna, column 8937,
+	// row 5681 (assets/README.md has whose it is).
+	enum { SAMPLE_X = 8937, SAMPLE_Y = 5681 };
+	size_t packed_bytes = 0;
+	uint8_t *const packed = read_file("tests/osm_sample.pbf.gz", &packed_bytes);
+	uint8_t *tile = NULL;
+	size_t tile_bytes = 0;
+	const bool unpacked = packed && gzip_unpack(packed, packed_bytes, &tile, &tile_bytes);
+	check("city: the sample of the server's tiles is read and unpacks", unpacked && tile_bytes > 100000);
+	free(packed);
+	if (!unpacked)
+		return;
+	CityMesh mesh;
+	char why[CITY_WHY_MAX] = "";
+	const clock_t start = clock();
+	const bool made = city_mesh_make(&mesh, tile, tile_bytes, SAMPLE_X, SAMPLE_Y, why);
+	const double seconds = (double)(clock() - start) / CLOCKS_PER_SEC;
+	free(tile);
+	check("city: the middle of Vienna, as the server sent it, makes a mesh that can be drawn",
+		made && city_test_sound(&mesh) && mesh.buildings > 500 && mesh.index_count > 30000);
+	if (!made) {
+		app_log("city: the sample made no mesh: %s", why);
+		return;
+	}
+	app_log("city: Vienna's middle, %u bytes: %u buildings and %u left out, %u vertices, %u triangles, the tallest "
+			"%.0f m, made in %.3f s",
+		(unsigned)tile_bytes, (unsigned)mesh.buildings, (unsigned)mesh.left_out, (unsigned)mesh.vertex_count,
+		(unsigned)(mesh.index_count / 3), (double)mesh.tallest_m, seconds);
+	// The cathedral's spire is 136 m, and nothing in the middle of Vienna is three times that.
+	check("city: its tallest roof is a tower's and no skyscraper's", mesh.tallest_m > 40.0f && mesh.tallest_m < 400.0f);
+	double lat = 0.0;
+	double lon = 0.0;
+	double width_m = 0.0;
+	city_tile_middle(SAMPLE_X, SAMPLE_Y, &lat, &lon, &width_m);
+	// A tile's outlines run a little past its edges, where they are cut.
+	const double reach = width_m * 0.5 * 1.1 * CITY_UNITS_PER_METRE;
+	const double roof = ((double)mesh.tallest_m + 0.2) * CITY_UNITS_PER_METRE;
+	bool within = true;
+	double highest = 0.0;
+	for (uint32_t i = 0; i < mesh.vertex_count; i++) {
+		const uint32_t *const words = mesh.vertices + (size_t)i * CITY_VERTEX_WORDS;
+		const double east = (double)(int16_t)(words[0] & 0xFFFFu);
+		const double north = (double)(int16_t)(words[0] >> 16);
+		const double up = (double)(int16_t)(words[1] & 0xFFFFu);
+		within = within && fabs(east) <= reach && fabs(north) <= reach && up >= 0.0 && up <= roof;
+		highest = up > highest ? up : highest;
+	}
+	check("city: every vertex of it lies in the tile or just past its edges, from the ground to the tallest roof",
+		within && fabs(highest / CITY_UNITS_PER_METRE - (double)mesh.tallest_m) < 0.2);
+	city_mesh_free(&mesh);
+}
+
 int main(void)
 {
 	check_axes();
@@ -1366,6 +1421,7 @@ int main(void)
 	check_clouds();
 	check_city();
 	check_city_near();
+	check_city_sample();
 	check_files();
 	app_log_checks();
 	return failed ? 1 : 0;
