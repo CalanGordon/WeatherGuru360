@@ -1186,6 +1186,35 @@ static void check_clouds(void)
 	check("clouds: the white line down the map's first columns is taken out, and the map beside it left", mended);
 	check("clouds: the white toward the poles is taken out, and white near the equator left",
 		sent[MAP_WIDTH + 20] == 0 && sent[16 * MAP_WIDTH + 40] == 255);
+
+	// A map with its ground in it, as infrared has: warm and dark at the equator, cold and bright toward the poles,
+	// nothing where no satellite saw, a small cloud as much colder than its ground over each, and a storm as wide
+	// as its surroundings.
+	enum { LIFT_WIDTH = 144, LIFT_HEIGHT = 72, LIFT_CLOUD = 80, LIFT_STORM = 230 };
+	static uint8_t infrared[LIFT_WIDTH * LIFT_HEIGHT];
+	for (uint32_t y = 4; y < LIFT_HEIGHT; y++) {
+		const uint32_t from_equator = y < LIFT_HEIGHT / 2 ? LIFT_HEIGHT / 2 - 1 - y : y - LIFT_HEIGHT / 2;
+		memset(infrared + y * LIFT_WIDTH, (int)(60 + 2 * from_equator), LIFT_WIDTH);
+	}
+	for (uint32_t i = 0; i < 4; i++) {
+		infrared[(34 + i / 2) * LIFT_WIDTH + 20 + i % 2] += LIFT_CLOUD;
+		infrared[(10 + i / 2) * LIFT_WIDTH + 20 + i % 2] += LIFT_CLOUD;
+	}
+	for (uint32_t y = 28; y < 44; y++)
+		memset(infrared + y * LIFT_WIDTH + 80, LIFT_STORM, 16);
+	Gray seen = { .width = LIFT_WIDTH, .height = LIFT_HEIGHT, .pixels = infrared };
+	clouds_lift_map(&seen);
+	const int32_t over_warm = infrared[34 * LIFT_WIDTH + 20];
+	const int32_t over_cold = infrared[10 * LIFT_WIDTH + 20];
+	const int32_t storm = infrared[36 * LIFT_WIDTH + 88];
+	check("clouds: the ground is taken out of the map, warm or cold, and what no satellite saw stays empty",
+		infrared[34 * LIFT_WIDTH + 50] == 0 && infrared[32 * LIFT_WIDTH + 50] == 0 &&
+			infrared[10 * LIFT_WIDTH + 50] == 0 && infrared[5 * LIFT_WIDTH + 50] == 0 &&
+			infrared[2 * LIFT_WIDTH + 50] == 0);
+	check("clouds: a cloud as much colder than its ground shows over cold ground as it does over warm",
+		over_warm > 100 && over_cold > 100 && abs(over_warm - over_cold) < 50);
+	check("clouds: a storm as wide as its surroundings is still cloud, and thicker than the small ones",
+		storm > 200 && storm > over_warm && storm > over_cold);
 }
 
 static void check_files(void)

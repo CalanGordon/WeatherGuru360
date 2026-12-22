@@ -16,8 +16,8 @@ static const float TALLEST = 4.0f;
 static const float NOISE_FREQUENCY = 64.0f;
 static const float NOISE_AMOUNT = 0.60f;
 // The two forms of cloud (CloudsLayer in clouds.h): none under a value, the rise, the sharpness, the depth.
-static const float CRISP[4] = { 0.22f, 0.62f, 8.0f, 40.0f };
-static const float SOFT[4] = { 0.0f, 0.90f, 3.0f, 7.0f };
+static const float CRISP[4] = { 0.26f, 0.62f, 8.0f, 40.0f };
+static const float SOFT[4] = { 0.0f, 0.85f, 4.0f, 9.0f };
 // Where no satellite sees, the mosaic is white: past about 72 degrees of latitude, and at times a sector short of
 // that. Cloud tops that cold aren't found so far from the equator, so white poleward of this latitude and at
 // least this bright is dropped, with the pixels within this many of it, which the JPEG smeared.
@@ -28,6 +28,24 @@ enum {
 	// The map's first columns hold a white line, and what a JPEG smears of it.
 	EDGE_COLUMNS = 3,
 };
+// The map is infrared, so it shows the ground and the sea too, the brighter the colder they are. The ground is
+// judged in cells of 10 degrees: a cell that no satellite saw this much of says nothing; of what a cell holds,
+// this share is taken as no brighter than its ground; and a value must be this far over the ground, of 255, to
+// be any cloud.
+enum {
+	LIFT_CELLS_ACROSS = 36,
+	LIFT_CELLS_DOWN = 18,
+	LIFT_SEEN_LEAST_PERCENT = 25,
+	LIFT_SHARE_PERCENT = 15,
+	LIFT_MARGIN = 12,
+};
+// The brightest the ground is taken to be, at the equator and at the poles: brighter is cloud, however much of
+// it there is about.
+static const float LIFT_GROUND_MOST_EQUATOR = 0.38f;
+static const float LIFT_GROUND_MOST_POLE = 0.58f;
+// Cloud half as far over the ground as the coldest tops are is well over half as thick: the satellites' pictures
+// by daylight show it as white as those.
+static const float LIFT_POWER = 0.7f;
 
 Vec3 clouds_face_direction(uint32_t face, float s, float t)
 {
@@ -208,6 +226,89 @@ void clouds_clean_map(Gray *map)
 		const float to = (float)row[EDGE_COLUMNS];
 		for (uint32_t x = 0; x < EDGE_COLUMNS; x++)
 			row[x] = (uint8_t)(from + (to - from) * (float)(x + 1) / (float)(EDGE_COLUMNS + 1) + 0.5f);
+	}
+}
+
+// The brightest the ground is taken to be at a latitude, of 255.
+static float ground_most(float lat)
+{
+	const float sin_lat = sinf(lat);
+	const float past_equator = (LIFT_GROUND_MOST_POLE - LIFT_GROUND_MOST_EQUATOR) * sin_lat * sin_lat;
+	return 255.0f * (LIFT_GROUND_MOST_EQUATOR + past_equator);
+}
+
+void clouds_lift_map(Gray *map)
+{
+	const uint32_t width = map->width;
+	const uint32_t height = map->height;
+	// What each cell holds at its darkest, leaving out what no satellite saw: under 0 for a cell hardly seen.
+	float low[LIFT_CELLS_DOWN][LIFT_CELLS_ACROSS];
+	for (uint32_t cy = 0; cy < LIFT_CELLS_DOWN; cy++) {
+		for (uint32_t cx = 0; cx < LIFT_CELLS_ACROSS; cx++) {
+			uint32_t counts[256] = { 0 };
+			uint32_t all = 0;
+			for (uint32_t y = cy * height / LIFT_CELLS_DOWN; y < (cy + 1) * height / LIFT_CELLS_DOWN; y++) {
+				const uint8_t *const row = map->pixels + (size_t)y * width;
+				for (uint32_t x = cx * width / LIFT_CELLS_ACROSS; x < (cx + 1) * width / LIFT_CELLS_ACROSS; x++) {
+					counts[row[x]]++;
+					all++;
+				}
+			}
+			const uint32_t seen = all - counts[0];
+			low[cy][cx] = -1.0f;
+			if (seen == 0 || seen * 100 < all * LIFT_SEEN_LEAST_PERCENT)
+				continue;
+			uint32_t under = 0;
+			for (uint32_t value = 1; value < 256 && low[cy][cx] < 0.0f; value++) {
+				under += counts[value];
+				if (under * 100 >= seen * LIFT_SHARE_PERCENT)
+					low[cy][cx] = (float)value;
+			}
+		}
+	}
+	// The ground in a cell: as dark as it and the cells round it are at their darkest, and no brighter than ground
+	// is at its latitude, so a storm wider than its surroundings is still cloud.
+	float ground[LIFT_CELLS_DOWN][LIFT_CELLS_ACROSS];
+	for (int32_t cy = 0; cy < LIFT_CELLS_DOWN; cy++) {
+		const float most = ground_most((0.5f - ((float)cy + 0.5f) / LIFT_CELLS_DOWN) * APP_PI);
+		for (int32_t cx = 0; cx < LIFT_CELLS_ACROSS; cx++) {
+			float sum = 0.0f;
+			uint32_t cells = 0;
+			for (int32_t down = -1; down <= 1; down++) {
+				for (int32_t across = -1; across <= 1; across++) {
+					const int32_t y = cy + down;
+					const int32_t x = (cx + across + LIFT_CELLS_ACROSS) % LIFT_CELLS_ACROSS;
+					if (y < 0 || y >= LIFT_CELLS_DOWN || low[y][x] < 0.0f)
+						continue;
+					sum += low[y][x];
+					cells++;
+				}
+			}
+			ground[cy][cx] = cells > 0 ? fminf(sum / (float)cells, most) : most;
+		}
+	}
+	uint8_t shown[256];
+	for (uint32_t i = 0; i < 256; i++)
+		shown[i] = (uint8_t)(255.0f * powf((float)i / 255.0f, LIFT_POWER) + 0.5f);
+	for (uint32_t y = 0; y < height; y++) {
+		// Between the cells' middles, the ground goes evenly from one cell's to the next's.
+		const float fy = fminf(fmaxf(((float)y + 0.5f) * LIFT_CELLS_DOWN / (float)height - 0.5f, 0.0f),
+			(float)(LIFT_CELLS_DOWN - 1));
+		const uint32_t y0 = (uint32_t)fy;
+		const uint32_t y1 = y0 + 1 < LIFT_CELLS_DOWN ? y0 + 1 : y0;
+		const float ty = fy - (float)y0;
+		uint8_t *const row = map->pixels + (size_t)y * width;
+		for (uint32_t x = 0; x < width; x++) {
+			const float fx = ((float)x + 0.5f) * LIFT_CELLS_ACROSS / (float)width - 0.5f + LIFT_CELLS_ACROSS;
+			const uint32_t x0 = (uint32_t)fx % LIFT_CELLS_ACROSS;
+			const uint32_t x1 = (x0 + 1) % LIFT_CELLS_ACROSS;
+			const float tx = fx - floorf(fx);
+			const float upper = ground[y0][x0] + (ground[y0][x1] - ground[y0][x0]) * tx;
+			const float lower = ground[y1][x0] + (ground[y1][x1] - ground[y1][x0]) * tx;
+			const float under = upper + (lower - upper) * ty + LIFT_MARGIN;
+			const float cloud = ((float)row[x] - under) / (255.0f - under);
+			row[x] = shown[(uint32_t)(fminf(fmaxf(cloud, 0.0f), 1.0f) * 255.0f + 0.5f)];
+		}
 	}
 }
 

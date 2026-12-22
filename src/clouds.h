@@ -23,11 +23,11 @@ enum {
 	CLOUDS_CONSTANTS = 32,
 };
 
-// The map's value where the sky is clear, and where the cloud is full: it is infrared, brighter the colder, and
-// clear ground and sea read from about 0.2 in the tropics to 0.45 where it is cold. Only where the map is white is
-// the cloud taken as full, so of two clouds the colder, which is the higher, stands the higher here too.
-#define CLOUDS_CLEAR 0.36f
-#define CLOUDS_FULL 1.00f
+// The map's value where the sky is clear, and where the cloud is full, once clouds_lift_map has taken the ground
+// out of it: what is left is brighter the colder the cloud is than its ground, so of two clouds the colder, which
+// is the higher, stands the higher here too.
+#define CLOUDS_CLEAR 0.04f
+#define CLOUDS_FULL 0.94f
 // How much of the sunlight full cloud keeps from the ground under it.
 #define CLOUDS_SHADOW 0.55f
 
@@ -52,6 +52,10 @@ float clouds_cube_at(const CloudsCube *cube, Vec3 direction, uint32_t level);
 // Takes out of the satellites' map what is no cloud: the white beyond what the satellites see, toward the poles,
 // and the white line NOAA's server draws down the map's first columns, at 180 west.
 void clouds_clean_map(Gray *map);
+// Takes the ground out of the cleaned map: what a place's surroundings hold at their darkest is taken as its
+// ground, clear of cloud, and what is left as cloud, from 0 for none to 255 for the coldest tops. So a front over
+// cold sea shows as a storm over warm sea does, and cold ground under a clear sky as no cloud at all.
+void clouds_lift_map(Gray *map);
 
 // Fills CLOUDS_NOISE_SIZE cubed bytes, a slice after another, with billows: bright blobs of three sizes, which
 // repeat from each face of the cube to the one opposite.

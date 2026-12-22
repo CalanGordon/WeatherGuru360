@@ -579,6 +579,7 @@ int main(int argc, char **argv)
 	}
 	// As src/net.c does.
 	clouds_clean_map(&map);
+	clouds_lift_map(&map);
 	if (!clouds_cube_make(&scene.cube, &map)) {
 		fprintf(stderr, "preview: no memory for the clouds\n");
 		return 1;

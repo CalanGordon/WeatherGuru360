@@ -88,13 +88,12 @@ static const float CLOUDS_BUDGET_MS = 6.5f;
 // The clouds fade in over this long once their map has arrived.
 static const float CLOUD_FADE_SECONDS = 2.5f;
 // The clouds' check looks from this far out, at places this far apart, and takes the map about each of them from
-// this far off it; a place counts as clear only if the map is this much under the value for clear sky, and as
-// thick with cloud from this value up, a little over half way from clear to full. The frames it times from
+// this far off it; a place counts as clear only if the map is no more than the value for clear sky, and as
+// thick with cloud from this value up, three quarters of the way from clear to full. The frames it times from
 // inside the layer are from this height, tipped this far up.
 static const float CHECK_ALTITUDE = 2.2f;
 static const float CHECK_STEP = 6.0f * APP_DEGREES;
 static const float CHECK_ABOUT = 1.5f * APP_DEGREES;
-static const float CHECK_MARGIN = 0.03f;
 static const float CHECK_THICK = 0.72f;
 static const float CHECK_INSIDE_ALTITUDE = 0.002f;
 static const float CHECK_INSIDE_TILT = 70.0f * APP_DEGREES;
@@ -955,7 +954,7 @@ static int32_t map_about(const CloudsCube *clouds, float lat, float lon)
 		const Vec3 direction = sphere_point(lat + about[i][0] * CHECK_ABOUT, lon + about[i][1] * CHECK_ABOUT);
 		const float value = clouds_cube_at(clouds, direction, CHECK_MAP_LEVEL);
 		thick = thick && value >= CHECK_THICK;
-		clear = clear && value <= CLOUDS_CLEAR - CHECK_MARGIN;
+		clear = clear && value <= CLOUDS_CLEAR;
 	}
 	return thick ? 1 : clear ? -1 : 0;
 }

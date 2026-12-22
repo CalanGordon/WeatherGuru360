@@ -127,6 +127,7 @@ static bool fetch_clouds(CURL *curl, char shown[HTTP_HEADER_MAX], bool first)
 		return false;
 	}
 	clouds_clean_map(&clouds);
+	clouds_lift_map(&clouds);
 	struct timespec end;
 	clock_gettime(CLOCK_MONOTONIC, &end);
 	const double cleaned = (double)(end.tv_sec - start.tv_sec) + (double)(end.tv_nsec - start.tv_nsec) / 1e9;
