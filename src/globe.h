@@ -12,6 +12,7 @@
 #include "city_draw.h"
 #include "clouds.h"
 #include "image.h"
+#include "terrain.h"
 #include "tiles.h"
 #include "weather.h"
 #include "xsdk/gpu.h"
@@ -74,6 +75,17 @@ typedef struct {
 	volatile uint32_t *tile_meshes;
 	volatile uint32_t *star_vertices;
 	volatile uint32_t *quad_vertices;
+	// The land's relief for the ground's patches (terrain.h): one of no height, then reliefs.slots' own, slot i's the
+	// i-th after it; and for each of the frame's patches its relief's slot, or -1 and the one height it is drawn at,
+	// in Earth radii, until its relief is made.
+	volatile uint32_t *relief_memory;
+	ReliefCache reliefs;
+	int16_t patch_relief[TILE_PATCHES_MAX];
+	float patch_lift[TILE_PATCHES_MAX];
+	// Reliefs made since the start, and how many tiles the frame was spared as their land doesn't reach the view.
+	uint32_t reliefs_made;
+	uint32_t patches_spared;
+	uint32_t reliefs_frame;
 	// The tiles held as textures: tile_textures[i] is the cache's slot i.
 	volatile uint32_t *tile_memory[GLOBE_TILE_BLOCKS];
 	XsdkTexture tile_textures[TILE_SLOTS];

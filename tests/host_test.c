@@ -26,6 +26,7 @@
 #include "../src/image.h"
 #include "../src/mesh.h"
 #include "../src/sun.h"
+#include "../src/terrain.h"
 #include "../src/tiles.h"
 #include "../src/vecmath.h"
 
@@ -273,7 +274,7 @@ static void check_tile_keys(void)
 
 // The furthest any vertex of a tile's patch, as the vertex shader's arithmetic places it from the camera, lies from
 // where the sphere has it; the skirts' lower edges hang below the sphere by the skirt's depth.
-static double patch_error(TileKey key, Vec3 eye)
+static double patch_error(TileKey key, Vec3 eye, float lift)
 {
 	static float vertices[TILE_VERTICES][TILE_VERTEX_FLOATS];
 	tile_grid_vertices(tile_z(key), vertices);
@@ -287,8 +288,8 @@ static double patch_error(TileKey key, Vec3 eye)
 	for (uint32_t i = 0; i < TILE_VERTICES; i++) {
 		const float *const vertex = vertices[i];
 		const Spot spot = spot_at(lat + (0.5 - (double)vertex[1]) * span, lon + ((double)vertex[0] - 0.5) * span);
-		const double hang = 1.0 - (double)vertex[2] * (double)place.skirt;
-		const Vec3 got = tile_vertex_from_eye(&place, vertex);
+		const double hang = 1.0 + (double)lift - (double)vertex[2] * (double)place.skirt;
+		const Vec3 got = tile_vertex_from_eye(&place, vertex, lift);
 		worst = fmax(worst, fabs(spot.x * hang - (double)eye.x - (double)got.x));
 		worst = fmax(worst, fabs(spot.y * hang - (double)eye.y - (double)got.y));
 		worst = fmax(worst, fabs(spot.z * hang - (double)eye.z - (double)got.z));
@@ -307,15 +308,20 @@ static void check_tile_patches(void)
 	double lon = 0.0;
 	tile_center(fine, &lat, &lon);
 	const Vec3 low_eye = vec3_scale(sphere_point((float)lat, (float)lon), 1.0f + CAMERA_ALTITUDE_MIN);
-	const double coarse_error = patch_error(coarse, far_eye);
-	const double polar_error = patch_error(polar, far_eye);
-	const double fine_error = patch_error(fine, low_eye);
+	const double coarse_error = patch_error(coarse, far_eye, 0.0f);
+	const double polar_error = patch_error(polar, far_eye, 0.0f);
+	const double fine_error = patch_error(fine, low_eye, 0.0f);
+	// The same on land 3 km high, the camera 300 m above that.
+	const float high = 0.00047f;
+	const Vec3 high_eye = vec3_scale(sphere_point((float)lat, (float)lon), 1.0f + high + CAMERA_ALTITUDE_MIN);
+	const double high_error = patch_error(fine, high_eye, high);
 	app_log("tiles: a patch's vertices are off the sphere by at most %.1e from far, %.1e at the pole, %.1e from 300 m",
 		coarse_error, polar_error, fine_error);
 	check("tiles: a coarse patch's vertices are on the sphere where the tile is", coarse_error < 3e-6);
 	check("tiles: a patch at the pole is too", polar_error < 3e-6);
 	// A radius is 6,371 km, so this is 13 mm: a position on the whole sphere in floats would be out by half a metre.
 	check("tiles: from 300 m up, a patch's vertices are right to a couple of centimetres", fine_error < 2e-9);
+	check("tiles: and on land 3 km high they stand that high, right to a few centimetres", high_error < 1e-8);
 
 	static float vertices[TILE_VERTICES][TILE_VERTEX_FLOATS];
 	static uint16_t indices[TILE_INDICES];
@@ -329,9 +335,9 @@ static void check_tile_patches(void)
 	check("tiles: every index of a patch names a vertex", in_range);
 	bool outward = in_range;
 	for (uint32_t i = 0; i < TILE_SEGMENTS * TILE_SEGMENTS * 6 && outward; i += 3) {
-		const Vec3 a = vec3_add(tile_vertex_from_eye(&place, vertices[indices[i]]), far_eye);
-		const Vec3 b = vec3_add(tile_vertex_from_eye(&place, vertices[indices[i + 1]]), far_eye);
-		const Vec3 c = vec3_add(tile_vertex_from_eye(&place, vertices[indices[i + 2]]), far_eye);
+		const Vec3 a = vec3_add(tile_vertex_from_eye(&place, vertices[indices[i]], 0.0f), far_eye);
+		const Vec3 b = vec3_add(tile_vertex_from_eye(&place, vertices[indices[i + 1]], 0.0f), far_eye);
+		const Vec3 c = vec3_add(tile_vertex_from_eye(&place, vertices[indices[i + 2]], 0.0f), far_eye);
 		const Vec3 normal = vec3_cross(vec3_sub(b, a), vec3_sub(c, a));
 		outward = vec3_dot(normal, vec3_add(a, vec3_add(b, c))) > 0.0f;
 	}
@@ -362,7 +368,7 @@ static uint32_t view_tiles(
 	};
 	camera_update(&camera, (float)WIDTH / HEIGHT);
 	static TileSeen seen[TILE_PATCHES_MAX];
-	const uint32_t count = tiles_select(&camera, HEIGHT, seen, TILE_PATCHES_MAX);
+	const uint32_t count = tiles_select(&camera, HEIGHT, 0.0f, NULL, NULL, seen, TILE_PATCHES_MAX, NULL);
 	bool ok = count > 0 && count < TILE_PATCHES_MAX;
 	for (uint32_t i = 0; i < count; i++)
 		ok = ok && tile_z(seen[i].key) >= TILE_Z_MIN && tile_z(seen[i].key) <= TILE_Z_MAX && seen[i].distance > 0.0f;
@@ -460,7 +466,7 @@ static void check_tile_views(void)
 	Camera camera = { .lat = 0.3f, .lon = 0.5f, .altitude = 0.5f };
 	camera_update(&camera, 1280.0f / 720.0f);
 	TileSeen few[8];
-	const uint32_t count = tiles_select(&camera, 720.0f, few, 8);
+	const uint32_t count = tiles_select(&camera, 720.0f, 0.0f, NULL, NULL, few, 8, NULL);
 	check("tile views: a view takes no more tiles than there is room for", count > 0 && count <= 8);
 }
 
@@ -1291,6 +1297,271 @@ static void check_files(void)
 
 #include "city_test.h"
 
+// A picture of heights as the server would send it: the pixel for a height in metres.
+static uint32_t height_pixel(double metres)
+{
+	return 0xFF000000u | (uint32_t)lround((metres + 32768.0) * 256.0);
+}
+
+// A tile of heights from a file, or NULL.
+static int16_t *heights_from(const char *path)
+{
+	size_t size_bytes = 0;
+	uint8_t *const bytes = read_file(path, &size_bytes);
+	Image picture;
+	int16_t *heights = NULL;
+	if (bytes && image_decode(&picture, bytes, size_bytes, path)) {
+		heights = terrain_decode(picture.argb, picture.width, picture.height);
+		image_free(&picture);
+	}
+	free(bytes);
+	return heights;
+}
+
+// What tiles_select is told of every tile's land, for the checks: the two heights `context` points at.
+static bool land_between(void *context, TileKey key, float *low, float *high)
+{
+	(void)key;
+	const float *const heights = context;
+	*low = heights[0];
+	*high = heights[1];
+	return true;
+}
+
+static void check_terrain(void)
+{
+	static Terrain terrain;
+	terrain_init(&terrain);
+	static uint32_t picture[TERRAIN_PIXELS * TERRAIN_PIXELS];
+
+	// A pixel's colour is its height: 1,000.5 m, the sea's floor, and Everest.
+	const double metres[3] = { 1000.5, -50.0, 8848.0 };
+	const int16_t steps[3] = { 2001, 0, 17696 };
+	bool decoded = true;
+	for (uint32_t k = 0; k < 3; k++) {
+		for (uint32_t i = 0; i < TERRAIN_PIXELS * TERRAIN_PIXELS; i++)
+			picture[i] = height_pixel(metres[k]);
+		int16_t *const heights = terrain_decode(picture, TERRAIN_PIXELS, TERRAIN_PIXELS);
+		decoded = decoded && heights && heights[0] == steps[k] && heights[TERRAIN_PIXELS * TERRAIN_PIXELS - 1] == steps[k];
+		free(heights);
+	}
+	check("terrain: a pixel's colour is read as its height in half metres, and the sea's floor as the sea", decoded);
+	check("terrain: a picture that isn't 256 pixels square is no tile", !terrain_decode(picture, 128, 256));
+	check("terrain: with no tile held, the land is at the sea's level",
+		terrain_height(&terrain, 0.5, 0.5, TERRAIN_ZOOM_MAX, NULL) == 0.0f);
+
+	// The whole Earth's tile, built into the app, and one of the Alps as Amazon sent it: zoom 5, column 16, row 11.
+	const double degrees = 3.14159265358979323846 / 180.0;
+	int16_t *const world = heights_from("assets/land_0.png");
+	int16_t *const alps = heights_from("tests/land_sample.png");
+	check("terrain: the built-in tile and the sample decode", world && alps);
+	if (!world || !alps) {
+		free(world);
+		free(alps);
+		return;
+	}
+	const TerrainKey alps_key = terrain_key(5, 16, 11);
+	check("terrain: the whole Earth's tile is held", terrain_put(&terrain, terrain_key(0, 0, 0), world));
+	uint32_t found = 99;
+	const float tibet = terrain_height(&terrain, 33.0 * degrees, 88.0 * degrees, TERRAIN_ZOOM_MAX, &found);
+	const float pacific = terrain_height(&terrain, 0.0, -140.0 * degrees, 3, NULL);
+	const float coarse_alps = terrain_height(&terrain, 45.9 * degrees, 7.0 * degrees, 5, NULL);
+	app_log("terrain: from the whole Earth's tile, Tibet is %.0f m high, the Pacific %.0f and the Alps %.0f",
+		(double)tibet, (double)pacific, (double)coarse_alps);
+	check("terrain: in it Tibet stands over 4,000 m, and the Pacific is sea",
+		tibet > 4000.0f && tibet < 6500.0f && pacific == 0.0f && found == 0);
+	check("terrain: the Alps' tile is the one that holds Mont Blanc",
+		terrain_tile_at(45.83 * degrees, 6.86 * degrees, 5) == alps_key && !terrain_holds(&terrain, alps_key));
+	check("terrain: and it is held", terrain_put(&terrain, alps_key, alps) && terrain_holds(&terrain, alps_key));
+	float highest = 0.0f;
+	for (double lat = 45.7; lat <= 46.0; lat += 0.01)
+		for (double lon = 6.7; lon <= 7.1; lon += 0.01)
+			highest = fmaxf(highest, terrain_height(&terrain, lat * degrees, lon * degrees, TERRAIN_ZOOM_MAX, &found));
+	const float plain = terrain_height(&terrain, 45.05 * degrees, 9.7 * degrees, 5, NULL);
+	const float sea = terrain_height(&terrain, 43.5 * degrees, 8.5 * degrees, 5, NULL);
+	app_log("terrain: from the Alps' tile, the highest about Mont Blanc is %.0f m, the Po's plain %.0f and the sea %.0f",
+		(double)highest, (double)plain, (double)sea);
+	check("terrain: about Mont Blanc the land stands over 2,800 m, finer than the whole Earth's tile has it",
+		highest > 2800.0f && highest < 4900.0f && highest > coarse_alps + 300.0f && found == 5);
+	check("terrain: the Po's plain is low, and the Ligurian Sea is sea", plain >= 0.0f && plain < 300.0f && sea == 0.0f);
+	uint32_t elsewhere = 99;
+	(void)terrain_height(&terrain, 10.0 * degrees, 100.0 * degrees, 5, &elsewhere);
+	check("terrain: a place with no tile of its zoom takes its height from the nearest held above", elsewhere == 0);
+
+	char url[TERRAIN_NAME_MAX];
+	char path[TERRAIN_NAME_MAX];
+	char folder[TERRAIN_NAME_MAX];
+	terrain_url(alps_key, url);
+	terrain_cache_path(terrain_key(11, 1100, 700), path);
+	terrain_cache_folder(terrain_key(11, 1100, 700), folder);
+	check("terrain: a tile's address is its zoom, column and row",
+		strcmp(url, "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/5/16/11.png") == 0);
+	check("terrain: its file in the cache is in a folder of 64 rows and columns",
+		strcmp(path, "game:/cache/dem/11/10/17/60_12.png") == 0 && strcmp(folder, "game:/cache/dem/11/10/17") == 0);
+
+	// Land that rises 20 m a pixel to the east, in a tile of zoom 9 just north of the equator at longitude 0, where
+	// a pixel is as wide as a cell of a level 11 patch's grid: 305.75 m.
+	for (uint32_t i = 0; i < TERRAIN_PIXELS * TERRAIN_PIXELS; i++)
+		picture[i] = height_pixel(100.0 + 20.0 * (double)(i % TERRAIN_PIXELS));
+	const TerrainKey ramp_key = terrain_key(9, 256, 255);
+	const TileKey patch = tile_key(11, 1021, 2051);
+	const TileKey beside = tile_key(11, 1021, 2052);
+	check("terrain: a patch of level 11 takes its heights from zoom 9", terrain_zoom_for(patch) == 9 &&
+		terrain_zoom_for(tile_key(TILE_Z_MAX, 0, 0)) == TERRAIN_ZOOM_MAX &&
+		terrain_zoom_for(tile_key(TILE_Z_MIN, 0, 0)) == 0);
+	TerrainKey wanted[8];
+	const TileKey two[2] = { patch, beside };
+	check("terrain: two patches over one tile want that tile, once",
+		terrain_wanted(two, 2, wanted, 8) == 1 && wanted[0] == ramp_key);
+	const TileKey mixed[2] = { patch, tile_key(4, 3, 9) };
+	const uint32_t mixed_count = terrain_wanted(mixed, 2, wanted, 8);
+	check("terrain: of the tiles patches want, the coarsest come first",
+		mixed_count >= 2 && terrain_zoom(wanted[0]) == 2 && wanted[mixed_count - 1] == ramp_key);
+	check("terrain: until its tile is held, a patch's relief would come from the whole Earth's",
+		terrain_coarsest(&terrain, patch) == 0);
+	check("terrain: the tile is held",
+		terrain_put(&terrain, ramp_key, terrain_decode(picture, TERRAIN_PIXELS, TERRAIN_PIXELS)));
+	check("terrain: and then from its own zoom", terrain_coarsest(&terrain, patch) == 9);
+	const uint32_t generation = terrain.generation;
+	check("terrain: a tile held twice is held once, and each that arrives is counted",
+		!terrain_put(&terrain, ramp_key, terrain_decode(picture, TERRAIN_PIXELS, TERRAIN_PIXELS)) &&
+			terrain.generation == generation && terrain.held == 3 && generation == 3);
+
+	static uint32_t relief[TERRAIN_RELIEF_WORDS];
+	static uint32_t relief_beside[TERRAIN_RELIEF_WORDS];
+	TerrainPatch made;
+	TerrainPatch made_beside;
+	terrain_relief(&terrain, patch, relief, &made);
+	terrain_relief(&terrain, beside, relief_beside, &made_beside);
+	const uint32_t side = TILE_SEGMENTS + 1;
+	const float cell_m = (float)(tile_span(11) / TILE_SEGMENTS * TERRAIN_EARTH_RADIUS_M);
+	bool rises = true;
+	bool joined = true;
+	bool hung = true;
+	for (uint32_t j = 0; j < side; j++) {
+		for (uint32_t i = 0; i < side; i++) {
+			float lift = 0.0f;
+			float east = 0.0f;
+			float north = 0.0f;
+			terrain_relief_vertex(relief + (size_t)(j * side + i) * TERRAIN_VERTEX_WORDS, &lift, &east, &north);
+			float first = 0.0f;
+			float first_east = 0.0f;
+			float first_north = 0.0f;
+			terrain_relief_vertex(relief + (size_t)(j * side) * TERRAIN_VERTEX_WORDS, &first, &first_east, &first_north);
+			const float rise_m = (lift - first) * (float)TERRAIN_EARTH_RADIUS_M;
+			rises = rises && near(rise_m, 20.0f * (float)i, 1.0f) && near(east, 20.0f / cell_m, 0.002f) &&
+				near(north, 0.0f, 0.002f);
+		}
+		// The patch's east edge is the west edge of the patch beside it.
+		joined = joined && memcmp(relief + (size_t)(j * side + TILE_SEGMENTS) * TERRAIN_VERTEX_WORDS,
+			relief_beside + (size_t)(j * side) * TERRAIN_VERTEX_WORDS, TERRAIN_VERTEX_WORDS * sizeof relief[0]) == 0;
+		// The skirts: north, south, west and east, each vertex as the edge's it hangs from.
+		const uint32_t edges[4] = { j, TILE_SEGMENTS * side + j, j * side, j * side + TILE_SEGMENTS };
+		for (uint32_t edge = 0; edge < 4; edge++)
+			hung = hung && memcmp(relief + (size_t)(TILE_GRID_VERTICES + edge * side + j) * TERRAIN_VERTEX_WORDS,
+				relief + (size_t)edges[edge] * TERRAIN_VERTEX_WORDS, TERRAIN_VERTEX_WORDS * sizeof relief[0]) == 0;
+	}
+	const float metre = 1.0f / (float)TERRAIN_EARTH_RADIUS_M;
+	app_log("terrain: the patch's relief is from %.0f m to %.0f m, made of zoom %u", (double)(made.low / metre),
+		(double)(made.high / metre), (unsigned)made.coarsest);
+	check("terrain: a patch's relief has the land's height at each vertex, and its slope east and north", rises);
+	check("terrain: two patches give the vertices they share the same relief, so the ground has no crack", joined);
+	check("terrain: a skirt's vertices have the relief of the edge they hang from", hung);
+	check("terrain: the relief says how low and how high its land is, and what zoom it came from",
+		near((made.high - made.low) / metre, 640.0f, 2.0f) && made.low > 0.0f && made.coarsest == 9 &&
+			near((made_beside.low - made.low) / metre, 640.0f, 2.0f));
+
+	// Heights over a tile of the grid the buildings are on: zoom 14, 32 of them across the tile of zoom 9.
+	static float grid[33 * 33];
+	const uint32_t grid_zoom = terrain_grid(&terrain, 14, 256 * 32 + 5, 255 * 32 + 7, 33, grid);
+	check("terrain: heights over a buildings' tile are a grid from its north-west corner, rising east as the land does",
+		grid_zoom == 9 && near(grid[32] - grid[0], 20.0f * 8.0f, 1.0f) && near(grid[32 * 33] - grid[0], 0.0f, 0.5f) &&
+			near(grid[0], 100.0f + 20.0f * (5.0f * 8.0f - 0.5f), 1.0f));
+
+	// More tiles than are held: the one looked up longest ago goes, the whole Earth's never, nor those just touched.
+	terrain_touch(&terrain, &ramp_key, 1);
+	for (uint32_t i = 0; i < TERRAIN_HELD; i++) {
+		(void)terrain_put(&terrain, terrain_key(10, i, 0), terrain_decode(picture, TERRAIN_PIXELS, TERRAIN_PIXELS));
+		terrain_touch(&terrain, &ramp_key, 1);
+	}
+	check("terrain: with more tiles than it holds, the oldest go, but not the whole Earth's nor one the view needs",
+		terrain.held == TERRAIN_HELD && terrain_holds(&terrain, terrain_key(0, 0, 0)) && terrain_holds(&terrain, ramp_key) &&
+			!terrain_holds(&terrain, alps_key) && terrain_holds(&terrain, terrain_key(10, TERRAIN_HELD - 1, 0)));
+	terrain_free(&terrain);
+
+	// The reliefs held: one being drawn from is never written over.
+	static ReliefCache reliefs;
+	relief_cache_init(&reliefs);
+	const int32_t first_slot = relief_cache_take(&reliefs, patch, 10);
+	check("terrain: a patch's relief is given a slot, and found there",
+		first_slot >= 0 && relief_cache_find(&reliefs, patch) == first_slot && relief_cache_find(&reliefs, beside) < 0);
+	const int32_t better_slot = relief_cache_take(&reliefs, patch, 11);
+	check("terrain: made again of better heights it is given another, as the first may still be drawn from",
+		better_slot >= 0 && better_slot != first_slot && relief_cache_find(&reliefs, patch) == better_slot);
+	uint32_t given = 0;
+	for (uint32_t i = 0; i < RELIEF_SLOTS + 8; i++)
+		given += relief_cache_take(&reliefs, tile_key(12, 7, i), 12) >= 0;
+	check("terrain: with every slot drawn from in the last frames, there is none to give",
+		given == RELIEF_SLOTS - 2 && relief_cache_take(&reliefs, beside, 13) < 0);
+	const int32_t later = relief_cache_take(&reliefs, beside, 20);
+	check("terrain: later, a slot no longer drawn from is given",
+		later == first_slot && relief_cache_find(&reliefs, beside) == later &&
+			relief_cache_find(&reliefs, patch) == better_slot);
+
+	// The camera stands on the land: 6.4 km up, the place it looks at is the frame's centre, and its height above
+	// the sphere has the land's in it.
+	const float width = 1280.0f;
+	const float height = 720.0f;
+	Camera camera = { .lat = 0.5, .lon = 1.5, .altitude = 0.001f, .ground = 0.001f, .under = 0.0004f };
+	camera_update(&camera, width / height);
+	float x = 0.0f;
+	float y = 0.0f;
+	const bool seen = camera_project(
+		&camera, vec3_scale(sphere_point((float)camera.lat, (float)camera.lon), 1.001f), width, height, &x, &y);
+	check("camera: on land, the place it looks at is on the land, at the frame's centre",
+		seen && near(x, width / 2.0f, 1.0f) && near(y, height / 2.0f, 1.0f));
+	check("camera: its height is above the sphere, and it knows how far above the land under it that is",
+		near(camera.height, 0.002f, 1e-6f) && near(camera.clear, 0.0016f, 1e-6f));
+
+	// Low over the equator and looking at the horizon, the bottom of the frame meets the sea 4 km ahead: the tiles
+	// under and behind the camera show only if their land stands high.
+	Camera level = { .lat = 0.0, .lon = 0.2, .altitude = 0.002f, .tilt = 80.0f * APP_DEGREES };
+	camera_update(&level, width / height);
+	static TileSeen seen_tiles[TILE_PATCHES_MAX];
+	uint32_t spared = 0;
+	const uint32_t over_sea = tiles_select(&level, height, 0.0f, NULL, NULL, seen_tiles, TILE_PATCHES_MAX, NULL);
+	const uint32_t over_any =
+		tiles_select(&level, height, TERRAIN_HIGHEST, NULL, NULL, seen_tiles, TILE_PATCHES_MAX, NULL);
+	float land[2] = { 0.0f, 0.0f };
+	const uint32_t known_flat =
+		tiles_select(&level, height, TERRAIN_HIGHEST, land_between, land, seen_tiles, TILE_PATCHES_MAX, &spared);
+	app_log("terrain: a level view from 2 km takes %u tiles of a plain sphere, %u if the land may stand 9 km high",
+		(unsigned)over_sea, (unsigned)over_any);
+	check("terrain: a view takes more tiles where the land may stand high than of a plain sphere",
+		over_any > over_sea && over_sea > 0 && over_any < TILE_PATCHES_MAX);
+	check("terrain: and is spared those whose land is known not to reach it",
+		known_flat == over_sea && spared == over_any - over_sea);
+	land[1] = TERRAIN_HIGHEST;
+	check("terrain: but none whose land is known to stand as high as any",
+		tiles_select(&level, height, TERRAIN_HIGHEST, land_between, land, seen_tiles, TILE_PATCHES_MAX, &spared) ==
+			over_any && spared == 0);
+
+	// Over land 4.5 km high, a camera 300 m above it is 300 m from the ground, and the ground is as fine as it comes.
+	Camera plateau = { .lat = 0.55, .lon = 1.5, .altitude = CAMERA_ALTITUDE_MIN, .ground = 0.0007f, .under = 0.0007f };
+	camera_update(&plateau, width / height);
+	const uint32_t count = tiles_select(&plateau, height, TERRAIN_HIGHEST, NULL, NULL, seen_tiles, TILE_PATCHES_MAX, NULL);
+	float nearest = 1.0f;
+	uint32_t nearest_z = 0;
+	for (uint32_t i = 0; i < count; i++) {
+		if (seen_tiles[i].distance < nearest) {
+			nearest = seen_tiles[i].distance;
+			nearest_z = tile_z(seen_tiles[i].key);
+		}
+	}
+	check("terrain: over high land, the ground under the camera is as far as the camera is above the land",
+		count > 0 && near(nearest, CAMERA_ALTITUDE_MIN, CAMERA_ALTITUDE_MIN * 0.05f) && nearest_z == TILE_Z_MAX);
+}
+
 static void check_city_near(void)
 {
 	// The tiles about a place in Vienna, where a tile is 1.6 km wide.
@@ -1497,6 +1768,7 @@ int main(void)
 	check_forecast();
 	check_clouds();
 	check_city();
+	check_terrain();
 	check_city_near();
 	check_city_view();
 	check_city_sample();

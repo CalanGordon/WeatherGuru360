@@ -19,9 +19,9 @@ enum {
 	TILE_PIXELS = 256,
 	// A tile's texture has every mip level, 256 pixels down to 1.
 	TILE_LEVELS = 9,
-	// A patch of ground is a grid this many cells a side, with a skirt hanging from each edge to hide the cracks
-	// between patches of different levels.
-	TILE_SEGMENTS = 16,
+	// A patch of ground is a grid this many cells a side, each vertex at the height the land has there
+	// (terrain.h), with a skirt hanging from each edge to hide the cracks between patches of different levels.
+	TILE_SEGMENTS = 32,
 	TILE_GRID_VERTICES = (TILE_SEGMENTS + 1) * (TILE_SEGMENTS + 1),
 	TILE_VERTICES = TILE_GRID_VERTICES + 4 * (TILE_SEGMENTS + 1),
 	TILE_INDICES = TILE_SEGMENTS * TILE_SEGMENTS * 6 + 4 * TILE_SEGMENTS * 6,
@@ -107,9 +107,9 @@ typedef struct {
 void tile_place(TileKey key, Vec3 eye, TilePlace *place);
 // The same for a camera whose position is kept in doubles, as close to the ground it must be (camera.h).
 void tile_place_exact(TileKey key, const double eye[3], TilePlace *place);
-// A vertex's position from the camera, as src/shaders/tile.vert works it out from a TilePlace: the tests hold the
-// shader's arithmetic to the sphere through this.
-Vec3 tile_vertex_from_eye(const TilePlace *place, const float vertex[TILE_VERTEX_FLOATS]);
+// A vertex's position from the camera, as src/shaders/tile.vert works it out from a TilePlace and the height the
+// land has at the vertex, `lift`, in Earth radii: the tests hold the shader's arithmetic to the sphere through this.
+Vec3 tile_vertex_from_eye(const TilePlace *place, const float vertex[TILE_VERTEX_FLOATS], float lift);
 
 // A tile the view needs, and how far its nearest ground is from the camera, in Earth radii.
 typedef struct {
@@ -117,10 +117,16 @@ typedef struct {
 	float distance;
 } TileSeen;
 
+// What is known of how high a tile's land stands, lowest and highest, in Earth radii; false if nothing is.
+typedef bool (*TileHeights)(void *context, TileKey key, float *low, float *high);
 // The tiles that cover what the camera sees of the globe in a frame screen_height pixels high, each ground point in
 // exactly one, each fine enough that one of its pixels covers about one of the screen's, or as fine as tiles come.
-// Returns how many, at most `max`.
-uint32_t tiles_select(const Camera *camera, float screen_height, TileSeen *seen, uint32_t max);
+// `highest` is as high as the land may stand anywhere, in Earth radii, 0 for a plain sphere: a tile is kept if
+// any of it might show at any height up to that, and then dropped if `heights`, where it isn't NULL, knows how
+// high the tile's own land stands and none of it shows at that; `spared`, if not NULL, is given how many were.
+// Returns how many are kept, at most `max`.
+uint32_t tiles_select(const Camera *camera, float screen_height, float highest, TileHeights heights, void *context,
+	TileSeen *seen, uint32_t max, uint32_t *spared);
 
 // A tile held as a texture.
 typedef struct {

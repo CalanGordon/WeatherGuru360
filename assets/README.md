@@ -16,6 +16,28 @@ https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&VERSION=1.
 NASA's imagery is free to use. We acknowledge the use of imagery provided by services from NASA's Global Imagery
 Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS).
 
+`land_0.png` is the land's heights over the whole Earth: the tile of zoom 0 of Mapzen's Terrain Tiles in their
+"terrarium" form, as Amazon keeps them (https://registry.opendata.aws/terrain-tiles), fetched once from
+`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/0/0/0.png` and kept as it came. `tests/land_sample.png`
+is the tile of zoom 5, column 16, row 11, the Alps, which the build checks the heights' code against. Both, and
+the tiles the app fetches, are credited as Mapzen asks:
+
+* Mapzen
+* ArcticDEM terrain data DEM(s) were created from DigitalGlobe, Inc., imagery and funded under National Science
+  Foundation awards 1043681, 1559691, and 1542736;
+* Australia terrain data © Commonwealth of Australia (Geoscience Australia) 2017;
+* Austria terrain data © offene Daten Österreichs – Digitales Geländemodell (DGM) Österreich;
+* Canada terrain data contains information licensed under the Open Government Licence – Canada;
+* Europe terrain data produced using Copernicus data and information funded by the European Union - EU-DEM layers;
+* Global ETOPO1 terrain data U.S. National Oceanic and Atmospheric Administration
+* Mexico terrain data source: INEGI, Continental relief, 2016;
+* New Zealand terrain data Copyright 2011 Crown copyright (c) Land Information New Zealand and the New Zealand
+  Government (All rights reserved);
+* Norway terrain data © Kartverket;
+* United Kingdom terrain data © Environment Agency copyright and/or database right 2015. All rights reserved;
+* United States 3DEP (formerly NED) and global GMTED2010 and SRTM terrain data courtesy of the U.S. Geological
+  Survey.
+
 While it runs, the app fetches:
 
 - the ground's satellite tiles, from EOX's `s2cloudless` layer of 2016 (https://tiles.maps.eox.at): EOxCloudless
@@ -32,6 +54,9 @@ While it runs, the app fetches:
   Oceanic and Atmospheric Administration (NOAA) Award #NA21NOS0120091. The dataset's licence: "The data may be used
   and redistributed for free but is not intended for legal use, since it may contain inaccuracies." The app keeps
   what it fetched in `cache/wx/` beside the `.xex`, as the server sent it, and names NOAA and PacIOOS on screen.
+- the land's heights, from those Terrain Tiles, zooms 1 to 11 (76 m a pixel at the equator), credited as above. The
+  app keeps the tiles it has fetched in `cache/dem/` beside the `.xex`, as the server sent them, and names Mapzen
+  and the USGS on screen.
 - the buildings, from OpenFreeMap's vector tiles (https://openfreemap.org), which hold OpenStreetMap's outlines and
   heights in the OpenMapTiles schema: OpenFreeMap © OpenMapTiles Data from OpenStreetMap. OpenStreetMap's data is
   © OpenStreetMap contributors, under the Open Database License (https://www.openstreetmap.org/copyright); the

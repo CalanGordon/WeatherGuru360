@@ -12,6 +12,7 @@
 #include "forecast.h"
 #include "mesh.h"
 #include "sun.h"
+#include "terrain_loader.h"
 #include "threads.h"
 #include "tile_loader.h"
 #include "xsdk/shader.h"
@@ -24,6 +25,12 @@ enum {
 	TILE_MESH_LEVELS = TILE_Z_MAX - TILE_Z_MIN + 1,
 	TILE_INDICES_OFFSET_BYTES = TILE_MESH_LEVELS * TILE_MESH_BYTES,
 	TILE_INDICES_BYTES = TILE_INDICES * 2,
+	// The land's relief: a stream of its own beside a patch's mesh (terrain.h), every relief in one block of the GPU's
+	// memory after one of no height at all, which a patch whose own isn't made yet is drawn with.
+	RELIEF_STRIDE_BYTES = TERRAIN_VERTEX_WORDS * 4,
+	RELIEF_MEMORY_BYTES = (RELIEF_SLOTS + 1) * TERRAIN_RELIEF_BYTES,
+	// The reliefs made in one frame: each takes the drawing thread a fraction of a millisecond.
+	RELIEFS_MADE_A_FRAME = 8,
 	STAR_STRIDE_BYTES = STAR_VERTEX_FLOATS * 4,
 	STAR_COLOR_OFFSET_BYTES = 12,
 	STAR_VERTICES_BYTES = STARS * STAR_STRIDE_BYTES,
@@ -63,7 +70,7 @@ enum {
 };
 
 // The shaders' constants are set as whole blocks below; a block that changes shape must change here too.
-_Static_assert(TILE_VERT_PUSH_REGISTERS == 9, "tile.vert's push constants are one mat4 and five vec4");
+_Static_assert(TILE_VERT_PUSH_REGISTERS == 11, "tile.vert's push constants are one mat4 and seven vec4");
 _Static_assert(GLOBE_FRAG_PUSH_REGISTERS == 5, "globe.frag's push constants are five vec4");
 _Static_assert(ATMO_VERT_PUSH_REGISTERS == 3, "atmo.vert's push constants are three vec4");
 _Static_assert(ATMO_FRAG_PUSH_REGISTERS == 3, "atmo.frag's push constants are three vec4");
@@ -108,11 +115,18 @@ static const float CLOUDS_LOST_UNDER_FIELD = 0.6f;
 static const double SIDEREAL_TURNS_AT_J2000 = 18.697374558 / 24.0;
 static const double SIDEREAL_TURNS_A_DAY = 24.06570982441908 / 24.0;
 static const double J2000_UNIX_SECONDS = 946728000.0;
+// How much the ground's light makes of the land's slopes: as they are within RELIEF_NEAR of the camera, in Earth
+// radii, 16 km, and past it more by this power of how many times further, as far ground is drawn with fewer
+// vertices, which smooth its slopes away: from space a mountain range's are a few hundredths.
+static const float RELIEF_SLOPE = 1.0f;
+static const float RELIEF_NEAR = 0.0025f;
+static const float RELIEF_POWER = 0.4f;
 
 // The vertex shaders' inputs, by location: 0 a position, 1 a colour, 2 the first texture coordinates.
 static const XsdkVertexElement tile_layout[] = {
 	{ .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 0 },
 	{ .usage = XSDK_USAGE_TEXCOORD, .format = XSDK_VERTEX_FLOAT4, .offset_bytes = TILE_ANGLES_OFFSET_BYTES },
+	{ .usage = XSDK_USAGE_TEXCOORD, .usage_index = 1, .format = XSDK_VERTEX_SHORT4, .stream = 1 },
 };
 static const XsdkVertexElement star_layout[] = {
 	{ .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 0 },
@@ -143,9 +157,9 @@ static bool load_shader(XsdkShader *shader, const XsdkBuiltShader *built, const 
 }
 
 static bool set_layout(
-	XsdkShader *shader, const XsdkVertexElement *elements, uint32_t count, uint32_t stride, const char *name)
+	XsdkShader *shader, const XsdkVertexElement *elements, uint32_t count, const uint32_t *strides, const char *name)
 {
-	const NTSTATUS status = xsdk_shader_set_vertex_layout(shader, elements, count, (const uint32_t[]){ stride });
+	const NTSTATUS status = xsdk_shader_set_vertex_layout(shader, elements, count, strides);
 	if (!NT_SUCCESS(status))
 		app_log("globe: xsdk_shader_set_vertex_layout failed for %s: 0x%08X", name, (unsigned)status);
 	return NT_SUCCESS(status);
@@ -163,10 +177,11 @@ static bool make_shaders(Globe *globe)
 		load_shader(&globe->bar_pixel, &bar_frag, "bar.frag") &&
 		load_shader(&globe->cloud_pixel, &cloud_frag, "cloud.frag") &&
 		load_shader(&globe->over_pixel, &over_frag, "over.frag") &&
-		set_layout(&globe->tile_vertex, tile_layout, 2, TILE_STRIDE_BYTES, "tile.vert") &&
-		set_layout(&globe->atmo_vertex, quad_layout, 1, QUAD_STRIDE_BYTES, "atmo.vert") &&
-		set_layout(&globe->star_vertex, star_layout, 2, STAR_STRIDE_BYTES, "star.vert") &&
-		set_layout(&globe->bar_vertex, quad_layout, 1, QUAD_STRIDE_BYTES, "bar.vert");
+		set_layout(&globe->tile_vertex, tile_layout, 3, (const uint32_t[]){ TILE_STRIDE_BYTES, RELIEF_STRIDE_BYTES },
+			"tile.vert") &&
+		set_layout(&globe->atmo_vertex, quad_layout, 1, (const uint32_t[]){ QUAD_STRIDE_BYTES }, "atmo.vert") &&
+		set_layout(&globe->star_vertex, star_layout, 2, (const uint32_t[]){ STAR_STRIDE_BYTES }, "star.vert") &&
+		set_layout(&globe->bar_vertex, quad_layout, 1, (const uint32_t[]){ QUAD_STRIDE_BYTES }, "bar.vert");
 }
 
 static bool make_meshes(Globe *globe)
@@ -174,10 +189,12 @@ static bool make_meshes(Globe *globe)
 	globe->tile_meshes = xsdk_gpu_alloc(TILE_INDICES_OFFSET_BYTES + TILE_INDICES_BYTES);
 	globe->star_vertices = xsdk_gpu_alloc(STAR_VERTICES_BYTES);
 	globe->quad_vertices = xsdk_gpu_alloc(QUAD_VERTICES_BYTES);
+	globe->relief_memory = xsdk_gpu_alloc(RELIEF_MEMORY_BYTES);
 	float (*const patch)[TILE_VERTEX_FLOATS] = malloc(TILE_MESH_BYTES);
 	uint16_t *const indices = malloc(TILE_INDICES_BYTES);
 	float (*const stars)[STAR_VERTEX_FLOATS] = malloc(STAR_VERTICES_BYTES);
-	const bool got = globe->tile_meshes && globe->star_vertices && globe->quad_vertices && patch && indices && stars;
+	const bool got = globe->tile_meshes && globe->star_vertices && globe->quad_vertices && globe->relief_memory &&
+		patch && indices && stars;
 	if (got) {
 		for (uint32_t level = 0; level < TILE_MESH_LEVELS; level++) {
 			tile_grid_vertices(TILE_Z_MIN + level, patch);
@@ -190,6 +207,10 @@ static bool make_meshes(Globe *globe)
 		// The frame's corners in clip space, as a strip.
 		static const float quad[QUAD_VERTICES][2] = { { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } };
 		write_gpu(globe->quad_vertices, quad, QUAD_VERTICES_BYTES);
+		// The relief of no height, before the others.
+		for (uint32_t i = 0; i < TERRAIN_RELIEF_WORDS; i++)
+			globe->relief_memory[i] = 0;
+		xsdk_gpu_invalidate(xsdk_gpu_address(globe->relief_memory), TERRAIN_RELIEF_BYTES);
 	} else {
 		app_log("globe: no memory for the meshes");
 	}
@@ -487,6 +508,7 @@ bool globe_create(Globe *globe)
 {
 	memset(globe, 0, sizeof *globe);
 	tile_cache_init(&globe->cache);
+	relief_cache_init(&globe->reliefs);
 	if (!make_shaders(globe) || !make_meshes(globe) || !make_tile_textures(globe) || !make_field_textures(globe) ||
 		!make_ramp(globe) || !load_maps(globe) || !make_cover_texture(&globe->cover, NULL) || !make_noise(globe))
 		return false;
@@ -754,9 +776,16 @@ static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, cons
 	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_6, &globe->ramp, &globe->ramp_sampler);
 
 	const uint32_t meshes = xsdk_gpu_address(globe->tile_meshes);
-	// The vertex shader's block: the matrix, then five vec4, of which the patch's place fills two.
+	const uint32_t reliefs = xsdk_gpu_address(globe->relief_memory);
+	// The vertex shader's block: the matrix, then seven vec4, of which the patch's place fills two. The check's plain
+	// frame is of a plain sphere.
 	float vertex_constants[TILE_VERT_PUSH_REGISTERS * 4];
 	memcpy(vertex_constants, camera->ground_projection.m, sizeof camera->ground_projection.m);
+	const float lit[8] = {
+		sun.x, sun.y, sun.z, 1.0f / (TERRAIN_HEIGHT_STEPS * (float)TERRAIN_EARTH_RADIUS_M),
+		frame->plain ? 0.0f : RELIEF_SLOPE / TERRAIN_SLOPE_STEPS, 1.0f / RELIEF_NEAR, RELIEF_POWER, 0.0f,
+	};
+	memcpy(&vertex_constants[36], lit, sizeof lit);
 	_Static_assert(sizeof(TilePlace) == 8 * sizeof(float), "a patch's place is two vec4");
 	for (uint32_t i = 0; i < globe->patch_count; i++) {
 		const TilePatch *const patch = &globe->patches[i];
@@ -774,12 +803,15 @@ static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, cons
 		const XsdkSamplerState *under_sampler;
 		patch_texture(globe, patch->key, patch->own, &own, &own_sampler, &vertex_constants[28]);
 		patch_texture(globe, patch->key, patch->under, &under, &under_sampler, &vertex_constants[32]);
+		const int32_t relief = globe->patch_relief[i];
+		vertex_constants[43] = relief < 0 ? globe->patch_lift[i] : 0.0f;
 		xsdk_gpu_set_vertex_constants(TILE_VERT_PUSH, vertex_constants, TILE_VERT_PUSH_REGISTERS);
 		const float fade[4] = { patch->fade, low, 0.0f, 0.0f };
 		xsdk_gpu_set_pixel_constants(GLOBE_FRAG_PUSH + 3, fade, 1);
 		xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_0, own, own_sampler);
 		xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_3, under, under_sampler);
 		xsdk_gpu_set_vertices(0, meshes + (tile_z(patch->key) - TILE_Z_MIN) * TILE_MESH_BYTES, TILE_MESH_BYTES);
+		xsdk_gpu_set_vertices(1, reliefs + (uint32_t)(relief + 1) * TERRAIN_RELIEF_BYTES, TERRAIN_RELIEF_BYTES);
 		xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, meshes + TILE_INDICES_OFFSET_BYTES, TILE_INDICES, false);
 	}
 	xsdk_gpu_set_depth_stencil(&globe->depth_off);
@@ -865,6 +897,88 @@ static void take_maps(Globe *globe, const GlobeFrame *frame)
 	}
 }
 
+// How high a tile's land stands, if its relief is held: which also counts the relief as used this frame, so
+// that of a tile the view is spared stays known.
+static bool relief_heights(void *context, TileKey key, float *low, float *high)
+{
+	Globe *const globe = context;
+	const int32_t slot = relief_cache_find(&globe->reliefs, key);
+	if (slot < 0)
+		return false;
+	ReliefSlot *const held = &globe->reliefs.slots[slot];
+	held->used_frame = globe->reliefs_frame;
+	*low = held->made.low;
+	*high = held->made.high;
+	return true;
+}
+
+// Gives each of the frame's patches its relief, makes a few of those not made yet or made of coarser heights than
+// are now held, the nearest first, and asks for the tiles of heights the patches are made of.
+static void plan_reliefs(Globe *globe, const TileSeen *seen, const GlobeFrame *frame)
+{
+	enum { NEEDS_NOTHING, NEEDS_BETTER, NEEDS_ANY };
+	static uint8_t needs[TILE_PATCHES_MAX];
+	static TileKey keys[TILE_PATCHES_MAX];
+	static uint32_t words[TERRAIN_RELIEF_WORDS];
+	const uint32_t generation = terrain_loader_generation();
+	for (uint32_t i = 0; i < globe->patch_count; i++) {
+		const TileKey key = globe->patches[i].key;
+		keys[i] = key;
+		needs[i] = NEEDS_NOTHING;
+		globe->patch_relief[i] = -1;
+		globe->patch_lift[i] = 0.0f;
+		if (frame->plain)
+			continue;
+		const int32_t slot = relief_cache_find(&globe->reliefs, key);
+		globe->patch_relief[i] = (int16_t)slot;
+		needs[i] = NEEDS_ANY;
+		if (slot >= 0) {
+			ReliefSlot *const held = &globe->reliefs.slots[slot];
+			held->used_frame = frame->number;
+			needs[i] = NEEDS_NOTHING;
+			if (held->checked != generation) {
+				if (terrain_loader_coarsest(key) > held->made.coarsest)
+					needs[i] = NEEDS_BETTER;
+				else
+					held->checked = generation;
+			}
+		}
+	}
+	for (uint32_t made = 0; made < RELIEFS_MADE_A_FRAME; made++) {
+		int32_t next = -1;
+		for (uint32_t i = 0; i < globe->patch_count; i++) {
+			if (needs[i] == NEEDS_NOTHING)
+				continue;
+			if (next < 0 || needs[i] > needs[next] ||
+				(needs[i] == needs[next] && seen[i].distance < seen[next].distance))
+				next = (int32_t)i;
+		}
+		const int32_t slot = next < 0 ? -1 : relief_cache_take(&globe->reliefs, keys[next], frame->number);
+		if (slot < 0)
+			break;
+		ReliefSlot *const held = &globe->reliefs.slots[slot];
+		terrain_loader_relief(keys[next], words, &held->made);
+		held->checked = generation;
+		write_gpu(globe->relief_memory + (size_t)(slot + 1) * TERRAIN_RELIEF_WORDS, words, TERRAIN_RELIEF_BYTES);
+		globe->patch_relief[next] = (int16_t)slot;
+		needs[next] = NEEDS_NOTHING;
+		globe->reliefs_made++;
+	}
+	// A patch still without one is drawn flat, at the height the land has at its middle.
+	for (uint32_t i = 0; i < globe->patch_count; i++) {
+		if (frame->plain || globe->patch_relief[i] >= 0)
+			continue;
+		double lat = 0.0;
+		double lon = 0.0;
+		tile_center(keys[i], &lat, &lon);
+		globe->patch_lift[i] = terrain_loader_height(lat, lon) / (float)TERRAIN_EARTH_RADIUS_M;
+	}
+	if (!frame->plain) {
+		TerrainKey wanted[TERRAIN_WANTED_MAX];
+		terrain_loader_want(wanted, terrain_wanted(keys, globe->patch_count, wanted, TERRAIN_WANTED_MAX));
+	}
+}
+
 void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 {
 	take_maps(globe, frame);
@@ -887,12 +1001,17 @@ void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 	}
 
 	static TileSeen seen[TILE_PATCHES_MAX];
-	globe->patch_count = tiles_select(camera, frame->height, seen, TILE_PATCHES_MAX);
+	// Chosen for land as high as any, less those whose own is known and doesn't reach the view.
+	globe->reliefs_frame = frame->number;
+	globe->patches_spared = 0;
+	globe->patch_count = tiles_select(camera, frame->height, frame->plain ? 0.0f : TERRAIN_HIGHEST,
+		frame->plain ? NULL : relief_heights, globe, seen, TILE_PATCHES_MAX, &globe->patches_spared);
 	TileKey wanted[TILE_WANTED_MAX];
 	uint32_t wanted_count = 0;
 	tiles_plan(&globe->cache, seen, globe->patch_count, frame->number, frame->seconds, frame->plain, globe->patches,
 		wanted, &wanted_count);
 	tile_loader_want(wanted, wanted_count);
+	plan_reliefs(globe, seen, frame);
 
 	globe->patches_sharp = 0;
 	globe->finest_shown = 0;
@@ -1108,6 +1227,7 @@ void globe_destroy(Globe *globe)
 	xsdk_texture_free(&globe->day);
 	for (uint32_t block = 0; block < GLOBE_TILE_BLOCKS; block++)
 		xsdk_gpu_free(globe->tile_memory[block]);
+	xsdk_gpu_free(globe->relief_memory);
 	xsdk_gpu_free(globe->quad_vertices);
 	xsdk_gpu_free(globe->star_vertices);
 	xsdk_gpu_free(globe->tile_meshes);

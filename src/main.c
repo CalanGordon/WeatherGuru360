@@ -24,6 +24,7 @@
 #include "net.h"
 #include "shot.h"
 #include "sun.h"
+#include "terrain_loader.h"
 #include "threads.h"
 #include "city_loader.h"
 #include "tile_loader.h"
@@ -105,6 +106,10 @@ static const float PLAY_RATE = 3.0f * 3600.0f;
 // A field of the forecast fades in and out over this long, and so do the clouds when B turns them off and on.
 static const float FIELD_FADE_SECONDS = 0.3f;
 static const float FRAME_SECONDS_MAX = 0.1f;
+// The camera stays this far above the land under it, in Earth radii, 40 m, and follows the land's height at
+// this rate a second, so heights that arrive, or a ridge flown over, lift it smoothly.
+static const float LAND_CLEAR = 6.3e-6f;
+static const float LAND_FOLLOW_RATE = 6.0f;
 // How often the log says how the app is doing.
 static const double STATUS_SECONDS = 15.0;
 // About 300 km and 25 km up.
@@ -518,7 +523,8 @@ static void draw_hud(const App *app, time_t utc)
 		"EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH"
 		" (Contains modified Copernicus Sentinel data 2016)");
 	xsdk_text_draw(left, bottom, 1, DIM_ARGB,
-		"Maps: NASA Blue Marble and Black Marble, through GIBS.   Clouds: NOAA nowCOAST.   Time: Open-Meteo.");
+		"Maps: NASA Blue Marble and Black Marble, through GIBS.   Clouds: NOAA nowCOAST.   Time: Open-Meteo."
+		"   Heights: Mapzen, USGS and others.");
 }
 
 // The average colour of the CHECK_BLOCK pixels square about (x, y) of a frame the GPU has resolved, as 0x00RRGGBB.
@@ -644,6 +650,31 @@ static void follow_forecast(App *app)
 	app->forecast_whole = app->forecast_whole || whole;
 }
 
+// Stands the camera on the land: the place it looks at is on the ground there, not under it at the level of the
+// sea, and the camera itself stays above the ground under it. The check's frames are of a plain sphere.
+static void stand_on_land(App *app, float seconds, bool checking)
+{
+	Camera *const camera = &app->camera;
+	if (checking) {
+		camera->ground = 0.0f;
+		camera->under = 0.0f;
+		return;
+	}
+	const float metre = 1.0f / (float)TERRAIN_EARTH_RADIUS_M;
+	const float looked_at = terrain_loader_height(camera->lat, camera->lon) * metre;
+	// Under the camera, where the last frame had it.
+	const double *const eye = camera->eye_exact;
+	const double distance = sqrt(eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2]);
+	const float under =
+		distance > 0.5 ? terrain_loader_height(asin(eye[1] / distance), atan2(eye[0], eye[2])) * metre : looked_at;
+	// How far above the place looked at the camera is: if that leaves it too near the land under it, or in it,
+	// the place looked at is taken as higher.
+	const float above = camera->altitude * cosf(camera->tilt);
+	const float wanted = fmaxf(looked_at, under + LAND_CLEAR - above);
+	camera->ground += (wanted - camera->ground) * fminf(seconds * LAND_FOLLOW_RATE, 1.0f);
+	camera->under = under;
+}
+
 // Each frame: read the pads, move the camera, draw the globe and the text into eDRAM, then resolve eDRAM into the next
 // front buffer and show it. A resolve undoes the target and the draws' state, so everything is set again every frame.
 static void run(App *app)
@@ -698,6 +729,7 @@ static void run(App *app)
 			}
 			clouds_cube_free(&clouds);
 		}
+		stand_on_land(app, seconds, checking);
 		camera_update(&app->camera, aspect);
 		const time_t utc = shown_time(app);
 		GlobeFrame globe_frame = {
@@ -746,10 +778,12 @@ static void run(App *app)
 		// got, and how fast it drew what.
 		status_frames++;
 		if (now - status_at >= STATUS_SECONDS) {
-			app_log("app: %.0f s in, %.1f frames a second from %.1f km up, with %u patches of ground and %u triangles of "
-				"buildings in %u tiles and %u blocks", now - started, (double)status_frames / (now - status_at),
-				(double)app->camera.height * EARTH_RADIUS_KM, (unsigned)app->globe.patch_count,
-				(unsigned)city->triangles_drawn, (unsigned)city->tiles_drawn, (unsigned)city->blocks_held);
+			app_log("app: %.0f s in, %.1f frames a second from %.1f km up over land %.0f m high, with %u patches of "
+				"ground, %u spared, and %u triangles of buildings in %u tiles and %u blocks", now - started,
+				(double)status_frames / (now - status_at), (double)app->camera.height * EARTH_RADIUS_KM,
+				(double)app->camera.under * TERRAIN_EARTH_RADIUS_M, (unsigned)app->globe.patch_count,
+				(unsigned)app->globe.patches_spared, (unsigned)city->triangles_drawn, (unsigned)city->tiles_drawn,
+				(unsigned)city->blocks_held);
 			status_at = now;
 			status_frames = 0;
 		}
@@ -810,8 +844,9 @@ static void stop_network(void)
 	const bool net_ended = net_stop();
 	const bool tiles_ended = tile_loader_stop();
 	const bool city_ended = city_loader_stop();
+	const bool terrain_ended = terrain_loader_stop();
 	const bool weather_ended = weather_stop();
-	if (net_ended && tiles_ended && city_ended && weather_ended)
+	if (net_ended && tiles_ended && city_ended && terrain_ended && weather_ended)
 		http_finish();
 }
 
@@ -837,6 +872,7 @@ int main(void)
 	const bool http = http_start();
 	if (http) {
 		net_start();
+		terrain_loader_start();
 		tile_loader_start();
 		city_loader_start();
 		weather_start();
@@ -885,6 +921,13 @@ int main(void)
 		(unsigned)app.finest_shown, (unsigned)app.patches_most, (unsigned)app.sharp_frames);
 	app_check("app: satellite tiles reached the globe as textures", app.globe.tiles_taken > 0);
 	app_check("app: every patch of ground in view came to show its own tile", app.sharp_frames > 0);
+	TerrainLoaderCounts land;
+	terrain_loader_counts(&land);
+	app_log("app: of the land's heights, %u tiles from the cache, %u from the network in %u KB, %u failed, %u held at "
+		"the end; %u reliefs made of them for the ground's patches", (unsigned)land.from_cache,
+		(unsigned)land.from_network, (unsigned)(land.network_bytes / 1024), (unsigned)land.failed, (unsigned)land.held,
+		(unsigned)app.globe.reliefs_made);
+	app_check("app: the land's heights reached the ground as reliefs", app.globe.reliefs_made > 0);
 
 	// And for the forecast: three fields fetched or read from the cache, read as numbers, painted as maps and made
 	// into textures. The first time, that takes PacIOOS about a minute.

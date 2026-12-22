@@ -9,6 +9,8 @@ layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_normal;
 // xy: where this is in the tile texture on the ground here. zw: where it is in the one under that.
 layout(location = 2) in vec4 v_day_uv;
+// The land's relief here (tile.vert): x, how much the ground leans away from the sun, and y, its slope squared.
+layout(location = 3) in vec2 v_relief;
 layout(location = 0) out vec4 o_color;
 layout(set = 0, binding = 0) uniform sampler2D u_day;
 layout(set = 0, binding = 1) uniform sampler2D u_night;
@@ -62,7 +64,10 @@ void main()
 	float mirror = max(dot(normal, normalize(look + pc.sun.xyz)), 0.0001);
 	float glint = pow(mirror, 120.0) * 0.9 + pow(mirror, 12.0) * 0.12;
 
-	vec3 ground = day * tint * ((1.0 - shadow) * (0.02 + 1.06 * daylight));
+	// A slope toward the sun is brighter than flat ground and one away from it darker, as a map's hill shading
+	// has it: the light on the slope over the light on the flat, for a sun halfway up the sky.
+	float relief = clamp((1.0 - v_relief.x) / sqrt(1.0 + v_relief.y), 0.42, 1.45);
+	vec3 ground = day * tint * ((1.0 - shadow) * (0.02 + 1.06 * daylight) * relief);
 	ground += vec3(1.0, 0.93, 0.80) * (glint * water * daylight * (1.0 - shadow));
 	// The night map is the land and ice by moonlight, dark blue, with the cities' lights far brighter on it: its red
 	// stays under a fifth but for the lights.
@@ -77,7 +82,7 @@ void main()
 	// the coasts can be made out.
 	float value = mix(texture(u_field_before, v_uv).r, texture(u_field_after, v_uv).r, pc.field.x);
 	vec4 paint = texture(u_ramp, vec2(value, pc.field.y));
-	vec3 painted = paint.rgb * ((0.50 + 0.55 * daylight) * (1.0 - 0.14 * water));
+	vec3 painted = paint.rgb * ((0.50 + 0.55 * daylight) * (1.0 - 0.14 * water) * mix(1.0, relief, 0.7 * daylight));
 	painted += vec3(1.0, 0.86, 0.62) * (lamps * 1.2 * points);
 	vec3 color = mix(ground, painted, paint.a * pc.field.z);
 	o_color = vec4(mix(color, day, pc.sun.w), 1.0);

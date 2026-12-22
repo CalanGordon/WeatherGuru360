@@ -29,7 +29,11 @@ typedef struct {
 	// clockwise from north.
 	float tilt;
 	float heading;
-	// Worked out by camera_update: where the camera is, its height above the ground, its axes, the tangents of half
+	// How high the land stands at the place looked at, above the sphere, in Earth radii: the camera looks at the
+	// ground there, not through it at the level of the sea. And how high it stands under the camera itself.
+	float ground;
+	float under;
+	// Worked out by camera_update: where the camera is, its height above the sphere, its axes, the tangents of half
 	// its field of view, and its matrices: the world into clip space; the same for positions measured from the camera,
 	// which the ground is drawn with, as close to the ground the difference of two positions keeps digits their sum
 	// with the camera's loses; and directions from the camera into clip space, for the sky.
@@ -38,6 +42,8 @@ typedef struct {
 	// half a metre.
 	double eye_exact[3];
 	float height;
+	// Its height above the land under it.
+	float clear;
 	Vec3 forward;
 	Vec3 right;
 	Vec3 up;

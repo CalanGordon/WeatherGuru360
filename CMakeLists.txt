@@ -38,6 +38,8 @@ add_executable(app
 	src/shot.c
 	src/stb_impl.c
 	src/sun.c
+	src/terrain.c
+	src/terrain_loader.c
 	src/threads.c
 	src/tile_loader.c
 	src/tiles.c

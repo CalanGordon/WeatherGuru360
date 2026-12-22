@@ -9,6 +9,9 @@ static const unsigned char earth_day[] = {
 static const unsigned char earth_night[] = {
 #embed "../assets/earth_night.jpg"
 };
+static const unsigned char land[] = {
+#embed "../assets/land_0.png"
+};
 // PEM, ended with a 0 as Mbed TLS reads it, so libcurl needs no copy of its own to add one.
 static const unsigned char ca_roots[] = {
 #embed <cacert.pem>
@@ -17,4 +20,5 @@ static const unsigned char ca_roots[] = {
 
 const Asset asset_earth_day = { earth_day, sizeof earth_day };
 const Asset asset_earth_night = { earth_night, sizeof earth_night };
+const Asset asset_land = { land, sizeof land };
 const Asset asset_ca_roots = { ca_roots, sizeof ca_roots };

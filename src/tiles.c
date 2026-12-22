@@ -7,8 +7,9 @@
 static const double PI = 3.14159265358979323846;
 // A tile is split while one of its pixels would cover more than this many of the screen's.
 static const double SPLIT_PIXELS = 1.2;
-// A skirt hangs this far below its patch's edge, as a part of the tile's side.
-static const double SKIRT_PART = 0.02;
+// A skirt hangs this far below its patch's edge, as a part of the tile's side: further than the land's height can
+// differ between a patch and a coarser one beside it, whose grid has half as many vertices along the edge.
+static const double SKIRT_PART = 0.03;
 // The horizon is taken this much further than it is, so no patch at the limb is dropped a frame early.
 static const double HORIZON_SLACK = 0.01;
 // Toward the poles a tile's columns crowd together; there the split works from between its two scales, and never
@@ -174,7 +175,7 @@ void tile_place_exact(TileKey key, const double eye[3], TilePlace *place)
 	place->centre_trig[3] = (float)cos(lon);
 }
 
-Vec3 tile_vertex_from_eye(const TilePlace *place, const float vertex[TILE_VERTEX_FLOATS])
+Vec3 tile_vertex_from_eye(const TilePlace *place, const float vertex[TILE_VERTEX_FLOATS], float lift)
 {
 	// As src/shaders/tile.vert: the differences of the sines and cosines from the middle's, by the angle sum
 	// formulas, and the position's difference from the middle's built from those, every term small.
@@ -194,7 +195,7 @@ Vec3 tile_vertex_from_eye(const TilePlace *place, const float vertex[TILE_VERTEX
 	const Vec3 centre = { cos_lat * sin_lon, sin_lat, cos_lat * cos_lon };
 	const Vec3 normal = vec3_add(centre, offset);
 	const Vec3 from_eye = { place->centre_from_eye[0], place->centre_from_eye[1], place->centre_from_eye[2] };
-	return vec3_sub(vec3_add(from_eye, offset), vec3_scale(normal, vertex[2] * place->skirt));
+	return vec3_add(vec3_add(from_eye, offset), vec3_scale(normal, lift - vertex[2] * place->skirt));
 }
 
 // What choosing a view's tiles needs of the camera.
@@ -210,6 +211,12 @@ typedef struct {
 	double horizon;
 	double tan_x;
 	double tan_y;
+	// How high the ground the camera looks at stands, and as high as any may, in Earth radii.
+	double ground;
+	double highest;
+	TileHeights heights;
+	void *context;
+	uint32_t spared;
 	// The angle a pixel covers, in radians.
 	double pixel_angle;
 	TileSeen *seen;
@@ -217,32 +224,56 @@ typedef struct {
 	uint32_t max;
 } Choice;
 
-// Whether any of a tile might show: it is this side of the horizon, and its ball meets the view's pyramid.
-static bool tile_shows(const Choice *choice, Point centre, double radius)
+static Point point_scale(Point a, double by)
+{
+	return (Point){ a.x * by, a.y * by, a.z * by };
+}
+
+// Whether any of a tile might show, its ground between `low` and `high` above the sphere: it is this side of the
+// horizon, and a ball that holds it at all those heights meets the view's pyramid. `centre` and `radius` are of
+// the ball that holds it on the sphere.
+static bool tile_shows(const Choice *choice, Point centre, double radius, double low, double high)
 {
 	const double from_under = acos(clamp(point_dot(centre, choice->eye_unit), -1.0, 1.0));
 	const double reach = 2.0 * asin(clamp(radius / 2.0, 0.0, 1.0));
-	if (from_under - reach > choice->horizon + HORIZON_SLACK)
+	// Land that stands high shows from past the horizon the sea has.
+	const double past = acos(1.0 / (1.0 + high));
+	if (from_under - reach > choice->horizon + past + HORIZON_SLACK)
 		return false;
-	const Point from_eye = point_sub(centre, choice->eye);
+	const double held = radius * (1.0 + high) + (high - low) / 2.0;
+	const Point from_eye = point_sub(point_scale(centre, 1.0 + (low + high) / 2.0), choice->eye);
 	const double ahead = point_dot(from_eye, choice->forward);
 	const double across = point_dot(from_eye, choice->right);
 	const double above = point_dot(from_eye, choice->up);
-	if (ahead < -radius)
+	if (ahead < -held)
 		return false;
 	const double side = sqrt(1.0 + choice->tan_x * choice->tan_x);
 	const double top = sqrt(1.0 + choice->tan_y * choice->tan_y);
-	return (fabs(across) - ahead * choice->tan_x) / side <= radius &&
-		(fabs(above) - ahead * choice->tan_y) / top <= radius;
+	return (fabs(across) - ahead * choice->tan_x) / side <= held &&
+		(fabs(above) - ahead * choice->tan_y) / top <= held;
 }
 
+// The ball about a tile's middle that holds it on the sphere: its corners are its furthest points.
+static double tile_ball(uint32_t z, uint32_t row, uint32_t col, Point *centre)
+{
+	const double span = tile_span(z);
+	const double lat_top = PI / 2.0 - (double)row * span;
+	const double lon_left = -PI + (double)col * span;
+	*centre = point_at(lat_top - span / 2.0, lon_left + span / 2.0);
+	double radius = 0.0;
+	for (uint32_t corner = 0; corner < 4; corner++) {
+		const Point at = point_at(corner < 2 ? lat_top : lat_top - span, corner % 2 ? lon_left + span : lon_left);
+		const Point off = point_sub(at, *centre);
+		radius = fmax(radius, sqrt(point_dot(off, off)));
+	}
+	return radius * 1.02;
+}
 static void visit(Choice *choice, uint32_t z, uint32_t row, uint32_t col)
 {
 	const double span = tile_span(z);
 	const double lat_top = PI / 2.0 - (double)row * span;
 	const double lat_bottom = lat_top - span;
 	const double lon_left = -PI + (double)col * span;
-	const double lat_centre = lat_top - span / 2.0;
 	const double lon_centre = lon_left + span / 2.0;
 
 	// The ground of the tile nearest the camera: under the camera if that is in the tile, else on its edge.
@@ -250,19 +281,14 @@ static void visit(Choice *choice, uint32_t z, uint32_t row, uint32_t col)
 	lon_off -= 2.0 * PI * floor((lon_off + PI) / (2.0 * PI));
 	const Point nearest =
 		point_at(clamp(choice->eye_lat, lat_bottom, lat_top), lon_centre + clamp(lon_off, -span / 2.0, span / 2.0));
-	const Point to_nearest = point_sub(nearest, choice->eye);
+	// How far that is, at the height the ground the camera looks at has.
+	const Point to_nearest = point_sub(point_scale(nearest, 1.0 + choice->ground), choice->eye);
 	const double distance = sqrt(point_dot(to_nearest, to_nearest));
 
 	if (z >= TILE_Z_MIN) {
-		// A ball about the tile's middle that holds it: its corners are its furthest points.
-		const Point centre = point_at(lat_centre, lon_centre);
-		double radius = 0.0;
-		for (uint32_t corner = 0; corner < 4; corner++) {
-			const Point at = point_at(corner < 2 ? lat_top : lat_bottom, corner % 2 ? lon_left + span : lon_left);
-			const Point off = point_sub(at, centre);
-			radius = fmax(radius, sqrt(point_dot(off, off)));
-		}
-		if (!tile_shows(choice, centre, radius * 1.02))
+		Point centre;
+		const double radius = tile_ball(z, row, col, &centre);
+		if (!tile_shows(choice, centre, radius, 0.0, choice->highest))
 			return;
 		const double least_lat = lat_bottom < 0.0 && lat_top > 0.0 ? 0.0 : fmin(fabs(lat_top), fabs(lat_bottom));
 		const double polar = sqrt(fmax(cos(least_lat), POLAR_LEAST));
@@ -272,6 +298,14 @@ static void visit(Choice *choice, uint32_t z, uint32_t row, uint32_t col)
 			span * polar * sqrt(sqrt(slant)) <= SPLIT_PIXELS * TILE_PIXELS * distance * choice->pixel_angle;
 		// Splitting adds three patches; one that can't be split for want of room is drawn as it is.
 		if (z == TILE_Z_MAX || fine_enough || choice->count + 4 > choice->max) {
+			// It was kept for land as high as any; if its own is known and doesn't reach the view, it goes.
+			float low = 0.0f;
+			float high = 0.0f;
+			if (choice->heights && choice->heights(choice->context, tile_key(z, row, col), &low, &high) &&
+				!tile_shows(choice, centre, radius, low, high)) {
+				choice->spared++;
+				return;
+			}
 			if (choice->count < choice->max)
 				choice->seen[choice->count++] = (TileSeen){ tile_key(z, row, col), (float)distance };
 			return;
@@ -281,26 +315,40 @@ static void visit(Choice *choice, uint32_t z, uint32_t row, uint32_t col)
 		visit(choice, z + 1, row * 2 + child / 2, col * 2 + child % 2);
 }
 
-uint32_t tiles_select(const Camera *camera, float screen_height, TileSeen *seen, uint32_t max)
+// What choosing needs of a camera, for a frame screen_height pixels high.
+static Choice choice_of(const Camera *camera, float screen_height)
 {
 	Choice choice = {
-		.eye = point_of(camera->eye),
+		.eye = { camera->eye_exact[0], camera->eye_exact[1], camera->eye_exact[2] },
 		.forward = point_of(camera->forward),
 		.right = point_of(camera->right),
 		.up = point_of(camera->up),
 		.tan_x = camera->tan_half_fov_x,
 		.tan_y = camera->tan_half_fov_y,
+		.ground = camera->ground,
 		.pixel_angle = 2.0 * (double)camera->tan_half_fov_y / (double)screen_height,
-		.seen = seen,
-		.max = max,
 	};
 	const double distance = sqrt(point_dot(choice.eye, choice.eye));
 	choice.eye_unit = (Point){ choice.eye.x / distance, choice.eye.y / distance, choice.eye.z / distance };
 	choice.eye_lat = asin(clamp(choice.eye_unit.y, -1.0, 1.0));
 	choice.eye_lon = atan2(choice.eye_unit.x, choice.eye_unit.z);
 	choice.horizon = acos(clamp(1.0 / distance, -1.0, 1.0));
+	return choice;
+}
+
+uint32_t tiles_select(const Camera *camera, float screen_height, float highest, TileHeights heights, void *context,
+	TileSeen *seen, uint32_t max, uint32_t *spared)
+{
+	Choice choice = choice_of(camera, screen_height);
+	choice.highest = highest;
+	choice.heights = heights;
+	choice.context = context;
+	choice.seen = seen;
+	choice.max = max;
 	visit(&choice, 0, 0, 0);
 	visit(&choice, 0, 0, 1);
+	if (spared)
+		*spared = choice.spared;
 	return choice.count;
 }
 

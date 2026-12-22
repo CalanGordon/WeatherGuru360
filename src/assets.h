@@ -15,6 +15,8 @@ typedef struct {
 // pole at the top.
 extern const Asset asset_earth_day;
 extern const Asset asset_earth_night;
+// The land's heights over the whole Earth, the tile of zoom 0 that src/terrain.h describes.
+extern const Asset asset_land;
 // The certificate authorities HTTPS trusts: Mozilla's roots as mbedtls-xenon carries them, in PEM, with a 0 after them.
 extern const Asset asset_ca_roots;
 
