@@ -73,7 +73,8 @@ or rain. The graphics are the point of it.
   OpenStreetMap's outlines and heights) made into a mesh of walls and roofs, the tiles near a place, and the
   address the server keeps them under. `src/city_loader.c` fetches the tiles and makes the meshes on two
   threads, from `cache/osm/` beside the `.xex` or from OpenFreeMap, gzipped. `src/city_draw.c` holds the
-  meshes in slots of GPU memory and draws them with `src/shaders/city.vert` and `city.frag`: each from its
+  meshes in blocks of GPU memory, a part of a mesh each, written a part a frame, and draws them with
+  `src/shaders/city.vert` and `city.frag`: each from its
   tile's middle, as the ground is drawn from the camera, with windows that mirror the sky by day and are lit
   by night.
 - `src/http.c`: libcurl for every thread that asks the network anything. `src/net.c`: a thread that asks the time
@@ -127,8 +128,9 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   most.
 - **NOAA's clouds map has a white line down its first columns,** at 180 west, and white where no satellite
   sees; `clouds_clean_map` takes both out before anything is made of the map.
-- **xsdk draws at most 65,535 indices a call,** so a mesh larger than that is drawn in pieces
-  (`src/city_draw.c`).
+- **xsdk draws at most 65,535 indices a call,** and the middle of an old city is 2,000 buildings a tile: a
+  mesh is made in parts of at most 16,384 vertices (`src/city.h`), each drawn by itself with 16-bit indices.
+  A tile of a real city, `tests/osm_sample.pbf.gz`, is what showed a single part to be far too few.
 
 ## Where to look in xsdk
 

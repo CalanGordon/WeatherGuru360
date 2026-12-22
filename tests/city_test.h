@@ -17,9 +17,9 @@ enum {
 	CITY_TEST_CORNERS = 8,
 	// The tile crowded past what a mesh has room for: a square of small buildings this many a side, each this many
 	// of the tile's units a side and this many from the next, and a large one beyond them.
-	CITY_TEST_CROWD = 80,
+	CITY_TEST_CROWD = 95,
 	CITY_TEST_SMALL = 20,
-	CITY_TEST_PITCH = 48,
+	CITY_TEST_PITCH = 40,
 	CITY_TEST_LARGE_FROM = 3850,
 	CITY_TEST_LARGE_TO = 4050,
 };
@@ -378,17 +378,35 @@ static CityTestFound city_test_find(const CityMesh *mesh, CityTestBox box)
 }
 
 // Whether a mesh is one that can be drawn: every index of a vertex it has, three to a triangle, and every tint
-// 127 at most; or nothing at all.
+// 127 at most; its parts one after another through all of it, none larger than a part may be, and each one's
+// indices of its own vertices; or nothing at all.
 static bool city_test_sound(const CityMesh *mesh)
 {
 	if (mesh->vertex_count == 0 || mesh->index_count == 0)
-		return mesh->vertex_count == 0 && mesh->index_count == 0 && !mesh->vertices && !mesh->indices;
-	if (!mesh->vertices || !mesh->indices || mesh->index_count % 3 != 0 || mesh->vertex_count > CITY_VERTICES_MAX)
+		return mesh->vertex_count == 0 && mesh->index_count == 0 && !mesh->vertices && !mesh->indices &&
+			mesh->part_count == 0;
+	if (!mesh->vertices || !mesh->indices || mesh->index_count % 3 != 0 || mesh->vertex_count > CITY_VERTICES_MAX ||
+		mesh->part_count == 0 || mesh->part_count > CITY_PARTS_MAX)
 		return false;
-	for (uint32_t i = 0; i < mesh->index_count; i++) {
-		if (mesh->indices[i] >= mesh->vertex_count)
+	uint32_t vertices = 0;
+	uint32_t indices = 0;
+	for (uint32_t p = 0; p < mesh->part_count; p++) {
+		const CityPart *const part = &mesh->parts[p];
+		if (part->first_vertex != vertices || part->first_index != indices || part->vertex_count == 0 ||
+			part->vertex_count > CITY_PART_VERTICES || part->index_count == 0 ||
+			part->index_count > CITY_PART_INDICES || part->index_count % 3 != 0 ||
+			part->vertex_count > mesh->vertex_count - vertices || part->index_count > mesh->index_count - indices)
 			return false;
+		for (uint32_t i = 0; i < part->index_count; i++) {
+			const uint32_t index = mesh->indices[part->first_index + i];
+			if (index < part->first_vertex || index - part->first_vertex >= part->vertex_count)
+				return false;
+		}
+		vertices += part->vertex_count;
+		indices += part->index_count;
 	}
+	if (vertices != mesh->vertex_count || indices != mesh->index_count)
+		return false;
 	for (uint32_t i = 0; i < mesh->vertex_count; i++) {
 		if ((mesh->vertices[(size_t)i * CITY_VERTEX_WORDS + 2] >> 24) > 127u)
 			return false;
@@ -573,7 +591,7 @@ static void city_test_check_meshes(void)
 	free(tile.bytes);
 }
 
-// A tile of more buildings than a mesh has room for: 6,400 small ones in a feature, 20 vertices each, and after
+// A tile of more buildings than a mesh has room for: 9,025 small ones in a feature, 20 vertices each, and after
 // them, in a feature of its own, a large one.
 static void city_test_check_crowd(void)
 {
@@ -628,6 +646,12 @@ static void city_test_check_crowd(void)
 	check("city: a tile of more buildings than a mesh has room for fills the mesh, and the rest are counted",
 		made && city_test_sound(&mesh) && mesh.vertex_count == 20 * kept && mesh.buildings == kept &&
 		mesh.left_out == all - kept && mesh.left_out > 0);
+	// A part holds this many of them, 20 vertices and 30 indices each.
+	const uint32_t to_a_part = CITY_PART_VERTICES / 20;
+	check("city: a mesh of more vertices than 16 bits count is in parts, each full but the last",
+		made && mesh.part_count == (kept + to_a_part - 1) / to_a_part && mesh.part_count > 1 &&
+		mesh.parts[0].vertex_count == 20 * to_a_part && mesh.parts[0].index_count == 30 * to_a_part &&
+		mesh.parts[1].first_vertex == 20 * to_a_part);
 	const CityTestBox box = {
 		.west = (float)(CITY_TEST_LARGE_FROM - 2048) * unit_m - 1.0f,
 		.south = -(float)(CITY_TEST_LARGE_TO - 2048) * unit_m - 1.0f,

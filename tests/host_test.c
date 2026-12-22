@@ -1377,10 +1377,13 @@ static void check_city_sample(void)
 		app_log("city: the sample made no mesh: %s", why);
 		return;
 	}
-	app_log("city: Vienna's middle, %u bytes: %u buildings and %u left out, %u vertices, %u triangles, the tallest "
-			"%.0f m, made in %.3f s",
+	app_log("city: Vienna's middle, %u bytes: %u buildings and %u left out, %u vertices and %u triangles in %u "
+			"parts, the tallest %.0f m, made in %.3f s",
 		(unsigned)tile_bytes, (unsigned)mesh.buildings, (unsigned)mesh.left_out, (unsigned)mesh.vertex_count,
-		(unsigned)(mesh.index_count / 3), (double)mesh.tallest_m, seconds);
+		(unsigned)(mesh.index_count / 3), (unsigned)mesh.part_count, (double)mesh.tallest_m, seconds);
+	// As crowded a tile as an old city has: a mesh that left many of its buildings out would show streets of gaps.
+	check("city: the mesh has room for all the buildings of the middle of Vienna, in more parts than one",
+		mesh.left_out == 0 && mesh.buildings > 2000 && mesh.part_count > 1);
 	// The cathedral's spire is 136 m, and nothing in the middle of Vienna is three times that.
 	check("city: its tallest roof is a tower's and no skyscraper's", mesh.tallest_m > 40.0f && mesh.tallest_m < 400.0f);
 	double lat = 0.0;

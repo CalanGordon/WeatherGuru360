@@ -6,27 +6,24 @@
 
 #include "app_log.h"
 #include "app_shaders.h"
-#include "city_loader.h"
 
 enum {
 	VERTEX_BYTES = CITY_VERTEX_WORDS * 4,
 	FACE_OFFSET_BYTES = 8,
-	// A wall is four vertices and six indices and a roof fewer than three indices a vertex, so a mesh has under
-	// nine indices to five vertices; 16 bits each, as no mesh has more vertices than those count.
-	SLOT_INDICES = CITY_VERTICES_MAX / 5 * 9,
-	SLOT_VERTICES_BYTES = CITY_VERTICES_MAX * VERTEX_BYTES,
-	SLOT_INDICES_BYTES = (SLOT_INDICES * 2 + 3) / 4 * 4,
-	// xsdk's memory for the GPU comes in pages of 64 KiB, and a slot starts on one.
+	// A block holds a part of a mesh at its largest: its vertices, then its indices, 16 bits each. xsdk's memory for
+	// the GPU comes in pages of 64 KiB, and a block is a whole number of them.
+	BLOCK_VERTICES_BYTES = CITY_PART_VERTICES * VERTEX_BYTES,
+	BLOCK_INDICES_BYTES = CITY_PART_INDICES * 2,
+	BLOCK_BYTES = BLOCK_VERTICES_BYTES + BLOCK_INDICES_BYTES,
 	PAGE_BYTES = 64 * 1024,
-	SLOT_BYTES = (SLOT_VERTICES_BYTES + SLOT_INDICES_BYTES + PAGE_BYTES - 1) / PAGE_BYTES * PAGE_BYTES,
-	// xsdk draws at most 65,535 indices at once: this many is whole triangles, and a whole number of words.
-	DRAW_INDICES = 65532,
-	// A slot is written again only once this many frames have gone by without its being drawn, so the GPU has
-	// done with what it held.
+	// A block is written again only once this many frames have gone by without its tile's being drawn, so the
+	// GPU has done with what it held.
 	FRAMES_BEFORE_REUSE = 3,
 };
-_Static_assert(CITY_VERTICES_MAX <= 65535, "a mesh's indices are written as 16 bits each");
-_Static_assert(DRAW_INDICES % 3 == 0 && DRAW_INDICES % 2 == 0, "a draw ends on a whole triangle and a whole word");
+_Static_assert(BLOCK_BYTES % PAGE_BYTES == 0, "a block of the buildings' memory is whole pages");
+_Static_assert(CITY_PART_VERTICES <= 65536, "a part's indices are written as 16 bits each");
+_Static_assert(CITY_PART_INDICES <= 65535 && BLOCK_INDICES_BYTES % 4 == 0, "xsdk draws a part's indices at once");
+_Static_assert(CITY_BLOCKS <= 256, "a slot names a block in 8 bits");
 _Static_assert(CITY_VERT_PUSH_REGISTERS == 9, "city.vert's push constants are one mat4 and five vec4");
 _Static_assert(CITY_FRAG_PUSH_REGISTERS == 3, "city.frag's push constants are three vec4");
 
@@ -57,9 +54,9 @@ static double seconds_now(void)
 	return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
 }
 
-static volatile uint32_t *slot_memory(const CityDraw *city, uint32_t slot)
+static volatile uint32_t *block_memory(const CityDraw *city, uint32_t block)
 {
-	return city->memory + (size_t)slot * (SLOT_BYTES / 4);
+	return city->memory + (size_t)block * (BLOCK_BYTES / 4);
 }
 
 void city_draw_create(CityDraw *city)
@@ -69,6 +66,7 @@ void city_draw_create(CityDraw *city)
 		city->slots[i].key = CITY_NONE;
 	for (uint32_t i = 0; i < CITY_EMPTY_MAX; i++)
 		city->empty[i] = CITY_NONE;
+	city->arriving_slot = -1;
 	NTSTATUS status = xsdk_shader_load(&city->vertex, city_vert.container, city_vert.container_bytes);
 	if (NT_SUCCESS(status))
 		status = xsdk_shader_load(&city->pixel, city_frag.container, city_frag.container_bytes);
@@ -78,10 +76,10 @@ void city_draw_create(CityDraw *city)
 		app_log("city: the buildings' shaders couldn't be made, so there are none: 0x%08X", (unsigned)status);
 		return;
 	}
-	city->memory = xsdk_gpu_alloc(CITY_SLOTS * SLOT_BYTES);
+	city->memory = xsdk_gpu_alloc(CITY_BLOCKS * BLOCK_BYTES);
 	if (!city->memory) {
 		app_log("city: xsdk_gpu_alloc failed for the buildings' %u MB, so there are none",
-			(unsigned)(CITY_SLOTS * SLOT_BYTES / (1024 * 1024)));
+			(unsigned)(CITY_BLOCKS * BLOCK_BYTES / (1024 * 1024)));
 		return;
 	}
 	const XsdkDepthStencil depth_on = {
@@ -107,11 +105,15 @@ void city_draw_create(CityDraw *city)
 	};
 	xsdk_gpu_blend_state(&city->opaque, &opaque);
 	city->ready = true;
-	app_log("city: %u slots of %u KB for the buildings' meshes", (unsigned)CITY_SLOTS, (unsigned)(SLOT_BYTES / 1024));
+	app_log("city: %u blocks of %u KB for the buildings' meshes, %u MB", (unsigned)CITY_BLOCKS,
+		(unsigned)(BLOCK_BYTES / 1024), (unsigned)(CITY_BLOCKS * BLOCK_BYTES / (1024 * 1024)));
 }
 
 void city_draw_destroy(CityDraw *city)
 {
+	if (city->arriving)
+		city_mesh_free(&city->arrived.mesh);
+	city->arriving = false;
 	if (city->memory)
 		xsdk_gpu_free(city->memory);
 	city->memory = NULL;
@@ -135,76 +137,167 @@ static bool known_empty(const CityDraw *city, uint32_t key)
 	return false;
 }
 
-// A slot a mesh may be written to: one with nothing in it, else the one longest out of the view, if the GPU has
-// done with it. -1 if there is none yet.
-static int32_t slot_to_write(const CityDraw *city)
+static void note_empty(CityDraw *city, uint32_t key)
 {
-	int32_t best = -1;
+	city->empty[city->empty_next] = key;
+	city->empty_next = (city->empty_next + 1) % CITY_EMPTY_MAX;
+}
+
+// Empties a slot: its blocks are free for other parts.
+static void clear_slot(CityDraw *city, int32_t index)
+{
+	CitySlot *const slot = &city->slots[index];
+	for (uint32_t p = 0; p < slot->part_count; p++)
+		city->block_held[slot->blocks[p]] = false;
+	city->blocks_held -= slot->part_count;
+	slot->part_count = 0;
+	slot->whole = false;
+	slot->key = CITY_NONE;
+}
+
+// Empties the slot longest out of the view, if the GPU has done with one, and returns it; -1 if there is none. The
+// slot a mesh is being written to is never it.
+static int32_t clear_oldest(CityDraw *city)
+{
+	int32_t oldest = -1;
 	for (int32_t i = 0; i < CITY_SLOTS; i++) {
 		const CitySlot *const slot = &city->slots[i];
-		if (slot->wanted || slot->frames_unwanted < FRAMES_BEFORE_REUSE)
+		if (slot->key == CITY_NONE || slot->wanted || slot->frames_unwanted < FRAMES_BEFORE_REUSE ||
+			(city->arriving && i == city->arriving_slot))
 			continue;
-		if (slot->key == CITY_NONE)
-			return i;
-		if (best < 0 || slot->frames_unwanted > city->slots[best].frames_unwanted)
-			best = i;
+		if (oldest < 0 || slot->frames_unwanted > city->slots[oldest].frames_unwanted)
+			oldest = i;
 	}
-	return best;
+	if (oldest >= 0)
+		clear_slot(city, oldest);
+	return oldest;
 }
 
-// Writes a mesh into a slot's memory with volatile 32-bit stores (xsdk:docs/PITFALLS.md, "Plain stores to GPU
-// memory"): its vertices as they are, then its indices two to a word, the first in the word's high half, which is
-// the order the console's memory has them in.
-static void write_mesh(const CityDraw *city, uint32_t slot, const CityMesh *mesh, uint32_t index_count)
+// A slot with nothing in it, emptying the one longest out of the view for it if need be; -1 if there is none yet.
+static int32_t empty_slot(CityDraw *city)
 {
-	volatile uint32_t *const vertices = slot_memory(city, slot);
-	volatile uint32_t *const indices = vertices + SLOT_VERTICES_BYTES / 4;
-	const uint32_t vertex_words = mesh->vertex_count * CITY_VERTEX_WORDS;
-	for (uint32_t i = 0; i < vertex_words; i++)
-		vertices[i] = mesh->vertices[i];
-	for (uint32_t i = 0; i < index_count; i += 2) {
-		const uint32_t second = i + 1 < index_count ? mesh->indices[i + 1] : 0;
-		indices[i / 2] = mesh->indices[i] << 16 | second;
-	}
-	xsdk_gpu_invalidate(xsdk_gpu_address(vertices), vertex_words * 4);
-	xsdk_gpu_invalidate(xsdk_gpu_address(indices), (index_count + 1) / 2 * 4);
+	const int32_t empty = slot_of(city, CITY_NONE);
+	return empty >= 0 ? empty : clear_oldest(city);
 }
 
-// Puts a mesh that has arrived in a slot, if a slot is free for one.
+// A block that holds no part, emptying the slots out of the view for one, the longest out first; -1 if every block
+// is of a tile the view wants.
+static int32_t free_block(CityDraw *city)
+{
+	while (city->blocks_held == CITY_BLOCKS)
+		if (clear_oldest(city) < 0)
+			return -1;
+	for (int32_t i = 0; i < CITY_BLOCKS; i++)
+		if (!city->block_held[i])
+			return i;
+	return -1;
+}
+
+// Writes a part of a mesh into a block with volatile 32-bit stores (xsdk:docs/PITFALLS.md, "Plain stores to GPU
+// memory"): its vertices as they are, then its indices, each counted from the part's first vertex, two to a word,
+// the first in the word's high half, which is the order the console's memory has them in.
+static void write_part(const CityDraw *city, uint32_t block, const CityMesh *mesh, const CityPart *part)
+{
+	volatile uint32_t *const vertices = block_memory(city, block);
+	volatile uint32_t *const indices = vertices + BLOCK_VERTICES_BYTES / 4;
+	const uint32_t *const words = mesh->vertices + (size_t)part->first_vertex * CITY_VERTEX_WORDS;
+	const uint32_t word_count = part->vertex_count * CITY_VERTEX_WORDS;
+	for (uint32_t i = 0; i < word_count; i++)
+		vertices[i] = words[i];
+	const uint32_t *const drawn = mesh->indices + part->first_index;
+	for (uint32_t i = 0; i < part->index_count; i += 2) {
+		const uint32_t first = drawn[i] - part->first_vertex;
+		const uint32_t second = i + 1 < part->index_count ? drawn[i + 1] - part->first_vertex : 0;
+		indices[i / 2] = first << 16 | second;
+	}
+	xsdk_gpu_invalidate(xsdk_gpu_address(vertices), word_count * 4);
+	xsdk_gpu_invalidate(xsdk_gpu_address(indices), (part->index_count + 1) / 2 * 4);
+}
+
+// The mesh being written is done with, whole or not.
+static void end_arrival(CityDraw *city)
+{
+	city_mesh_free(&city->arrived.mesh);
+	city->arriving = false;
+	city->arriving_slot = -1;
+}
+
+// Takes a mesh that has arrived, if none is being written, and writes one part of the mesh being written: a frame
+// writes no more than that, as the middle of a city is a megabyte and more.
 static void take_mesh(CityDraw *city)
 {
-	const int32_t free_slot = slot_to_write(city);
-	CityLoaded loaded;
-	if (free_slot < 0 || !city_loader_take(&loaded))
-		return;
-	if (loaded.mesh.vertex_count == 0) {
-		city->empty[city->empty_next] = loaded.key;
-		city->empty_next = (city->empty_next + 1) % CITY_EMPTY_MAX;
-	} else if (slot_of(city, loaded.key) < 0) {
-		const double start = seconds_now();
-		// A mesh has no more indices than a slot holds by the count above; were one to, its last triangles
-		// would be left out.
-		const uint32_t index_count =
-			loaded.mesh.index_count <= SLOT_INDICES ? loaded.mesh.index_count : SLOT_INDICES / 3 * 3;
-		write_mesh(city, (uint32_t)free_slot, &loaded.mesh, index_count);
-		CitySlot *const slot = &city->slots[free_slot];
+	if (!city->arriving) {
+		if (!city_loader_take(&city->arrived))
+			return;
+		city->arriving = true;
+		city->arriving_slot = -1;
+		if (city->arrived.mesh.vertex_count == 0)
+			note_empty(city, city->arrived.key);
+		if (city->arrived.mesh.vertex_count == 0 || slot_of(city, city->arrived.key) >= 0) {
+			end_arrival(city);
+			return;
+		}
+	}
+	const CityMesh *const mesh = &city->arrived.mesh;
+	if (city->arriving_slot < 0) {
+		const int32_t index = empty_slot(city);
+		if (index < 0) {
+			// Every slot is of a tile the view wants, so this one's isn't wanted any more; or one will be free in
+			// a frame or two.
+			bool all_wanted = true;
+			for (uint32_t i = 0; i < CITY_SLOTS; i++)
+				all_wanted = all_wanted && city->slots[i].wanted;
+			if (all_wanted)
+				end_arrival(city);
+			return;
+		}
+		CitySlot *const slot = &city->slots[index];
 		double width_m = 0.0;
-		city_tile_middle(city_key_x(loaded.key), city_key_y(loaded.key), &slot->lat, &slot->lon, &width_m);
-		slot->key = loaded.key;
-		slot->vertex_count = loaded.mesh.vertex_count;
-		slot->index_count = index_count;
+		city_tile_middle(
+			city_key_x(city->arrived.key), city_key_y(city->arrived.key), &slot->lat, &slot->lon, &width_m);
+		slot->key = city->arrived.key;
+		slot->part_count = 0;
+		slot->whole = false;
+		slot->triangles = 0;
 		slot->width = (float)(width_m / CITY_EARTH_RADIUS_M);
-		slot->tallest = loaded.mesh.tallest_m / (float)CITY_EARTH_RADIUS_M;
-		slot->buildings = loaded.mesh.buildings;
+		slot->tallest = mesh->tallest_m / (float)CITY_EARTH_RADIUS_M;
+		slot->buildings = mesh->buildings;
 		slot->risen = 0.0f;
 		slot->wanted = false;
 		slot->frames_unwanted = 0;
+		city->arriving_slot = index;
+	}
+	CitySlot *const slot = &city->slots[city->arriving_slot];
+	const int32_t block = slot->part_count < mesh->part_count ? free_block(city) : -1;
+	if (block >= 0) {
+		const double start = seconds_now();
+		const CityPart *const part = &mesh->parts[slot->part_count];
+		write_part(city, (uint32_t)block, mesh, part);
+		city->block_held[block] = true;
+		city->blocks_held++;
+		city->blocks_most = city->blocks_held > city->blocks_most ? city->blocks_held : city->blocks_most;
+		slot->blocks[slot->part_count] = (uint8_t)block;
+		slot->vertex_counts[slot->part_count] = part->vertex_count;
+		slot->index_counts[slot->part_count] = part->index_count;
+		slot->part_count++;
+		slot->triangles += part->index_count / 3;
 		const float ms = (float)((seconds_now() - start) * 1000.0);
 		city->slowest_take_ms = ms > city->slowest_take_ms ? ms : city->slowest_take_ms;
-		city->meshes_taken++;
-		city->buildings_taken += loaded.mesh.buildings;
+		if (slot->part_count < mesh->part_count)
+			return;
 	}
-	city_mesh_free(&loaded.mesh);
+	// The mesh is whole, or the blocks have run out: every one is of a tile the view wants. What is written is
+	// drawn, and a tile with nothing written isn't asked for again.
+	city->parts_without_room += mesh->part_count - slot->part_count;
+	if (slot->part_count == 0) {
+		note_empty(city, slot->key);
+		clear_slot(city, city->arriving_slot);
+	} else {
+		slot->whole = true;
+		city->meshes_taken++;
+		city->buildings_taken += mesh->buildings;
+	}
+	end_arrival(city);
 }
 
 void city_draw_prepare(CityDraw *city, const Camera *camera, float now)
@@ -244,8 +337,10 @@ void city_draw_prepare(CityDraw *city, const Camera *camera, float now)
 		CitySlot *const slot = &city->slots[i];
 		if (slot->key == CITY_NONE || !slot->wanted)
 			continue;
-		slot->risen = fminf(slot->risen + seconds / RISE_SECONDS, 1.0f);
-		city->buildings_shown += slot->buildings;
+		if (slot->whole) {
+			slot->risen = fminf(slot->risen + seconds / RISE_SECONDS, 1.0f);
+			city->buildings_shown += slot->buildings;
+		}
 		city->standing = city->standing && slot->risen >= 1.0f;
 	}
 }
@@ -255,7 +350,7 @@ bool city_draw_any(const CityDraw *city)
 	if (!city->ready || city->shown <= 0.0f)
 		return false;
 	for (uint32_t i = 0; i < CITY_SLOTS; i++)
-		if (city->slots[i].key != CITY_NONE && city->slots[i].wanted)
+		if (city->slots[i].key != CITY_NONE && city->slots[i].wanted && city->slots[i].whole)
 			return true;
 	return false;
 }
@@ -292,7 +387,7 @@ void city_draw(CityDraw *city, const Camera *camera, Vec3 sun)
 	memcpy(vertex_constants, camera->ground_projection.m, sizeof camera->ground_projection.m);
 	for (uint32_t i = 0; i < CITY_SLOTS; i++) {
 		const CitySlot *const slot = &city->slots[i];
-		if (slot->key == CITY_NONE || !slot->wanted)
+		if (slot->key == CITY_NONE || !slot->wanted || !slot->whole)
 			continue;
 		// The tile's middle from the camera, in doubles, as close to the ground a float of either has too few
 		// digits for their difference; and the ground's axes there.
@@ -331,16 +426,14 @@ void city_draw(CityDraw *city, const Camera *camera, Vec3 sun)
 		};
 		memcpy(&vertex_constants[16], place, sizeof place);
 		xsdk_gpu_set_vertex_constants(CITY_VERT_PUSH, vertex_constants, CITY_VERT_PUSH_REGISTERS);
-		const uint32_t vertices = xsdk_gpu_address(slot_memory(city, i));
-		xsdk_gpu_set_vertices(0, vertices, slot->vertex_count * VERTEX_BYTES);
-		for (uint32_t first = 0; first < slot->index_count; first += DRAW_INDICES) {
-			const uint32_t count =
-				slot->index_count - first < DRAW_INDICES ? slot->index_count - first : DRAW_INDICES;
+		for (uint32_t p = 0; p < slot->part_count; p++) {
+			const uint32_t address = xsdk_gpu_address(block_memory(city, slot->blocks[p]));
+			xsdk_gpu_set_vertices(0, address, slot->vertex_counts[p] * VERTEX_BYTES);
 			xsdk_gpu_draw_indexed(
-				XSDK_PRIMITIVE_TRIANGLE_LIST, vertices + SLOT_VERTICES_BYTES + first * 2, count, false);
+				XSDK_PRIMITIVE_TRIANGLE_LIST, address + BLOCK_VERTICES_BYTES, slot->index_counts[p], false);
 		}
 		city->tiles_drawn++;
-		city->triangles_drawn += slot->index_count / 3;
+		city->triangles_drawn += slot->triangles;
 	}
 	xsdk_gpu_set_depth_stencil(&city->depth_off);
 }

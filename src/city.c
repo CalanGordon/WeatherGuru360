@@ -566,18 +566,24 @@ static int larger_first(const void *a, const void *b)
 	return 0;
 }
 
-// Marks the buildings a mesh has room for: all of them, or as many as fit, the largest first. False without
-// memory.
+// Whether a part of a mesh has room for a building by itself.
+static bool part_holds(const Building *building)
+{
+	return building->vertices <= CITY_PART_VERTICES && building->indices <= CITY_PART_INDICES;
+}
+
+// Marks the buildings a mesh has room for: all a part can hold, or as many of those as fit, the largest first.
+// False without memory.
 static bool choose(Gathered *g)
 {
 	uint64_t wanted = 0;
-	for (uint32_t i = 0; i < g->building_count; i++)
-		wanted += g->buildings[i].vertices;
-	if (wanted <= CITY_VERTICES_MAX) {
-		for (uint32_t i = 0; i < g->building_count; i++)
-			g->buildings[i].kept = true;
-		return true;
+	for (uint32_t i = 0; i < g->building_count; i++) {
+		g->buildings[i].kept = part_holds(&g->buildings[i]);
+		if (g->buildings[i].kept)
+			wanted += g->buildings[i].vertices;
 	}
+	if (wanted <= CITY_VERTICES_MAX)
+		return true;
 	Sized *const sized = malloc((size_t)g->building_count * sizeof *sized);
 	if (!sized)
 		return false;
@@ -587,12 +593,40 @@ static bool choose(Gathered *g)
 	uint32_t vertices = 0;
 	for (uint32_t i = 0; i < g->building_count; i++) {
 		Building *const building = &g->buildings[sized[i].building];
-		building->kept = building->vertices <= CITY_VERTICES_MAX - vertices;
+		building->kept = building->kept && building->vertices <= CITY_VERTICES_MAX - vertices;
 		if (building->kept)
 			vertices += building->vertices;
 	}
 	free(sized);
 	return true;
+}
+
+// Divides the buildings kept among the mesh's parts, in the order the tile has them, a new part where the next
+// building is more than the last has room for. A building the last part of all has no room for isn't kept.
+static void divide(CityMesh *mesh, Gathered *g)
+{
+	CityPart part = { 0, 0, 0, 0 };
+	for (uint32_t i = 0; i < g->building_count; i++) {
+		Building *const building = &g->buildings[i];
+		if (!building->kept)
+			continue;
+		if (part.vertex_count + building->vertices > CITY_PART_VERTICES ||
+			part.index_count + building->indices > CITY_PART_INDICES) {
+			if (mesh->part_count == CITY_PARTS_MAX - 1) {
+				building->kept = false;
+				continue;
+			}
+			mesh->parts[mesh->part_count++] = part;
+			part = (CityPart){
+				.first_vertex = part.first_vertex + part.vertex_count,
+				.first_index = part.first_index + part.index_count,
+			};
+		}
+		part.vertex_count += building->vertices;
+		part.index_count += building->indices;
+	}
+	if (part.vertex_count > 0)
+		mesh->parts[mesh->part_count++] = part;
 }
 
 // A length as the mesh holds it, in eighths of a metre in 16 bits, no further than those reach.
@@ -749,6 +783,7 @@ static bool build(CityMesh *mesh, Gathered *g)
 {
 	if (!choose(g))
 		return false;
+	divide(mesh, g);
 	uint32_t vertices = 0;
 	uint32_t indices = 0;
 	for (uint32_t i = 0; i < g->building_count; i++) {

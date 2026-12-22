@@ -30,9 +30,15 @@ enum {
 	// Lengths are whole eighths of a metre: east and north from the tile's middle, up from the ground, and along a
 	// wall from where it starts, which is 0 all over a roof.
 	CITY_UNITS_PER_METRE = 8,
-	// The most vertices a tile's mesh is given, few enough that 16 bits count them. Past it the smallest buildings
-	// are left out.
-	CITY_VERTICES_MAX = 60000,
+	// A mesh is in parts, each with few enough vertices that 16 bits count them and no more indices than a draw
+	// takes, so a part is drawn at once with indices of 16 bits; a building is whole in one part. A part's vertices
+	// and indices at their most fill 256 KiB.
+	CITY_PART_VERTICES = 16384,
+	CITY_PART_INDICES = 32768,
+	CITY_PARTS_MAX = 10,
+	// The most vertices a tile's mesh is given, which the middle of an old city needs. Past it, or past what the
+	// parts hold, the smallest buildings are left out.
+	CITY_VERTICES_MAX = 150000,
 	CITY_WHY_MAX = 96,
 	// The most tiles asked for about a place, and the longest address their server keeps them under, with its end.
 	CITY_NEAR_MAX = 20,
@@ -43,13 +49,24 @@ enum {
 // so meshes laid on a sphere with their metres over this radius meet at their tiles' edges.
 #define CITY_EARTH_RADIUS_M 6378137.0
 
+// A part of a mesh: its vertices and its indices, which are of those vertices and no others.
+typedef struct {
+	uint32_t first_vertex;
+	uint32_t vertex_count;
+	uint32_t first_index;
+	uint32_t index_count;
+} CityPart;
+
 typedef struct {
 	// CITY_VERTEX_WORDS words to a vertex, from malloc.
 	uint32_t *vertices;
 	uint32_t vertex_count;
-	// Three to a triangle, from malloc.
+	// Three to a triangle, each the number of a vertex among all the mesh's, from malloc.
 	uint32_t *indices;
 	uint32_t index_count;
+	// The parts, one after another through the vertices and the indices.
+	CityPart parts[CITY_PARTS_MAX];
+	uint32_t part_count;
 	// The outlines made into buildings, and those the tile holds that the mesh has no room for.
 	uint32_t buildings;
 	uint32_t left_out;

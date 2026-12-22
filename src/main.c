@@ -883,12 +883,15 @@ int main(void)
 	CityLoaderCounts city;
 	city_loader_counts(&city);
 	app_log("app: of the buildings, %u tiles from the cache, %u from the network in %u KB, %u failed, %u empty; "
-		"%u meshes of %u buildings put on the GPU, %.1f ms at most; a mesh made in %.2f s at most; %u buildings "
-		"left out; at most %u stood in view, and %u triangles a frame",
+		"%u meshes of %u buildings put on the GPU, a part in %.1f ms at most, in %u blocks of %u at most, %u parts "
+		"without a block; a mesh made in %.2f s at most; %u buildings left out; at most %u stood in view, and %u "
+		"triangles a frame",
 		(unsigned)city.from_cache, (unsigned)city.from_network, (unsigned)(city.network_bytes / 1024),
 		(unsigned)city.failed, (unsigned)city.empty, (unsigned)app.globe.city.meshes_taken,
-		(unsigned)app.globe.city.buildings_taken, (double)app.globe.city.slowest_take_ms, (double)city.slowest_s,
-		(unsigned)city.left_out, (unsigned)app.city_buildings_most, (unsigned)app.city_triangles_most);
+		(unsigned)app.globe.city.buildings_taken, (double)app.globe.city.slowest_take_ms,
+		(unsigned)app.globe.city.blocks_most, (unsigned)CITY_BLOCKS, (unsigned)app.globe.city.parts_without_room,
+		(double)city.slowest_s, (unsigned)city.left_out, (unsigned)app.city_buildings_most,
+		(unsigned)app.city_triangles_most);
 	if (city.from_cache + city.from_network > city.empty)
 		app_check("app: the buildings that arrived reached the globe as meshes and were drawn",
 			app.globe.city.meshes_taken > 0 && app.city_triangles_most > 0);
