@@ -1109,7 +1109,7 @@ static void check_clouds(void)
 		rising && far.top > low.top * 3.0f && far.top < low.top * 5.0f);
 	check("clouds: crisp cloud is thicker than soft, stops shorter, and needs more of the map's value",
 		low.crisp[3] > 4.0f * low.soft[3] && low.crisp[2] > low.soft[2] && low.crisp[0] > 0.1f && low.soft[0] == 0.0f &&
-			far.crisp[3] == low.crisp[3] && low.shape_amount > low.detail_amount && low.detail_amount > 0.1f);
+			far.crisp[3] == low.crisp[3] && low.amount > 0.1f && low.frequency > 10.0f);
 	check("clouds: their shadows fall from inside the layer",
 		clouds_shadow_height(&far) > far.base && clouds_shadow_height(&far) < far.top);
 
@@ -1158,8 +1158,10 @@ static void check_clouds(void)
 		near(constants[0], out.eye.x, 1e-6f) && near(constants[3], 0.75f, 1e-6f) && near(constants[5], 0.6f, 1e-6f) &&
 			near(constants[9], top * top, 1e-6f) && near(constants[11] * (layer.top - layer.base), 1.0f, 1e-4f) &&
 			near(constants[12], CLOUDS_CLEAR, 1e-6f) && near(constants[15], 1.318f, 0.01f) &&
-			near(constants[16], layer.shape_frequency, 1e-6f) && near(constants[20], layer.crisp[0], 1e-6f) &&
-			near(constants[23], layer.crisp[3], 1e-6f) && near(constants[27], layer.soft[3], 1e-6f));
+			near(constants[16], layer.frequency, 1e-6f) && near(constants[7], 0.0f, 1e-6f) &&
+			near(constants[21], 0.6f * layer.light_reach * layer.frequency, 1e-6f) &&
+			near(constants[24], layer.crisp[0], 1e-6f) && near(constants[27], layer.crisp[3], 1e-6f) &&
+			near(constants[31], layer.soft[3], 1e-6f));
 
 	// The satellites' map as NOAA sends it: white where no satellite sees, toward the poles, and a white line down
 	// its first columns. Neither is cloud, and what is left is as it was.

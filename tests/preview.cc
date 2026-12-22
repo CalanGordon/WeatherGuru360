@@ -445,7 +445,7 @@ static void draw(const Scene &scene, const View &view, const char *path)
 #pragma omp parallel for schedule(dynamic, 8) reduction(+ : cover_sum)
 	for (int32_t y = 0; y < (int32_t)CLOUDS_HEIGHT; y++) {
 		using namespace glsl::cloud_frag;
-		static_assert(sizeof pc == sizeof cloud_constants, "cloud.frag's constants are seven vec4");
+		static_assert(sizeof pc == sizeof cloud_constants, "cloud.frag's constants are eight vec4");
 		memcpy(&pc, cloud_constants, sizeof cloud_constants);
 		u_cover.cube = &scene.cube;
 		u_noise.values = scene.noise.data();

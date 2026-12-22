@@ -18,9 +18,9 @@ enum {
 	CLOUDS_FACE_SIZE = 1024,
 	CLOUDS_FACE_LEVELS = 11,
 	// The noise is a cube of this many values a side that repeats in every direction.
-	CLOUDS_NOISE_SIZE = 32,
+	CLOUDS_NOISE_SIZE = 64,
 	// The floats of cloud.frag's constants: five vec4.
-	CLOUDS_CONSTANTS = 28,
+	CLOUDS_CONSTANTS = 32,
 };
 
 // The map's value where the sky is clear, and where the cloud is full: it is infrared, brighter the colder, and
@@ -52,8 +52,8 @@ float clouds_cube_at(const CloudsCube *cube, Vec3 direction, uint32_t level);
 // and the white line NOAA's server draws down the map's first columns, at 180 west.
 void clouds_clean_map(Gray *map);
 
-// Fills CLOUDS_NOISE_SIZE cubed bytes, a slice after another, with billows: bright blobs of two sizes, which repeat
-// from each face of the cube to the one opposite.
+// Fills CLOUDS_NOISE_SIZE cubed bytes, a slice after another, with billows: bright blobs of three sizes, which
+// repeat from each face of the cube to the one opposite.
 void clouds_noise(uint8_t *values);
 
 // How the layer is drawn for a camera at a height, all lengths in Earth radii.
@@ -62,12 +62,10 @@ typedef struct {
 	// times those from far out in space, where the truth would be thinner than a pixel and show no depth.
 	float base;
 	float top;
-	// How many times the noise repeats along an Earth radius, for the large billows and for the small, and how much
-	// of the map's value each may add or take away: from far out the satellites' picture is left nearly as it is.
-	float shape_frequency;
-	float detail_frequency;
-	float shape_amount;
-	float detail_amount;
+	// How many times the noise repeats along an Earth radius, and how much of the map's value its billows may add
+	// or take away.
+	float frequency;
+	float amount;
 	// How far toward the sun the layer is looked through for a cloud's shade on itself.
 	float light_reach;
 	// How cloud is made of the map's value where a step is short enough to show billows, and where it is too long

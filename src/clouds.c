@@ -11,13 +11,10 @@ static const float TRUE_TOP = 0.00200f;
 // camera is, to no more than this many times.
 static const float TRUE_UNDER = 0.06f;
 static const float TALLEST = 4.0f;
-// The noise repeats every 75 km for the large billows, which are 12 to 25 km across, and every 12 km for the
-// small, 2 to 4 km: what the satellites' map, 10 km to a texel, is too coarse to hold.
-static const float SHAPE_FREQUENCY = 85.0f;
-static const float DETAIL_FREQUENCY = 530.0f;
-// How much of the map's value the billows add or take away.
-static const float SHAPE_AMOUNT = 0.50f;
-static const float DETAIL_AMOUNT = 0.22f;
+// The noise repeats every 100 km, and its billows are 25, 12 and 6 km across: what the satellites' map, 10 km to a
+// texel, is too coarse to hold. They add or take away this much of the map's value.
+static const float NOISE_FREQUENCY = 64.0f;
+static const float NOISE_AMOUNT = 0.60f;
 // The two forms of cloud (CloudsLayer in clouds.h): none under a value, the rise, the sharpness, the depth.
 static const float CRISP[4] = { 0.28f, 0.62f, 8.0f, 40.0f };
 static const float SOFT[4] = { 0.0f, 0.90f, 3.0f, 5.0f };
@@ -226,10 +223,11 @@ void clouds_noise(uint8_t *values)
 				const float x = ((float)i + 0.5f) / (float)side;
 				const float y = ((float)j + 0.5f) / (float)side;
 				const float z = ((float)k + 0.5f) / (float)side;
-				// A blob about each scattered point, large ones and ones half their size on them.
-				const float large = 1.0f - fminf(nearest_point(x, y, z, 3, 1), 1.0f);
-				const float lesser = 1.0f - fminf(nearest_point(x, y, z, 6, 2), 1.0f);
-				const float value = 0.65f * large + 0.35f * lesser;
+				// A blob about each scattered point: large ones, with ones half their size on them, and half that.
+				const float large = 1.0f - fminf(nearest_point(x, y, z, 4, 1), 1.0f);
+				const float lesser = 1.0f - fminf(nearest_point(x, y, z, 8, 2), 1.0f);
+				const float least_of = 1.0f - fminf(nearest_point(x, y, z, 16, 3), 1.0f);
+				const float value = 0.55f * large + 0.30f * lesser + 0.15f * least_of;
 				billows[(k * side + j) * side + i] = value;
 				least = fminf(least, value);
 				most = fmaxf(most, value);
@@ -245,10 +243,8 @@ void clouds_layer(float camera_height, CloudsLayer *layer)
 	const float taller = fminf(fmaxf(camera_height / TRUE_UNDER, 1.0f), TALLEST);
 	layer->base = TRUE_BASE * taller;
 	layer->top = TRUE_TOP * taller;
-	layer->shape_frequency = SHAPE_FREQUENCY;
-	layer->detail_frequency = DETAIL_FREQUENCY;
-	layer->shape_amount = SHAPE_AMOUNT;
-	layer->detail_amount = DETAIL_AMOUNT;
+	layer->frequency = NOISE_FREQUENCY;
+	layer->amount = NOISE_AMOUNT;
 	layer->light_reach = (layer->top - layer->base) * 0.30f;
 	memcpy(layer->crisp, CRISP, sizeof layer->crisp);
 	memcpy(layer->soft, SOFT, sizeof layer->soft);
@@ -313,12 +309,17 @@ void clouds_constants(const CloudsLayer *layer, const Camera *camera, Vec3 sun, 
 	// The angle a pixel covers, and how many of the cube's finest texels an Earth radius away that is.
 	const float pixel = 2.0f * camera->tan_half_fov_y / (float)height;
 	const float texels = pixel * (float)CLOUDS_FACE_SIZE / (APP_PI / 2.0f);
+	// Whether the camera is under the layer's top, and so inside the layer or below it.
+	const float within = vec3_dot(camera->eye, camera->eye) <= top * top ? 1.0f : 0.0f;
+	// From a place to where its shade is looked for, toward the sun, in the noise's repeats.
+	const float reach = layer->light_reach * layer->frequency;
 	const float values[CLOUDS_CONSTANTS] = {
 		camera->eye.x, camera->eye.y, camera->eye.z, amount,
-		sun.x, sun.y, sun.z, 0.0f,
+		sun.x, sun.y, sun.z, within,
 		base * base, top * top, base, 1.0f / (layer->top - layer->base),
 		CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR), layer->light_reach, texels,
-		layer->shape_frequency, layer->detail_frequency, layer->shape_amount, layer->detail_amount,
+		layer->frequency, layer->amount, layer->light_reach / (layer->top - layer->base), 0.0f,
+		sun.x * reach, sun.y * reach, sun.z * reach, 0.0f,
 		layer->crisp[0], layer->crisp[1], layer->crisp[2], layer->crisp[3],
 		layer->soft[0], layer->soft[1], layer->soft[2], layer->soft[3],
 	};
