@@ -105,6 +105,8 @@ typedef struct {
 } TilePlace;
 
 void tile_place(TileKey key, Vec3 eye, TilePlace *place);
+// The same for a camera whose position is kept in doubles, as close to the ground it must be (camera.h).
+void tile_place_exact(TileKey key, const double eye[3], TilePlace *place);
 // A vertex's position from the camera, as src/shaders/tile.vert works it out from a TilePlace: the tests hold the
 // shader's arithmetic to the sphere through this.
 Vec3 tile_vertex_from_eye(const TilePlace *place, const float vertex[TILE_VERTEX_FLOATS]);

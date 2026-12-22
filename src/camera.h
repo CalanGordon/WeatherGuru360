@@ -8,9 +8,10 @@
 
 #include "vecmath.h"
 
-// The nearest and furthest the camera goes from the place it looks at, in Earth radii: about 10 km, where a pixel of
-// the finest tiles covers a pixel of the screen, and 76,000 km.
-#define CAMERA_ALTITUDE_MIN 0.0015f
+// The nearest and furthest the camera goes from the place it looks at, in Earth radii: about 300 m, where a
+// building of a few storeys stands tall on the screen, and 76,000 km. The finest tiles of the ground cover a
+// pixel of the screen each from about 10 km, and are stretched from nearer.
+#define CAMERA_ALTITUDE_MIN 0.00005f
 #define CAMERA_ALTITUDE_MAX 12.0f
 // The latitude stops short of the poles, where north has no direction on screen.
 #define CAMERA_LAT_MAX (85.0f * APP_DEGREES)
@@ -19,10 +20,10 @@
 #define CAMERA_TILT_MAX (80.0f * APP_DEGREES)
 
 typedef struct {
-	// The place on the ground the camera looks at, and how far from it the camera is: its height, when it looks
-	// straight down.
-	float lat;
-	float lon;
+	// The place on the ground the camera looks at, in doubles, as near the ground a float of either would move the
+	// view a metre at a time; and how far from it the camera is: its height, when it looks straight down.
+	double lat;
+	double lon;
 	float altitude;
 	// How far the view is tipped up from straight down, and which way the top of the frame faces along the ground,
 	// clockwise from north.
@@ -33,6 +34,9 @@ typedef struct {
 	// which the ground is drawn with, as close to the ground the difference of two positions keeps digits their sum
 	// with the camera's loses; and directions from the camera into clip space, for the sky.
 	Vec3 eye;
+	// The same place in doubles, for what is drawn from the camera close to the ground: a float of it is good to
+	// half a metre.
+	double eye_exact[3];
 	float height;
 	Vec3 forward;
 	Vec3 right;

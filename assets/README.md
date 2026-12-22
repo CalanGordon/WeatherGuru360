@@ -32,3 +32,9 @@ While it runs, the app fetches:
   Oceanic and Atmospheric Administration (NOAA) Award #NA21NOS0120091. The dataset's licence: "The data may be used
   and redistributed for free but is not intended for legal use, since it may contain inaccuracies." The app keeps
   what it fetched in `cache/wx/` beside the `.xex`, as the server sent it, and names NOAA and PacIOOS on screen.
+- the buildings, from OpenFreeMap's vector tiles (https://openfreemap.org), which hold OpenStreetMap's outlines and
+  heights in the OpenMapTiles schema: OpenFreeMap © OpenMapTiles Data from OpenStreetMap. OpenStreetMap's data is
+  © OpenStreetMap contributors, under the Open Database License (https://www.openstreetmap.org/copyright); the
+  OpenMapTiles schema is under CC BY 4.0 (https://openmaptiles.org). The app keeps the tiles it has fetched in
+  `cache/osm/` beside the `.xex`, as the server sent them unpacked, and shows that credit on screen while
+  buildings show.

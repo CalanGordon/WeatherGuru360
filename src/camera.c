@@ -12,7 +12,9 @@ static const float FAR_MARGIN = 1.05f;
 void camera_update(Camera *camera, float aspect)
 {
 	// The ground's own axes at the place looked at, then the two along the ground the heading picks.
-	const Vec3 ground = sphere_point(camera->lat, camera->lon);
+	const double cos_lat = cos(camera->lat);
+	const double place[3] = { cos_lat * sin(camera->lon), sin(camera->lat), cos_lat * cos(camera->lon) };
+	const Vec3 ground = { (float)place[0], (float)place[1], (float)place[2] };
 	const Vec3 east = vec3_normalize(vec3_cross((Vec3){ 0, 1, 0 }, ground));
 	const Vec3 north = vec3_cross(ground, east);
 	const float sin_heading = sinf(camera->heading);
@@ -24,6 +26,9 @@ void camera_update(Camera *camera, float aspect)
 	camera->forward = vec3_sub(vec3_scale(ahead, sin_tilt), vec3_scale(ground, cos_tilt));
 	camera->up = vec3_add(vec3_scale(ahead, cos_tilt), vec3_scale(ground, sin_tilt));
 	camera->eye = vec3_sub(ground, vec3_scale(camera->forward, camera->altitude));
+	camera->eye_exact[0] = place[0] - (double)camera->forward.x * (double)camera->altitude;
+	camera->eye_exact[1] = place[1] - (double)camera->forward.y * (double)camera->altitude;
+	camera->eye_exact[2] = place[2] - (double)camera->forward.z * (double)camera->altitude;
 	// The eye's distance from the centre, less 1: sqrt(1 + x) - 1 as x / (sqrt(1 + x) + 1), which keeps its digits
 	// where the height is a thousandth of the radius.
 	const float past = camera->altitude * (2.0f * cos_tilt + camera->altitude);

@@ -25,6 +25,7 @@
 #include "shot.h"
 #include "sun.h"
 #include "threads.h"
+#include "city_loader.h"
 #include "tile_loader.h"
 #include "weather.h"
 #include "xsdk/gpu.h"
@@ -79,6 +80,8 @@ static const float FLY_RATE = 0.6f;
 static const float FLY_HEIGHT_FULL = 1.5f;
 // The height halves in under half a second at a full trigger.
 static const float ZOOM_RATE = 1.6f;
+// A whole turn in radians, for the camera's longitude, which is a double.
+static const double WHOLE_TURN = 6.283185307179586;
 // Radians a second the right stick turns the view and tips it, and how the view comes back level when it is clicked.
 static const float LOOK_TURN_RATE = 1.3f;
 static const float LOOK_TIP_RATE = 0.9f;
@@ -149,12 +152,16 @@ typedef struct {
 	bool hud;
 	uint16_t buttons_before;
 	float frame_seconds;
+	// The most buildings that stood in view at once, and the most triangles a frame drew of them.
+	uint32_t city_buildings_most;
+	uint32_t city_triangles_most;
 	double seconds;
 	// When the clouds arrived, or negative; and which of the screenshots that need no button are taken.
 	double clouds_at;
 	bool shot_first;
 	bool shot_clouds;
 	bool shot_low[LOW_SHOTS];
+	bool shot_city;
 	bool shot_field[FORECAST_FIELDS];
 	// Whether the clouds are to show, which B changes, and how much of them does, 0 to 1.
 	bool clouds_on;
@@ -330,11 +337,11 @@ static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float se
 	if (app->turning && app->idle_seconds > TURN_AFTER_SECONDS)
 		camera->lon += TURN_RATE * seconds;
 	camera->altitude *= expf(-app->zoom * seconds);
-	if (camera->lon > APP_PI)
-		camera->lon -= 2.0f * APP_PI;
-	if (camera->lon < -APP_PI)
-		camera->lon += 2.0f * APP_PI;
-	camera->lat = fminf(fmaxf(camera->lat, -CAMERA_LAT_MAX), CAMERA_LAT_MAX);
+	if (camera->lon > WHOLE_TURN / 2.0)
+		camera->lon -= WHOLE_TURN;
+	if (camera->lon < -WHOLE_TURN / 2.0)
+		camera->lon += WHOLE_TURN;
+	camera->lat = fmin(fmax(camera->lat, -(double)CAMERA_LAT_MAX), (double)CAMERA_LAT_MAX);
 	camera->altitude = fminf(fmaxf(camera->altitude, CAMERA_ALTITUDE_MIN), CAMERA_ALTITUDE_MAX);
 
 	const bool later = buttons & INPUT_GAMEPAD_DPAD_RIGHT;
@@ -444,8 +451,11 @@ static void draw_hud(const App *app, time_t utc)
 	const Camera *const camera = &app->camera;
 	const float lat = camera->lat / APP_DEGREES;
 	const float lon = camera->lon / APP_DEGREES;
-	(void)snprintf(text, sizeof text, "%.2f\xC2\xB0%c  %.2f\xC2\xB0%c   %.0f km up", fabsf(lat), lat < 0.0f ? 'S' : 'N',
-		fabsf(lon), lon < 0.0f ? 'W' : 'E', camera->height * EARTH_RADIUS_KM);
+	// The height in metres once it is under ten kilometres.
+	const float up_km = camera->height * EARTH_RADIUS_KM;
+	const bool low = up_km < 10.0f;
+	(void)snprintf(text, sizeof text, "%.2f\xC2\xB0%c  %.2f\xC2\xB0%c   %.0f %s up", fabsf(lat), lat < 0.0f ? 'S' : 'N',
+		fabsf(lon), lon < 0.0f ? 'W' : 'E', low ? up_km * 1000.0f : up_km, low ? "m" : "km");
 	xsdk_text_draw(left, top + big_line + line / 2, 1, TEXT_ARGB, text);
 
 	struct tm tm;
@@ -479,6 +489,10 @@ static void draw_hud(const App *app, time_t utc)
 		else
 			(void)snprintf(text, sizeof text, "Ground: Sentinel-2, %.0f m a pixel%s", metres, sharpening);
 	}
+	if (globe->city.buildings_shown > 0) {
+		const size_t length = strlen(text);
+		(void)snprintf(text + length, sizeof text - length, "   Buildings: %u", (unsigned)globe->city.buildings_shown);
+	}
 	xsdk_text_draw(left, top + big_line + line * 5, 1, DIM_ARGB, text);
 	draw_forecast_hud(app, utc, left, top + big_line + line * 13 / 2);
 
@@ -493,6 +507,10 @@ static void draw_hud(const App *app, time_t utc)
 		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: spin   B: clouds   X: text");
 	xsdk_text_draw(left, bottom - line * 7 / 2, 1, DIM_ARGB,
 		"LB/RB: forecast   Start: play 48 hours   D-pad: clock (up: now)   Y: screenshot   Back: exit");
+	// OpenFreeMap asks for these words wherever its tiles show.
+	if (globe->city.shown > 0.0f)
+		xsdk_text_draw(left, bottom - line * 6, 1, DIM_ARGB,
+			"Buildings: OpenFreeMap \xC2\xA9 OpenMapTiles Data from OpenStreetMap");
 	// EOX's licence asks for these words.
 	xsdk_text_draw(left, bottom - line * 3 / 2, 1, DIM_ARGB,
 		"EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH"
@@ -713,6 +731,11 @@ static void run(App *app)
 		globe_draw_clouds(&app->globe, &app->camera, &globe_frame);
 		xsdk_gpu_set_target(app->width, app->height);
 		globe_draw(&app->globe, &app->camera, &globe_frame);
+		const CityDraw *const city = &app->globe.city;
+		if (city->triangles_drawn > app->city_triangles_most)
+			app->city_triangles_most = city->triangles_drawn;
+		if (city->buildings_shown > app->city_buildings_most)
+			app->city_buildings_most = city->buildings_shown;
 		if (app->hud && !checking)
 			draw_hud(app, utc);
 		// The resolve copies eDRAM into the front buffer, then clears eDRAM for the next frame.
@@ -739,6 +762,12 @@ static void run(App *app)
 			};
 			app->shot_field[app->field_drawn] = true;
 			why = field_shot_names[app->field_drawn];
+		} else if (!app->shot_city && city->standing && city->buildings_shown > 0) {
+			app->shot_city = true;
+			why = "the buildings first standing";
+			app_log("app: %u buildings stand about the place looked at, %u triangles in %u tiles, at %.0f fps",
+				(unsigned)city->buildings_shown, (unsigned)city->triangles_drawn, (unsigned)city->tiles_drawn,
+				app->frame_seconds > 0.0f ? 1.0 / app->frame_seconds : 0.0);
 		} else if (sharp) {
 			static const char *const low_shot_names[LOW_SHOTS] = {
 				"the ground first sharp from under 300 km",
@@ -763,8 +792,9 @@ static void stop_network(void)
 	http_stop();
 	const bool net_ended = net_stop();
 	const bool tiles_ended = tile_loader_stop();
+	const bool city_ended = city_loader_stop();
 	const bool weather_ended = weather_stop();
-	if (net_ended && tiles_ended && weather_ended)
+	if (net_ended && tiles_ended && city_ended && weather_ended)
 		http_finish();
 }
 
@@ -791,6 +821,7 @@ int main(void)
 	if (http) {
 		net_start();
 		tile_loader_start();
+		city_loader_start();
 		weather_start();
 	}
 	static App app;
@@ -846,6 +877,21 @@ int main(void)
 		(unsigned)weather.from_cache, (unsigned)weather.from_network, (unsigned)(weather.network_bytes / 1024),
 		weather.network_seconds, (unsigned)weather.failed);
 	app_check("app: the forecast's temperature, humidity and rain reached the globe as maps", app.forecast_whole);
+
+	// And for the buildings, if the camera came low enough to ask for any: tiles fetched or read from the cache,
+	// unpacked, made into meshes and put on the GPU. A tile may hold none, as over the sea.
+	CityLoaderCounts city;
+	city_loader_counts(&city);
+	app_log("app: of the buildings, %u tiles from the cache, %u from the network in %u KB, %u failed, %u empty; "
+		"%u meshes of %u buildings put on the GPU, %.1f ms at most; a mesh made in %.2f s at most; %u buildings "
+		"left out; at most %u stood in view, and %u triangles a frame",
+		(unsigned)city.from_cache, (unsigned)city.from_network, (unsigned)(city.network_bytes / 1024),
+		(unsigned)city.failed, (unsigned)city.empty, (unsigned)app.globe.city.meshes_taken,
+		(unsigned)app.globe.city.buildings_taken, (double)app.globe.city.slowest_take_ms, (double)city.slowest_s,
+		(unsigned)city.left_out, (unsigned)app.city_buildings_most, (unsigned)app.city_triangles_most);
+	if (city.from_cache + city.from_network > city.empty)
+		app_check("app: the buildings that arrived reached the globe as meshes and were drawn",
+			app.globe.city.meshes_taken > 0 && app.city_triangles_most > 0);
 
 	XsdkPresentStats stats;
 	xsdk_present_stats(&stats);

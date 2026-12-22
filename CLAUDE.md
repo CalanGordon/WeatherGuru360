@@ -48,19 +48,34 @@ to be agreed with the user first.
 ## This app: WeatherGuru 360
 
 A live globe: the Earth as it is now, with the sun, the night's city lights, the stars and the air where they really
-are, the clouds as the weather satellites see them this hour, and the ground in satellite tiles that sharpen as the
-camera comes down, to 10 m a pixel, and over it the forecast for the next 48 hours: temperature, humidity or rain.
-The graphics are the point of it.
+are, the clouds as the weather satellites see them this hour, a layer of the air with depth to it, and the ground
+in satellite tiles that sharpen as the camera comes down, to 10 m a pixel, with the buildings of the place
+standing on it from a few kilometres up, and over it the forecast for the next 48 hours: temperature, humidity
+or rain. The graphics are the point of it.
 
 - `src/main.c`: the frame loop, the controls, the text on screen, and the check of the first frames.
 - `src/globe.c` and `src/shaders/`: the maps and the tiles as textures, the ground, the stars and the air;
   `src/camera.c` the view, `src/sun.c` the sun's place, `src/mesh.c` the stars. Axes and matrix conventions are in
   `src/vecmath.h`.
+- `src/clouds.c`: the clouds, with no xsdk call in it: the satellites' map with the ground taken out of it,
+  as it is infrared and shows cold ground as it shows cloud; that map wrapped onto a cube, which a shader
+  looks up by direction; the noise that gives them billows; the heights the layer is drawn between for a camera;
+  and the part of the frame it shows in. `src/shaders/cloud.frag` follows each pixel's ray through the layer a
+  step at a time, into a frame of the clouds' own, a quarter of the screen's pixels or fewer if the console
+  takes too long over them, which sits in eDRAM past the display's and is resolved to a texture;
+  `src/shaders/over.frag` lays that over the ground, and `src/shaders/globe.frag` keeps their shadows.
 - `src/tiles.c`: the ground as a quadtree of tiles, with no xsdk call in it: which tiles a view needs, the patch of
   sphere each is drawn as, which are held as textures, and what a patch shows until its own arrives.
   `src/tile_loader.c` fetches them on four threads, from `cache/s2/` beside the `.xex` or from EOX.
   `src/files.c` reads and keeps the files of both caches, and asks whether one is there before it opens it,
   as xsdk logs every open that fails.
+- `src/city.c`: the buildings, with no xsdk call in it: a place's vector tile from OpenFreeMap (a protobuf of
+  OpenStreetMap's outlines and heights) made into a mesh of walls and roofs, the tiles near a place, and the
+  address the server keeps them under. `src/city_loader.c` fetches the tiles and makes the meshes on two
+  threads, from `cache/osm/` beside the `.xex` or from OpenFreeMap, gzipped. `src/city_draw.c` holds the
+  meshes in slots of GPU memory and draws them with `src/shaders/city.vert` and `city.frag`: each from its
+  tile's middle, as the ground is drawn from the camera, with windows that mirror the sky by day and are lit
+  by night.
 - `src/http.c`: libcurl for every thread that asks the network anything. `src/net.c`: a thread that asks the time
   over plain HTTP and fetches the clouds over HTTPS, so no frame waits for the network. `src/threads.c` puts each
   thread on a core. `src/image.c` decodes pictures with stb (`third_party/stb`).
@@ -75,6 +90,10 @@ The graphics are the point of it.
 - `tests/host_test.c`: checks of everything that needs no console, compiled and run by the build on GitHub's own
   machine before the app is built, with a sample of the forecast server's answer beside it. Code that touches no
   xsdk call belongs where this can test it.
+- `tests/preview.cc`: draws a few frames with the app's own pixel shaders, compiled as C++ on GitHub's machine, and
+  the build publishes them beside the `.xex` (see "The console is the real test"). The four shaders it takes,
+  `cloud.frag`, `globe.frag`, `atmo.frag` and `over.frag`, keep to what GLSL and C++ both take: of swizzles only
+  `.xy`, `.zw`, `.xyz` and `.rgb`, read and never stored to.
 
 ### What this app adds to the build
 
@@ -96,14 +115,20 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   how far the console's clock is from it; a clock far out fails every HTTPS request.
 - **Shaders are GLSL 4.50 through xost, a subset** (xsdk's `docs/PITFALLS.md`, "xost's GLSL subset", and
   `xenos-toolchain/docs/xsc.md`): angles for `sin` and `cos` within -pi to pi, no `atan` of two arguments, no bitwise
-  operations, 64 registers a shader.
+  operations, 64 registers a shader. A fetch in a loop keeps registers for as long as the loop is unrolled:
+  `cloud.frag` with ten steps of four fetches needed 72 and xost refused it; eight steps of three fit.
 - **A thread starts on its creator's hardware thread** (xsdk's `docs/GUIDE.md`), so every thread the app starts moves
   itself off the drawing thread's core with `threads_move` (`src/threads.h`).
 - **Close to the ground, floats run out.** A position on the unit sphere in floats is good to half a metre, so the
   ground is drawn from the camera: `src/tiles.c` works out each tile's middle from the camera in doubles, and
   `src/shaders/tile.vert` adds each vertex's small step from that middle. `tests/host_test.c` holds the arithmetic to
   the sphere.
-- **A FATX folder is kept small:** the tile cache puts a square of 64 by 64 tiles in a folder, 4,096 files at most.
+- **A FATX folder is kept small:** each tile cache puts a square of 64 by 64 tiles in a folder, 4,096 files at
+  most.
+- **NOAA's clouds map has a white line down its first columns,** at 180 west, and white where no satellite
+  sees; `clouds_clean_map` takes both out before anything is made of the map.
+- **xsdk draws at most 65,535 indices a call,** so a mesh larger than that is drawn in pieces
+  (`src/city_draw.c`).
 
 ## Where to look in xsdk
 
@@ -158,6 +183,7 @@ Commit first; only commits ship.
 | `mac/deploy.sh [ip]` | downloads `latest`'s `default.xex`, checks its SHA-256, FTPs it to `Hdd1/Apps/<repo>/default.xex` |
 | `mac/log.sh [ip]` | prints `default.log` from the console |
 | `mac/shots.sh [ip]` | fetches the screenshots the last run took into `shots/`, which git ignores |
+| `mac/previews.sh` | fetches the frames the latest build drew with the app's shaders into `previews/`, which git ignores |
 | `mac/toolchain.sh [--force]` | starts and follows the Toolchain workflow (template repository only) |
 | `mac/setup-keychain.sh` | once: stores the console's FTP password in the Keychain |
 
@@ -175,8 +201,13 @@ emulator in the loop, and Xenia has no display controller and gets much else wro
   last lines; a log without `exit: status <n>` at its end hung or crashed where it stops.
 - **Screenshots are how you see the picture.** The app writes a frame as `shot_<n>.jpg` beside the `.xex` when Y is
   pressed, and by itself a few seconds after it starts, after the clouds arrive, the first time the ground is
-  sharp from under 300 km and from under 25 km, and the first time each field of the forecast shows;
+  sharp from under 300 km and from under 25 km, the first time each field of the forecast shows, and the
+  first time a place's buildings all stand;
   `mac/shots.sh` fetches them into `shots/`. Look at them before asking the user what the screen showed.
+- **The build's previews are how you see a shader's look before the console does.** `mac/previews.sh` fetches
+  the frames `tests/preview.cc` drew. They stand in for the GPU with plain arithmetic, so they show what the
+  shaders' sums come to, not what xost or the console makes of them, nor how long a frame takes: tune a look with
+  them, and still ask for a run.
 - **Have the app check itself.** `src/main.c` reads its first frame back and logs `PASS:` or `FAIL:` for what it can
   tell, then `checks: <n> passed, <m> failed`. Add a check for each thing a change must get right, and make each one
   able to fail.

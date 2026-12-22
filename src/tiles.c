@@ -154,13 +154,19 @@ void tile_grid_indices(uint16_t *indices)
 
 void tile_place(TileKey key, Vec3 eye, TilePlace *place)
 {
+	const double exact[3] = { (double)eye.x, (double)eye.y, (double)eye.z };
+	tile_place_exact(key, exact, place);
+}
+
+void tile_place_exact(TileKey key, const double eye[3], TilePlace *place)
+{
 	double lat = 0.0;
 	double lon = 0.0;
 	tile_center(key, &lat, &lon);
 	const Point centre = point_at(lat, lon);
-	place->centre_from_eye[0] = (float)(centre.x - (double)eye.x);
-	place->centre_from_eye[1] = (float)(centre.y - (double)eye.y);
-	place->centre_from_eye[2] = (float)(centre.z - (double)eye.z);
+	place->centre_from_eye[0] = (float)(centre.x - eye[0]);
+	place->centre_from_eye[1] = (float)(centre.y - eye[1]);
+	place->centre_from_eye[2] = (float)(centre.z - eye[2]);
 	place->skirt = (float)(tile_span(tile_z(key)) * SKIRT_PART);
 	place->centre_trig[0] = (float)sin(lat);
 	place->centre_trig[1] = (float)cos(lat);

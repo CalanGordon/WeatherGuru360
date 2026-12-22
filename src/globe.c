@@ -487,6 +487,8 @@ bool globe_create(Globe *globe)
 	if (!make_shaders(globe) || !make_meshes(globe) || !make_tile_textures(globe) || !make_field_textures(globe) ||
 		!make_ramp(globe) || !load_maps(globe) || !make_cover_texture(&globe->cover, NULL) || !make_noise(globe))
 		return false;
+	// Without its buildings the globe still shows: the reason is logged.
+	city_draw_create(&globe->city);
 	if (!globe->day_small.argb) {
 		app_log("globe: the day map has no level %u wide for the check", (unsigned)SMALL_WIDTH);
 		return false;
@@ -755,7 +757,7 @@ static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, cons
 	for (uint32_t i = 0; i < globe->patch_count; i++) {
 		const TilePatch *const patch = &globe->patches[i];
 		TilePlace place;
-		tile_place(patch->key, camera->eye, &place);
+		tile_place_exact(patch->key, camera->eye_exact, &place);
 		memcpy(&vertex_constants[16], &place, sizeof place);
 		const TileRect in_map = tile_rect_in_map(patch->key);
 		vertex_constants[24] = in_map.x;
@@ -862,6 +864,7 @@ static void take_maps(Globe *globe, const GlobeFrame *frame)
 void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 {
 	take_maps(globe, frame);
+	city_draw_prepare(&globe->city, camera, frame->seconds);
 	// The tiles that have arrived become textures, a few a frame. A tile with no slot to take is dropped, and is
 	// asked for again if it is still wanted.
 	TileLoaded loaded;
@@ -899,14 +902,23 @@ void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 	}
 }
 
-void globe_draw(const Globe *globe, const Camera *camera, const GlobeFrame *frame)
+void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 {
 	const Vec3 sun = sun_direction(frame->utc);
 	if (!frame->plain)
 		draw_stars(globe, camera, frame->utc);
 	draw_ground(globe, camera, sun, frame);
+	// Buildings stand under the clouds' base. From under it they hide whatever cloud is behind them, so they are
+	// drawn over the clouds; from over it the clouds lie over them as over the ground.
+	CloudsLayer layer;
+	clouds_layer(camera->height, &layer);
+	const bool under_clouds = camera->height < layer.base;
+	if (!frame->plain && !under_clouds)
+		city_draw(&globe->city, camera, sun);
 	if (clouds_shown(globe, frame) > 0.0f)
 		draw_clouds_over(globe);
+	if (!frame->plain && under_clouds)
+		city_draw(&globe->city, camera, sun);
 	if (!frame->plain)
 		draw_air(globe, camera, sun, frame);
 	draw_legend(globe, frame);
@@ -1073,6 +1085,7 @@ void globe_advance(Globe *globe, float seconds)
 
 void globe_destroy(Globe *globe)
 {
+	city_draw_destroy(&globe->city);
 	if (globe->map_waiting)
 		weather_free(&globe->waiting_map);
 	image_free(&globe->day_small);

@@ -1,0 +1,651 @@
+// Checks of src/city.c, for tests/host_test.c to include after its own helpers: they use its check, near and
+// app_log. The tiles are made here a byte at a time, as the server packs them: a protobuf message of layers, each
+// of features, keys and values.
+
+#include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../src/city.h"
+
+enum {
+	// The units to a metre in the tile the meshes are checked on, and the most corners a ring given in metres has.
+	CITY_TEST_UNITS = 2,
+	CITY_TEST_CORNERS = 8,
+	// The tile crowded past what a mesh has room for: a square of small buildings this many a side, each this many
+	// of the tile's units a side and this many from the next, and a large one beyond them.
+	CITY_TEST_CROWD = 80,
+	CITY_TEST_SMALL = 20,
+	CITY_TEST_PITCH = 48,
+	CITY_TEST_LARGE_FROM = 3850,
+	CITY_TEST_LARGE_TO = 4050,
+};
+
+static const double CITY_TEST_PI = 3.14159265358979323846;
+
+// Bytes as they are written: a tile, or a part of one. From malloc, and grown as more are put.
+typedef struct {
+	uint8_t *bytes;
+	size_t size;
+	size_t room;
+} CityTestBytes;
+
+static void city_test_put_bytes(CityTestBytes *out, const void *bytes, size_t size)
+{
+	if (size == 0)
+		return;
+	if (out->size + size > out->room) {
+		out->room = (out->size + size) * 2 + 64;
+		out->bytes = realloc(out->bytes, out->room);
+		if (!out->bytes)
+			abort();
+	}
+	memcpy(out->bytes + out->size, bytes, size);
+	out->size += size;
+}
+
+// A protobuf varint: seven bits to a byte, the low ones first, the top bit set on every byte but the last.
+static void city_test_put_varint(CityTestBytes *out, uint64_t value)
+{
+	do {
+		uint8_t byte = (uint8_t)(value & 0x7F);
+		value >>= 7;
+		if (value)
+			byte |= 0x80;
+		city_test_put_bytes(out, &byte, 1);
+	} while (value);
+}
+
+// A signed number as protobuf's zigzag has it: 0, -1, 1, -2 and so on as 0, 1, 2, 3.
+static uint64_t city_test_zigzag(int64_t value)
+{
+	return ((uint64_t)value << 1) ^ (value < 0 ? UINT64_MAX : 0);
+}
+
+// A field holding a whole number: its key, the field's number over the kind of field, 0, then the number.
+static void city_test_put_number(CityTestBytes *out, uint32_t field, uint64_t value)
+{
+	city_test_put_varint(out, (uint64_t)field << 3);
+	city_test_put_varint(out, value);
+}
+
+// A field holding bytes: its key, of kind 2, then how many bytes, then the bytes.
+static void city_test_put_part(CityTestBytes *out, uint32_t field, const void *bytes, size_t size)
+{
+	city_test_put_varint(out, ((uint64_t)field << 3) | 2u);
+	city_test_put_varint(out, size);
+	city_test_put_bytes(out, bytes, size);
+}
+
+static void city_test_put_text(CityTestBytes *out, uint32_t field, const char *text)
+{
+	city_test_put_part(out, field, text, strlen(text));
+}
+
+// Adds a value to a layer: a message of one field, numbered by the kind of value. 2 is a float and 3 a double,
+// written as the 4 or 8 bytes of `bits` with the low byte first; 4, 5 and 7 are whole numbers and 6 a zigzag one,
+// written as a varint.
+static void city_test_put_value(CityTestBytes *layer, uint32_t kind, uint64_t bits)
+{
+	CityTestBytes value = { NULL, 0, 0 };
+	if (kind == 2 || kind == 3) {
+		const uint32_t count = kind == 2 ? 4 : 8;
+		city_test_put_varint(&value, ((uint64_t)kind << 3) | (kind == 2 ? 5u : 1u));
+		for (uint32_t i = 0; i < count; i++) {
+			const uint8_t byte = (uint8_t)(bits >> (8 * i));
+			city_test_put_bytes(&value, &byte, 1);
+		}
+	} else {
+		city_test_put_number(&value, kind, bits);
+	}
+	city_test_put_part(layer, 4, value.bytes, value.size);
+	free(value.bytes);
+}
+
+static uint64_t city_test_float_bits(float value)
+{
+	uint32_t bits = 0;
+	memcpy(&bits, &value, sizeof bits);
+	return bits;
+}
+
+static uint64_t city_test_double_bits(double value)
+{
+	uint64_t bits = 0;
+	memcpy(&bits, &value, sizeof bits);
+	return bits;
+}
+
+// A feature's rings as they are written, and where the last corner written was: a corner is written as its step
+// from the one before, and the steps carry on from a ring to the next.
+typedef struct {
+	CityTestBytes commands;
+	int32_t x;
+	int32_t y;
+} CityTestPath;
+
+// Adds a ring of `count` corners, an x and a y each in the tile's units, y growing southward: a move to the first,
+// lines to all the others, and a close. An outline goes clockwise as a map shows it, north up; a hole the other
+// way.
+static void city_test_put_ring(CityTestPath *path, const int32_t *corners, uint32_t count)
+{
+	for (uint32_t i = 0; i < count; i++) {
+		if (i == 0)
+			city_test_put_varint(&path->commands, (1u << 3) | 1u);
+		else if (i == 1)
+			city_test_put_varint(&path->commands, ((uint64_t)(count - 1) << 3) | 2u);
+		city_test_put_varint(&path->commands, city_test_zigzag((int64_t)corners[2 * i] - path->x));
+		city_test_put_varint(&path->commands, city_test_zigzag((int64_t)corners[2 * i + 1] - path->y));
+		path->x = corners[2 * i];
+		path->y = corners[2 * i + 1];
+	}
+	city_test_put_varint(&path->commands, (1u << 3) | 7u);
+}
+
+// Adds a ring given in whole metres east and north of the middle of a tile of CITY_TEST_UNITS units a metre, whose
+// middle is `middle` units from its west and north edges.
+static void city_test_put_ring_m(CityTestPath *path, int32_t middle, const int32_t *metres, uint32_t count)
+{
+	int32_t corners[2 * CITY_TEST_CORNERS] = { 0 };
+	const uint32_t held = count < (uint32_t)CITY_TEST_CORNERS ? count : (uint32_t)CITY_TEST_CORNERS;
+	for (uint32_t i = 0; i < held; i++) {
+		corners[2 * i] = middle + CITY_TEST_UNITS * metres[2 * i];
+		corners[2 * i + 1] = middle - CITY_TEST_UNITS * metres[2 * i + 1];
+	}
+	city_test_put_ring(path, corners, held);
+}
+
+// Adds a feature to a layer: an id; its tags, pairs of a key's place among the layer's keys and a value's among
+// its values; its kind, a polygon; and the path's rings. The path is then empty, for the next feature.
+static void city_test_put_feature(
+	CityTestBytes *layer, CityTestPath *path, const uint32_t *tags, uint32_t tag_count)
+{
+	CityTestBytes packed = { NULL, 0, 0 };
+	CityTestBytes feature = { NULL, 0, 0 };
+	for (uint32_t i = 0; i < tag_count; i++)
+		city_test_put_varint(&packed, tags[i]);
+	city_test_put_number(&feature, 1, 7);
+	city_test_put_part(&feature, 2, packed.bytes, packed.size);
+	city_test_put_number(&feature, 3, 3);
+	city_test_put_part(&feature, 4, path->commands.bytes, path->commands.size);
+	city_test_put_part(layer, 2, feature.bytes, feature.size);
+	free(packed.bytes);
+	free(feature.bytes);
+	free(path->commands.bytes);
+	*path = (CityTestPath){ .x = 0 };
+}
+
+// Adds a layer that isn't the buildings', though its name starts as theirs does and it holds an outline 50 m high.
+static void city_test_put_decoy(CityTestBytes *tile)
+{
+	static const int32_t outline[] = { 100, 100, 300, 100, 300, 300, 100, 300 };
+	static const uint32_t tags[] = { 0, 0 };
+	CityTestBytes layer = { NULL, 0, 0 };
+	CityTestPath path = { .x = 0 };
+	city_test_put_text(&layer, 1, "buildings");
+	city_test_put_ring(&path, outline, 4);
+	city_test_put_feature(&layer, &path, tags, 2);
+	city_test_put_text(&layer, 3, "render_height");
+	city_test_put_value(&layer, 6, city_test_zigzag(50));
+	city_test_put_number(&layer, 15, 2);
+	city_test_put_part(tile, 3, layer.bytes, layer.size);
+	free(layer.bytes);
+}
+
+// Adds the layer of buildings the checks are of, to a tile `extent` units across. Its features come before its
+// keys and values, as the server's do, and its keys in an order of the test's own.
+static void city_test_put_buildings(CityTestBytes *tile, uint32_t extent)
+{
+	// Rings in metres east and north of the tile's middle, an x and a y to a corner: an outline goes clockwise
+	// seen from above, as the tiles wind them, and a hole the other way.
+	static const int32_t square[] = { 40, 40, 40, 60, 60, 60, 60, 40 };
+	static const int32_t ell[] = { -100, 20, -100, 50, -85, 50, -85, 35, -70, 35, -70, 20 };
+	static const int32_t court[] = { 20, -80, 20, -40, 60, -40, 60, -80 };
+	static const int32_t court_hole[] = { 35, -65, 45, -65, 45, -55, 35, -55 };
+	// One of its corners is there twice.
+	static const int32_t unmapped[] = { -60, -60, -60, -50, -60, -50, -50, -50, -50, -60 };
+	static const int32_t hidden[] = { 100, 100, 100, 120, 120, 120, 120, 100 };
+	static const int32_t west_twin[] = { -140, -20, -140, -10, -130, -10, -130, -20 };
+	static const int32_t east_twin[] = { -120, -20, -120, -10, -110, -10, -110, -20 };
+	static const int32_t shed[] = { 0, 0, 0, 1, 1, 1, 1, 0 };
+	// Tags, a key and a value to a pair. The keys: 0 colour, 1 render_min_height, 2 hide_3d, 3 render_height. The
+	// values: 0 is 30, 1 is 5, 2 is true, 3 is 12.5, 4 is 18, 5 is -3, 6 is 40, 7 is 10, 8 is a colour, 9 is false.
+	static const uint32_t square_tags[] = { 3, 0, 0, 8, 2, 9 };
+	static const uint32_t ell_tags[] = { 3, 3, 1, 5 };
+	static const uint32_t court_tags[] = { 3, 4 };
+	static const uint32_t unmapped_tags[] = { 3, 1 };
+	static const uint32_t hidden_tags[] = { 3, 0, 2, 2 };
+	static const uint32_t twin_tags[] = { 3, 6, 1, 7 };
+	static const uint32_t shed_tags[] = { 3, 0 };
+	const int32_t middle = (int32_t)(extent / 2);
+	CityTestBytes layer = { NULL, 0, 0 };
+	CityTestBytes colour = { NULL, 0, 0 };
+	CityTestPath path = { .x = 0 };
+
+	city_test_put_text(&layer, 1, "building");
+	city_test_put_ring_m(&path, middle, square, 4);
+	city_test_put_feature(&layer, &path, square_tags, 6);
+	city_test_put_ring_m(&path, middle, ell, 6);
+	city_test_put_feature(&layer, &path, ell_tags, 4);
+	city_test_put_ring_m(&path, middle, court, 4);
+	city_test_put_ring_m(&path, middle, court_hole, 4);
+	city_test_put_feature(&layer, &path, court_tags, 2);
+	city_test_put_ring_m(&path, middle, unmapped, 5);
+	city_test_put_feature(&layer, &path, unmapped_tags, 2);
+	city_test_put_ring_m(&path, middle, hidden, 4);
+	city_test_put_feature(&layer, &path, hidden_tags, 4);
+	city_test_put_ring_m(&path, middle, west_twin, 4);
+	city_test_put_ring_m(&path, middle, east_twin, 4);
+	city_test_put_feature(&layer, &path, twin_tags, 4);
+	city_test_put_ring_m(&path, middle, shed, 4);
+	city_test_put_feature(&layer, &path, shed_tags, 2);
+
+	city_test_put_text(&layer, 3, "colour");
+	city_test_put_text(&layer, 3, "render_min_height");
+	city_test_put_text(&layer, 3, "hide_3d");
+	city_test_put_text(&layer, 3, "render_height");
+	city_test_put_value(&layer, 6, city_test_zigzag(30));
+	city_test_put_value(&layer, 6, city_test_zigzag(5));
+	city_test_put_value(&layer, 7, 1);
+	city_test_put_value(&layer, 3, city_test_double_bits(12.5));
+	city_test_put_value(&layer, 2, city_test_float_bits(18.0f));
+	city_test_put_value(&layer, 6, city_test_zigzag(-3));
+	city_test_put_value(&layer, 4, 40);
+	city_test_put_value(&layer, 5, 10);
+	city_test_put_text(&colour, 1, "#c8b8a0");
+	city_test_put_part(&layer, 4, colour.bytes, colour.size);
+	city_test_put_value(&layer, 7, 0);
+	city_test_put_number(&layer, 5, extent);
+	city_test_put_number(&layer, 15, 2);
+	city_test_put_part(tile, 3, layer.bytes, layer.size);
+	free(colour.bytes);
+	free(layer.bytes);
+}
+
+// A vertex of a mesh, its lengths in metres.
+typedef struct {
+	float east;
+	float north;
+	float up;
+	float along;
+	int32_t normal_east;
+	int32_t normal_north;
+	int32_t normal_up;
+	uint32_t tint;
+} CityTestVertex;
+
+// The vertex an index is of: the first, for an index of none.
+static CityTestVertex city_test_vertex(const CityMesh *mesh, uint32_t index)
+{
+	const uint32_t held = index < mesh->vertex_count ? index : 0;
+	const uint32_t *const words = mesh->vertices + (size_t)held * CITY_VERTEX_WORDS;
+	const float unit = 1.0f / (float)CITY_UNITS_PER_METRE;
+	return (CityTestVertex){
+		.east = (float)(int16_t)(words[0] & 0xFFFFu) * unit,
+		.north = (float)(int16_t)(words[0] >> 16) * unit,
+		.up = (float)(int16_t)(words[1] & 0xFFFFu) * unit,
+		.along = (float)(int16_t)(words[1] >> 16) * unit,
+		.normal_east = (int8_t)(words[2] & 0xFFu),
+		.normal_north = (int8_t)((words[2] >> 8) & 0xFFu),
+		.normal_up = (int8_t)((words[2] >> 16) & 0xFFu),
+		.tint = words[2] >> 24,
+	};
+}
+
+// A part of a tile, in metres east and north of its middle.
+typedef struct {
+	float west;
+	float south;
+	float east;
+	float north;
+} CityTestBox;
+
+static bool city_test_inside(CityTestVertex vertex, CityTestBox box)
+{
+	return vertex.east >= box.west && vertex.east <= box.east && vertex.north >= box.south &&
+		vertex.north <= box.north;
+}
+
+// What a mesh holds in a box: the triangles with all three corners in it.
+typedef struct {
+	uint32_t roof_triangles;
+	uint32_t wall_triangles;
+	// The roofs' area, whichever way each triangle goes round, and whether every one goes counter-clockwise seen
+	// from above.
+	float roof_m2;
+	bool roofs_wind_up;
+	// The walls' triangles that go counter-clockwise seen from the side their normal points to, and those whose
+	// normal points away from the box's middle.
+	uint32_t walls_wound_out;
+	uint32_t walls_facing_away;
+	float lowest_m;
+	float highest_m;
+	float roof_lowest_m;
+	// The furthest along a wall any vertex is.
+	float longest_m;
+	bool one_tint;
+} CityTestFound;
+
+static CityTestFound city_test_find(const CityMesh *mesh, CityTestBox box)
+{
+	CityTestFound found = { .roofs_wind_up = true, .one_tint = true, .lowest_m = 1e9f, .roof_lowest_m = 1e9f };
+	if (mesh->vertex_count == 0)
+		return found;
+	const float middle_east = (box.west + box.east) / 2.0f;
+	const float middle_north = (box.south + box.north) / 2.0f;
+	bool tinted = false;
+	uint32_t tint = 0;
+	for (uint32_t i = 0; i + 2 < mesh->index_count; i += 3) {
+		const CityTestVertex a = city_test_vertex(mesh, mesh->indices[i]);
+		const CityTestVertex b = city_test_vertex(mesh, mesh->indices[i + 1]);
+		const CityTestVertex c = city_test_vertex(mesh, mesh->indices[i + 2]);
+		if (!city_test_inside(a, box) || !city_test_inside(b, box) || !city_test_inside(c, box))
+			continue;
+		const CityTestVertex corners[3] = { a, b, c };
+		for (uint32_t k = 0; k < 3; k++) {
+			found.lowest_m = fminf(found.lowest_m, corners[k].up);
+			found.highest_m = fmaxf(found.highest_m, corners[k].up);
+			found.longest_m = fmaxf(found.longest_m, corners[k].along);
+			if (tinted && corners[k].tint != tint)
+				found.one_tint = false;
+			tint = corners[k].tint;
+			tinted = true;
+		}
+		if (a.normal_up == 127 && b.normal_up == 127 && c.normal_up == 127) {
+			// Twice the triangle's area as seen from above: over 0 where its corners go counter-clockwise.
+			const float twice = (b.east - a.east) * (c.north - a.north) - (b.north - a.north) * (c.east - a.east);
+			found.roof_triangles++;
+			found.roof_m2 += fabsf(twice) / 2.0f;
+			found.roofs_wind_up = found.roofs_wind_up && twice >= 0.0f;
+			found.roof_lowest_m = fminf(fminf(found.roof_lowest_m, a.up), fminf(b.up, c.up));
+		} else {
+			// The side the triangle's corners go counter-clockwise seen from, east and north.
+			const float face_east = (b.north - a.north) * (c.up - a.up) - (b.up - a.up) * (c.north - a.north);
+			const float face_north = (b.up - a.up) * (c.east - a.east) - (b.east - a.east) * (c.up - a.up);
+			const float out_east = (float)a.normal_east;
+			const float out_north = (float)a.normal_north;
+			found.wall_triangles++;
+			if (face_east * out_east + face_north * out_north > 0.0f)
+				found.walls_wound_out++;
+			if ((a.east - middle_east) * out_east + (a.north - middle_north) * out_north > 0.0f)
+				found.walls_facing_away++;
+		}
+	}
+	return found;
+}
+
+// Whether a mesh is one that can be drawn: every index of a vertex it has, three to a triangle, and every tint
+// 127 at most; or nothing at all.
+static bool city_test_sound(const CityMesh *mesh)
+{
+	if (mesh->vertex_count == 0 || mesh->index_count == 0)
+		return mesh->vertex_count == 0 && mesh->index_count == 0 && !mesh->vertices && !mesh->indices;
+	if (!mesh->vertices || !mesh->indices || mesh->index_count % 3 != 0 || mesh->vertex_count > CITY_VERTICES_MAX)
+		return false;
+	for (uint32_t i = 0; i < mesh->index_count; i++) {
+		if (mesh->indices[i] >= mesh->vertex_count)
+			return false;
+	}
+	for (uint32_t i = 0; i < mesh->vertex_count; i++) {
+		if ((mesh->vertices[(size_t)i * CITY_VERTEX_WORDS + 2] >> 24) > 127u)
+			return false;
+	}
+	return true;
+}
+
+// Whether the middle of the tile found for a place, degrees, is within half a tile of the place.
+static bool city_test_tile_holds(double lat_degrees, double lon_degrees)
+{
+	const double lat = lat_degrees * CITY_TEST_PI / 180.0;
+	const double lon = lon_degrees * CITY_TEST_PI / 180.0;
+	uint32_t x = 0;
+	uint32_t y = 0;
+	city_tile_at(lat, lon, &x, &y);
+	double middle_lat = 0.0;
+	double middle_lon = 0.0;
+	double width_m = 0.0;
+	city_tile_middle(x, y, &middle_lat, &middle_lon, &width_m);
+	const double half_m = width_m / 2.0 * 1.01;
+	return width_m > 0.0 && fabs(lat - middle_lat) * CITY_EARTH_RADIUS_M <= half_m &&
+		fabs(lon - middle_lon) * CITY_EARTH_RADIUS_M * cos(middle_lat) <= half_m;
+}
+
+static void city_test_check_grid(void)
+{
+	static const double places[][2] = {
+		{ 40.7484, -73.9857 }, { 35.6895, 139.6917 }, { -33.8688, 151.2093 }, { 51.5074, -0.1278 },
+		{ 64.1466, -21.9426 }, { -54.8019, -68.3030 }, { 0.0001, 0.0001 }, { 84.9, 179.99 },
+	};
+	uint32_t x = 0;
+	uint32_t y = 0;
+	city_tile_at(0.0001, 0.0001, &x, &y);
+	check("city: a place just north and east of latitude 0, longitude 0 is in the tile north-east of the grid's middle",
+		x == 8192 && y == 8191);
+	city_tile_at(40.7484 * CITY_TEST_PI / 180.0, -73.9857 * CITY_TEST_PI / 180.0, &x, &y);
+	check("city: midtown Manhattan is in column 4824, row 6157", x == 4824 && y == 6157);
+	city_tile_at(1.55, -4.0, &x, &y);
+	const bool north_west = x == 0 && y == 0;
+	city_tile_at(-1.55, 4.0, &x, &y);
+	check("city: a place past the grid's edges is given the nearest tile of it",
+		north_west && x == 16383 && y == 16383);
+
+	bool held = true;
+	for (uint32_t i = 0; i < sizeof places / sizeof places[0]; i++)
+		held = held && city_test_tile_holds(places[i][0], places[i][1]);
+	check("city: the middle of the tile found for a place is within half a tile of the place", held);
+
+	double lat = 0.0;
+	double lon = 0.0;
+	double width_m = 0.0;
+	city_tile_middle(8192, 8192, &lat, &lon, &width_m);
+	check("city: a tile at the equator is 2,446 m wide, and the one south-east of the grid's middle lies so",
+		near((float)width_m, 2446.0f, 1.0f) && lat < 0.0 && lat > -0.001 && lon > 0.0 && lon < 0.001);
+	city_tile_at(60.0 * CITY_TEST_PI / 180.0, 0.0, &x, &y);
+	city_tile_middle(x, y, &lat, &lon, &width_m);
+	check("city: a tile at 60 degrees north is half as wide", near((float)width_m, 1223.0f, 2.0f));
+}
+
+static void city_test_check_meshes(void)
+{
+	// A tile over New York, of a row where a tile is within 2 cm of a whole number of metres wide, and as many
+	// units across as make CITY_TEST_UNITS of them a metre: so a corner given in metres is that many from the
+	// tile's middle to within a millimetre or two, and the mesh's eighths of a metre hold it as it was given.
+	const uint32_t x = 4824;
+	const uint32_t y = 6153;
+	double lat = 0.0;
+	double lon = 0.0;
+	double width_m = 0.0;
+	city_tile_middle(x, y, &lat, &lon, &width_m);
+	const uint32_t extent = CITY_TEST_UNITS * (uint32_t)lround(width_m);
+	CityTestBytes tile = { NULL, 0, 0 };
+	city_test_put_decoy(&tile);
+	const size_t decoy_bytes = tile.size;
+	city_test_put_buildings(&tile, extent);
+
+	CityMesh mesh;
+	char why[CITY_WHY_MAX];
+	const bool made = city_mesh_make(&mesh, tile.bytes, tile.size, x, y, why);
+	app_log("city: the test's tile, %u bytes, %u units across: %u buildings, %u vertices, %u indices, the tallest "
+		"%.1f m%s%s", (unsigned)tile.size, (unsigned)extent, (unsigned)mesh.buildings, (unsigned)mesh.vertex_count,
+		(unsigned)mesh.index_count, (double)mesh.tallest_m, made ? "" : ": ", made ? "" : why);
+	check("city: a tile's outlines become buildings, but the hidden one, the one too small and another layer's",
+		made && mesh.buildings == 6 && mesh.left_out == 0 && near(mesh.tallest_m, 40.0f, 0.001f));
+	check("city: a building is four vertices and two triangles a wall, and a vertex a corner of its roof",
+		mesh.vertex_count == 146 && mesh.index_count == 222);
+	check("city: every index is of a vertex the mesh has, and every tint is 127 at most",
+		mesh.index_count > 0 && city_test_sound(&mesh));
+
+	const CityTestFound all = city_test_find(&mesh, (CityTestBox){ -4000.0f, -4000.0f, 4000.0f, 4000.0f });
+	check("city: every wall's corners go counter-clockwise seen from the side its normal points to",
+		all.wall_triangles == 60 && all.walls_wound_out == 60);
+	check("city: every roof's corners go counter-clockwise seen from above, and the roofs cover what the outlines do",
+		all.roof_triangles == 14 && all.roofs_wind_up && near(all.roof_m2, 2975.0f, 1.0f));
+
+	const CityTestFound square = city_test_find(&mesh, (CityTestBox){ 39.0f, 39.0f, 61.0f, 61.0f });
+	check("city: a square's four walls face away from its middle",
+		square.wall_triangles == 8 && square.walls_facing_away == 8 && square.walls_wound_out == 8);
+	check("city: its roof is at the 30 m the tile gives it, and covers its 400 m2",
+		square.roof_triangles == 2 && near(square.roof_lowest_m, 30.0f, 0.001f) &&
+		near(square.highest_m, 30.0f, 0.001f) && near(square.roof_m2, 400.0f, 0.5f));
+	check("city: its walls stand on the ground, each 20 m along, and it is of one tint",
+		near(square.lowest_m, 0.0f, 0.001f) && near(square.longest_m, 20.0f, 0.01f) && square.one_tint);
+
+	const CityTestFound ell = city_test_find(&mesh, (CityTestBox){ -101.0f, 19.0f, -69.0f, 51.0f });
+	check("city: an L's roof covers the L and none of its notch",
+		ell.roof_triangles == 4 && ell.roofs_wind_up && near(ell.roof_m2, 675.0f, 0.5f));
+	check("city: a height given as a double is taken, and a start below the ground is the ground",
+		ell.wall_triangles == 12 && near(ell.highest_m, 12.5f, 0.001f) && near(ell.lowest_m, 0.0f, 0.001f));
+
+	const CityTestFound court = city_test_find(&mesh, (CityTestBox){ 19.0f, -81.0f, 61.0f, -39.0f });
+	const CityTestFound hole = city_test_find(&mesh, (CityTestBox){ 34.0f, -66.0f, 46.0f, -54.0f });
+	check("city: a building with a hole has walls round both and a roof over all of it, at a height given as a float",
+		court.wall_triangles == 16 && court.roof_triangles == 2 && near(court.roof_m2, 1600.0f, 0.5f) &&
+		near(court.highest_m, 18.0f, 0.001f));
+	check("city: the walls round a hole face into the hole",
+		hole.wall_triangles == 8 && hole.walls_facing_away == 0 && hole.walls_wound_out == 8);
+
+	const CityTestFound unmapped = city_test_find(&mesh, (CityTestBox){ -61.0f, -61.0f, -49.0f, -49.0f });
+	check("city: a building of the height the tiles give the unmapped gets one from its size, 4 to 13 m and not 5",
+		unmapped.roof_triangles == 2 && unmapped.highest_m > 5.25f && unmapped.highest_m <= 13.0f &&
+		near(unmapped.lowest_m, 0.0f, 0.001f));
+	check("city: a corner an outline has twice is one corner", unmapped.wall_triangles == 8);
+
+	const CityTestFound hidden = city_test_find(&mesh, (CityTestBox){ 99.0f, 99.0f, 121.0f, 121.0f });
+	const CityTestFound shed = city_test_find(&mesh, (CityTestBox){ -1.0f, -1.0f, 2.0f, 2.0f });
+	check("city: an outline marked hidden makes nothing, nor does one of a square metre",
+		made && hidden.wall_triangles + hidden.roof_triangles + shed.wall_triangles + shed.roof_triangles == 0);
+
+	const CityTestFound west = city_test_find(&mesh, (CityTestBox){ -141.0f, -21.0f, -129.0f, -9.0f });
+	const CityTestFound east = city_test_find(&mesh, (CityTestBox){ -121.0f, -21.0f, -109.0f, -9.0f });
+	check("city: two outlines in one feature are two buildings, each from the 10 m to the 40 m the feature gives",
+		west.wall_triangles == 8 && west.roof_triangles == 2 && east.wall_triangles == 8 && east.roof_triangles == 2 &&
+		near(west.lowest_m, 10.0f, 0.001f) && near(west.highest_m, 40.0f, 0.001f) &&
+		near(east.lowest_m, 10.0f, 0.001f) && near(east.highest_m, 40.0f, 0.001f));
+	city_mesh_free(&mesh);
+	check("city: a mesh freed is empty", !mesh.vertices && !mesh.indices && mesh.vertex_count == 0);
+
+	// A tile of no bytes, one with no layer of buildings, and bytes that are no tile: the start of a gzip file,
+	// which is what the server sends before it is unpacked.
+	static const uint8_t gzipped[] = { 0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03 };
+	const bool nothing = city_mesh_make(&mesh, tile.bytes, 0, x, y, why);
+	const bool nothing_empty = city_test_sound(&mesh) && mesh.vertex_count == 0 && mesh.buildings == 0;
+	city_mesh_free(&mesh);
+	const bool decoy = city_mesh_make(&mesh, tile.bytes, decoy_bytes, x, y, why);
+	const bool decoy_empty = city_test_sound(&mesh) && mesh.vertex_count == 0 && mesh.buildings == 0;
+	city_mesh_free(&mesh);
+	check("city: a tile of no bytes, and one with no layer of buildings, make an empty mesh",
+		nothing && nothing_empty && decoy && decoy_empty);
+	why[0] = 0;
+	const bool unpacked = city_mesh_make(&mesh, gzipped, sizeof gzipped, x, y, why);
+	check("city: bytes that are no tile are refused with a reason, and make nothing",
+		!unpacked && why[0] != 0 && city_test_sound(&mesh) && mesh.vertex_count == 0);
+	city_mesh_free(&mesh);
+
+	// The tile cut short at every length, each in memory of just that size, so a read past the end is a read
+	// past what malloc gave. Only a cut at a layer's end leaves a whole tile: before both, between them, after.
+	uint32_t whole = 0;
+	uint32_t refused = 0;
+	bool sound = true;
+	for (size_t size = 0; size <= tile.size; size++) {
+		uint8_t *const cut = malloc(size ? size : 1);
+		if (!cut)
+			abort();
+		if (size)
+			memcpy(cut, tile.bytes, size);
+		CityMesh part;
+		char reason[CITY_WHY_MAX];
+		if (city_mesh_make(&part, cut, size, x, y, reason)) {
+			whole++;
+			sound = sound && city_test_sound(&part);
+		} else {
+			refused++;
+			sound = sound && reason[0] != 0 && city_test_sound(&part) && part.vertex_count == 0;
+		}
+		city_mesh_free(&part);
+		free(cut);
+	}
+	check("city: a tile cut short anywhere is refused with a reason or makes a mesh that can be drawn", sound);
+	check("city: only a tile cut at the end of a layer is taken for a whole one",
+		whole == 3 && refused == tile.size - 2);
+	free(tile.bytes);
+}
+
+// A tile of more buildings than a mesh has room for: 6,400 small ones in a feature, 20 vertices each, and after
+// them, in a feature of its own, a large one.
+static void city_test_check_crowd(void)
+{
+	static const int32_t large[] = {
+		CITY_TEST_LARGE_FROM, CITY_TEST_LARGE_FROM, CITY_TEST_LARGE_TO, CITY_TEST_LARGE_FROM,
+		CITY_TEST_LARGE_TO, CITY_TEST_LARGE_TO, CITY_TEST_LARGE_FROM, CITY_TEST_LARGE_TO,
+	};
+	// The one key is render_height, and the values 10 and 100.
+	static const uint32_t small_tags[] = { 0, 0 };
+	static const uint32_t large_tags[] = { 0, 1 };
+	CityTestBytes tile = { NULL, 0, 0 };
+	CityTestBytes layer = { NULL, 0, 0 };
+	CityTestPath path = { .x = 0 };
+	city_test_put_text(&layer, 1, "building");
+	for (int32_t row = 0; row < CITY_TEST_CROWD; row++) {
+		for (int32_t column = 0; column < CITY_TEST_CROWD; column++) {
+			const int32_t west = 8 + CITY_TEST_PITCH * column;
+			const int32_t north = 8 + CITY_TEST_PITCH * row;
+			const int32_t corners[] = {
+				west, north, west + CITY_TEST_SMALL, north,
+				west + CITY_TEST_SMALL, north + CITY_TEST_SMALL, west, north + CITY_TEST_SMALL,
+			};
+			city_test_put_ring(&path, corners, 4);
+		}
+	}
+	city_test_put_feature(&layer, &path, small_tags, 2);
+	city_test_put_ring(&path, large, 4);
+	city_test_put_feature(&layer, &path, large_tags, 2);
+	city_test_put_text(&layer, 3, "render_height");
+	city_test_put_value(&layer, 6, city_test_zigzag(10));
+	city_test_put_value(&layer, 6, city_test_zigzag(100));
+	city_test_put_part(&tile, 3, layer.bytes, layer.size);
+	free(layer.bytes);
+
+	// A tile at the equator, 4,096 units across as its layer doesn't say otherwise.
+	const uint32_t x = 8192;
+	const uint32_t y = 8192;
+	double lat = 0.0;
+	double lon = 0.0;
+	double width_m = 0.0;
+	city_tile_middle(x, y, &lat, &lon, &width_m);
+	const float unit_m = (float)(width_m / 4096.0);
+	CityMesh mesh;
+	char why[CITY_WHY_MAX];
+	const bool made = city_mesh_make(&mesh, tile.bytes, tile.size, x, y, why);
+	app_log("city: the crowded tile, %u bytes: %u buildings, %u left out, %u vertices%s%s", (unsigned)tile.size,
+		(unsigned)mesh.buildings, (unsigned)mesh.left_out, (unsigned)mesh.vertex_count, made ? "" : ": ",
+		made ? "" : why);
+	// The large one's 20 vertices, then as many small ones as the rest has room for.
+	const uint32_t all = CITY_TEST_CROWD * CITY_TEST_CROWD + 1;
+	const uint32_t kept = 1 + (CITY_VERTICES_MAX - 20) / 20;
+	check("city: a tile of more buildings than a mesh has room for fills the mesh, and the rest are counted",
+		made && city_test_sound(&mesh) && mesh.vertex_count == 20 * kept && mesh.buildings == kept &&
+		mesh.left_out == all - kept && mesh.left_out > 0);
+	const CityTestBox box = {
+		.west = (float)(CITY_TEST_LARGE_FROM - 2048) * unit_m - 1.0f,
+		.south = -(float)(CITY_TEST_LARGE_TO - 2048) * unit_m - 1.0f,
+		.east = (float)(CITY_TEST_LARGE_TO - 2048) * unit_m + 1.0f,
+		.north = -(float)(CITY_TEST_LARGE_FROM - 2048) * unit_m + 1.0f,
+	};
+	const CityTestFound found = city_test_find(&mesh, box);
+	const float side_m = (float)(CITY_TEST_LARGE_TO - CITY_TEST_LARGE_FROM) * unit_m;
+	check("city: the largest building is kept, though the tile holds it last",
+		near(mesh.tallest_m, 100.0f, 0.001f) && found.wall_triangles == 8 && found.roof_triangles == 2 &&
+		near(found.roof_lowest_m, 100.0f, 0.001f) && near(found.roof_m2, side_m * side_m, 40.0f));
+	city_mesh_free(&mesh);
+	free(tile.bytes);
+}
+
+static void check_city(void)
+{
+	city_test_check_grid();
+	city_test_check_meshes();
+	city_test_check_crowd();
+}

@@ -9,6 +9,7 @@
 #include <time.h>
 
 #include "camera.h"
+#include "city_draw.h"
 #include "clouds.h"
 #include "image.h"
 #include "tiles.h"
@@ -94,6 +95,8 @@ typedef struct {
 	// Tiles made into textures since the start, and the seconds that took.
 	uint32_t tiles_taken;
 	double take_seconds;
+	// The buildings, which show once the camera is within a few kilometres of the ground.
+	CityDraw city;
 	// A small copy of the day map, for the app's check of what it drew.
 	Image day_small;
 	// Where in eDRAM the clouds' frame is drawn, past the screen's own frame and its depth, and how many tiles it
@@ -143,9 +146,9 @@ void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame);
 // Draws the frame's clouds into their own frame and makes a texture of it, for globe_draw to lay over the ground.
 // Before the frame's own target is set: it sets another, and resolves it. Drawing thread.
 void globe_draw_clouds(const Globe *globe, const Camera *camera, const GlobeFrame *frame);
-// Draws the frame into the target that's set: the stars, the ground, the clouds over it, the air, then the
-// forecast's bar of colours. Drawing thread. It leaves the depth test off.
-void globe_draw(const Globe *globe, const Camera *camera, const GlobeFrame *frame);
+// Draws the frame into the target that's set: the stars, the ground, its buildings, the clouds over them, the
+// air, then the forecast's bar of colours. Drawing thread. It leaves the depth test off.
+void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame);
 // Takes a new map of the clouds, on a cube. Drawing thread; it waits for the GPU to finish with the old one.
 bool globe_set_clouds(Globe *globe, const CloudsCube *clouds);
 // What globe_check_clouds found of the clouds drawn from far out over the equator.

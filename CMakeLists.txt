@@ -22,6 +22,9 @@ add_executable(app
 	src/app_log.c
 	src/assets.c
 	src/camera.c
+	src/city.c
+	src/city_draw.c
+	src/city_loader.c
 	src/clouds.c
 	src/files.c
 	src/forecast.c
@@ -64,6 +67,8 @@ xsdk_add_shaders(app
 	src/shaders/atmo.vert
 	src/shaders/bar.frag
 	src/shaders/bar.vert
+	src/shaders/city.frag
+	src/shaders/city.vert
 	src/shaders/cloud.frag
 	src/shaders/globe.frag
 	src/shaders/over.frag

@@ -18,6 +18,7 @@
 
 #include "../src/app_log.h"
 #include "../src/camera.h"
+#include "../src/city.h"
 #include "../src/clouds.h"
 #include "../src/files.h"
 #include "../src/forecast.h"
@@ -132,6 +133,25 @@ static void check_camera(void)
 	check("camera: its height is how far it is above the ground, less than how far from the place it looks at",
 		near(tipped.height, sqrtf(vec3_dot(tipped.eye, tipped.eye)) - 1.0f, 1e-5f) && tipped.height > 0.0f &&
 			tipped.height < tipped.altitude);
+	// Close to the ground the camera moves a few centimetres a frame, less than a float of its position can tell
+	// apart: its exact position follows each step, by the step's length.
+	Camera low = { .lat = 48.2 * (double)APP_DEGREES, .lon = 16.4 * (double)APP_DEGREES,
+		.altitude = CAMERA_ALTITUDE_MIN, .tilt = 70.0f * APP_DEGREES };
+	camera_update(&low, width / height);
+	const double step = 5e-9;
+	bool followed = fabs(low.eye_exact[0] - (double)low.eye.x) < 1e-7 &&
+		fabs(low.eye_exact[1] - (double)low.eye.y) < 1e-7 && fabs(low.eye_exact[2] - (double)low.eye.z) < 1e-7;
+	for (uint32_t i = 0; i < 8; i++) {
+		const double before[3] = { low.eye_exact[0], low.eye_exact[1], low.eye_exact[2] };
+		low.lat += step;
+		camera_update(&low, width / height);
+		const double moved = sqrt((low.eye_exact[0] - before[0]) * (low.eye_exact[0] - before[0]) +
+			(low.eye_exact[1] - before[1]) * (low.eye_exact[1] - before[1]) +
+			(low.eye_exact[2] - before[2]) * (low.eye_exact[2] - before[2]));
+		followed = followed && fabs(moved - step) < step * 0.02;
+	}
+	check("camera: close to the ground its exact position moves by each step of 3 cm, which a float can't hold",
+		followed);
 	// Right-handed: right across up points back along the view.
 	check("camera: its axes are unit vectors at right angles",
 		near(vec3_dot(tipped.forward, tipped.forward), 1.0f, 1e-5f) &&
@@ -290,12 +310,12 @@ static void check_tile_patches(void)
 	const double coarse_error = patch_error(coarse, far_eye);
 	const double polar_error = patch_error(polar, far_eye);
 	const double fine_error = patch_error(fine, low_eye);
-	app_log("tiles: a patch's vertices are off the sphere by at most %.1e from far, %.1e at the pole, %.1e from 10 km",
+	app_log("tiles: a patch's vertices are off the sphere by at most %.1e from far, %.1e at the pole, %.1e from 300 m",
 		coarse_error, polar_error, fine_error);
 	check("tiles: a coarse patch's vertices are on the sphere where the tile is", coarse_error < 3e-6);
 	check("tiles: a patch at the pole is too", polar_error < 3e-6);
 	// A radius is 6,371 km, so this is 13 mm: a position on the whole sphere in floats would be out by half a metre.
-	check("tiles: from 10 km up, a patch's vertices are right to a couple of centimetres", fine_error < 2e-9);
+	check("tiles: from 300 m up, a patch's vertices are right to a couple of centimetres", fine_error < 2e-9);
 
 	static float vertices[TILE_VERTICES][TILE_VERTEX_FLOATS];
 	static uint16_t indices[TILE_INDICES];
@@ -410,7 +430,9 @@ static void check_tile_views(void)
 
 	// Coming down, the tile under the camera gets finer, from the coarsest level to the finest, and at each height one
 	// of its pixels covers about one of the screen's.
-	static const float altitudes[] = { CAMERA_ALTITUDE_MAX, 2.3f, 0.5f, 0.1f, 0.02f, 0.004f, CAMERA_ALTITUDE_MIN };
+	static const float altitudes[] = {
+		CAMERA_ALTITUDE_MAX, 2.3f, 0.5f, 0.1f, 0.02f, 0.004f, 0.0015f, CAMERA_ALTITUDE_MIN,
+	};
 	enum { ALTITUDES = sizeof altitudes / sizeof altitudes[0] };
 	const double pixel_angle = 2.0 * tan((double)CAMERA_FOV_Y / 2.0) / 720.0;
 	bool finer = true;
@@ -1248,6 +1270,86 @@ static void check_files(void)
 	(void)rmdir("tests/files_made");
 }
 
+#include "city_test.h"
+
+static void check_city_near(void)
+{
+	// The tiles about a place in Vienna, where a tile is 1.6 km wide.
+	const double lat = 48.2082 * (double)APP_DEGREES;
+	const double lon = 16.3738 * (double)APP_DEGREES;
+	uint32_t at_x = 0;
+	uint32_t at_y = 0;
+	city_tile_at(lat, lon, &at_x, &at_y);
+	uint32_t keys[CITY_NEAR_MAX];
+	const uint32_t count = city_tiles_near(lat, lon, 2600.0, keys, CITY_NEAR_MAX);
+	bool apart_and_near = count >= 9;
+	double before = 0.0;
+	bool in_order = true;
+	for (uint32_t i = 0; i < count; i++) {
+		for (uint32_t j = 0; j < i; j++)
+			apart_and_near = apart_and_near && keys[i] != keys[j];
+		double tile_lat = 0.0;
+		double tile_lon = 0.0;
+		double width_m = 0.0;
+		city_tile_middle(city_key_x(keys[i]), city_key_y(keys[i]), &tile_lat, &tile_lon, &width_m);
+		const double north_m = (tile_lat - lat) * CITY_EARTH_RADIUS_M;
+		const double east_m = (tile_lon - lon) * cos(lat) * CITY_EARTH_RADIUS_M;
+		const double from_middle = hypot(north_m, east_m);
+		// No tile further than the radius and half a tile's diagonal has any part within the radius.
+		apart_and_near = apart_and_near && from_middle <= 2600.0 + width_m * 0.72;
+		in_order = in_order && from_middle >= before - 1.0;
+		before = from_middle;
+	}
+	check("city: the tiles near a place are each a different one, none of them out of reach, the place's own first",
+		apart_and_near && in_order && keys[0] == city_key(at_x, at_y));
+	check("city: a tile's key gives back its column and row",
+		city_key_x(city_key(16383, 5)) == 16383 && city_key_y(city_key(16383, 5)) == 5 && city_key(0, 0) != CITY_NONE);
+
+	// The corner four tiles meet at, a tile's width and half from the seam at 180 degrees: a hundred metres about
+	// it reach those four and no more, and three kilometres reach tiles on both sides of the seam.
+	double corner_lat = 0.0;
+	double corner_lon = 0.0;
+	double width_m = 0.0;
+	city_tile_middle(16382, 8000, &corner_lat, &corner_lon, &width_m);
+	corner_lat += 0.5 * width_m / CITY_EARTH_RADIUS_M;
+	corner_lon += 0.5 * width_m / (CITY_EARTH_RADIUS_M * cos(corner_lat));
+	const uint32_t at_corner = city_tiles_near(corner_lat, corner_lon, 100.0, keys, CITY_NEAR_MAX);
+	bool four = at_corner == 4;
+	for (uint32_t i = 0; i < at_corner; i++)
+		four = four && (city_key_x(keys[i]) == 16382 || city_key_x(keys[i]) == 16383) &&
+			(city_key_y(keys[i]) == 7999 || city_key_y(keys[i]) == 8000);
+	check("city: a hundred metres about the corner of four tiles reach those four", four);
+	const uint32_t by_seam = city_tiles_near(corner_lat, corner_lon, 3000.0, keys, CITY_NEAR_MAX);
+	bool west = false;
+	bool east = false;
+	for (uint32_t i = 0; i < by_seam; i++) {
+		west = west || city_key_x(keys[i]) == 0;
+		east = east || city_key_x(keys[i]) == 16383;
+	}
+	check("city: by the seam at 180 degrees the tiles near go round it", west && east);
+	check("city: no more tiles are given than are asked for, the nearest of them",
+		city_tiles_near(lat, lon, 2600.0, keys, 3) == 3 && keys[0] == city_key(at_x, at_y));
+
+	// The server's description of its tiles, and others that must send no request anywhere.
+	static const char described[] = "{\"tilejson\":\"3.0.0\",\"tiles\":[\"https://tiles.openfreemap.org/planet/"
+		"20261216_001001_pt/{z}/{x}/{y}.pbf\"],\"minzoom\":0,\"maxzoom\":14}";
+	static const char elsewhere[] =
+		"{\"tiles\":[\"https://tiles.example.org/planet/20261216_001001_pt/{z}/{x}/{y}.pbf\"]}";
+	static const char climbing[] = "{\"tiles\":[\"https://tiles.openfreemap.org/planet/../other/{z}/{x}/{y}.pbf\"]}";
+	static const char spaced[] = "{ \"tiles\" : [ \"https://tiles.openfreemap.org/planet/v9/{z}/{x}/{y}.pbf\" ] }";
+	char base[CITY_BASE_MAX] = "";
+	check("city: the address the tiles are under is read from the server's description of them",
+		city_tiles_base(described, sizeof described - 1, base) &&
+			strcmp(base, "https://tiles.openfreemap.org/planet/20261216_001001_pt") == 0 &&
+			city_tiles_base(spaced, sizeof spaced - 1, base) &&
+			strcmp(base, "https://tiles.openfreemap.org/planet/v9") == 0);
+	check("city: an address on another server, one that climbs out of its folder, and a description cut short are "
+		  "refused",
+		!city_tiles_base(elsewhere, sizeof elsewhere - 1, base) &&
+			!city_tiles_base(climbing, sizeof climbing - 1, base) && !city_tiles_base(described, 60, base) &&
+			!city_tiles_base("", 0, base));
+}
+
 int main(void)
 {
 	check_axes();
@@ -1262,6 +1364,8 @@ int main(void)
 	check_pictures();
 	check_forecast();
 	check_clouds();
+	check_city();
+	check_city_near();
 	check_files();
 	app_log_checks();
 	return failed ? 1 : 0;
