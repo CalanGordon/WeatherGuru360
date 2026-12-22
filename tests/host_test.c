@@ -1202,8 +1202,8 @@ static void check_clouds(void)
 	}
 	for (uint32_t y = 28; y < 44; y++)
 		memset(infrared + y * LIFT_WIDTH + 80, LIFT_STORM, 16);
-	Gray seen = { .width = LIFT_WIDTH, .height = LIFT_HEIGHT, .pixels = infrared };
-	clouds_lift_map(&seen);
+	Gray with_ground = { .width = LIFT_WIDTH, .height = LIFT_HEIGHT, .pixels = infrared };
+	clouds_lift_map(&with_ground);
 	const int32_t over_warm = infrared[34 * LIFT_WIDTH + 20];
 	const int32_t over_cold = infrared[10 * LIFT_WIDTH + 20];
 	const int32_t storm = infrared[36 * LIFT_WIDTH + 88];
