@@ -262,7 +262,10 @@ static void take_mesh(CityDraw *city)
 		slot->whole = false;
 		slot->triangles = 0;
 		slot->width = (float)(width_m / CITY_EARTH_RADIUS_M);
-		slot->tallest = mesh->tallest_m / (float)CITY_EARTH_RADIUS_M;
+		// How far from the middle on the land its buildings reach, up or down.
+		slot->tallest = fmaxf(fabsf(mesh->lowest_m - (float)CITY_SINK_M), fabsf(mesh->highest_m)) /
+			(float)CITY_EARTH_RADIUS_M;
+		slot->ground_m = mesh->ground_m;
 		slot->buildings = mesh->buildings;
 		slot->risen = 0.0f;
 		slot->wanted = false;
@@ -383,7 +386,7 @@ void city_draw(CityDraw *city, const Camera *camera, Vec3 sun)
 		if (slot->key == CITY_NONE || !slot->wanted || !slot->whole)
 			continue;
 		float *const place = &vertex_constants[16];
-		city_place(slot->lat, slot->lon, camera->eye_exact, city->near_lat, city->near_lon,
+		city_place(slot->lat, slot->lon, (double)slot->ground_m, camera->eye_exact, city->near_lat, city->near_lon,
 			slot->risen * slot->risen * (3.0f - 2.0f * slot->risen) * city->shown, place);
 		// A tile wholly behind the camera or off to a side of what it sees isn't drawn.
 		const Vec3 centre = { place[0], place[1], place[2] };

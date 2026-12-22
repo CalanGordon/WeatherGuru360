@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "../src/city.h"
+#include "../src/tiles.h"
 
 enum {
 	// The units to a metre in the tile the meshes are checked on, and the most corners a ring given in metres has.
@@ -279,6 +280,8 @@ typedef struct {
 	float north;
 	float up;
 	float along;
+	// How high it is above its own building's ground.
+	float own;
 	int32_t normal_east;
 	int32_t normal_north;
 	int32_t normal_up;
@@ -291,15 +294,25 @@ static CityTestVertex city_test_vertex(const CityMesh *mesh, uint32_t index)
 	const uint32_t held = index < mesh->vertex_count ? index : 0;
 	const uint32_t *const words = mesh->vertices + (size_t)held * CITY_VERTEX_WORDS;
 	const float unit = 1.0f / (float)CITY_UNITS_PER_METRE;
+	// The third word: the way out of a wall, the height above the building's ground in two halves, and the tint,
+	// which on a roof is -1 less the tint.
+	const uint32_t own = ((words[2] >> 8) & 0x7Fu) | ((words[2] >> 16) & 0x7Fu) << 7;
+	const int32_t last = (int8_t)(words[2] >> 24);
+	const bool roof = last < 0;
+	float out_east = 0.0f;
+	float out_north = 0.0f;
+	city_turn_out((int8_t)(words[2] & 0xFFu), &out_east, &out_north);
+	const float size = hypotf(out_east, out_north);
 	return (CityTestVertex){
 		.east = (float)(int16_t)(words[0] & 0xFFFFu) * unit,
 		.north = (float)(int16_t)(words[0] >> 16) * unit,
 		.up = (float)(int16_t)(words[1] & 0xFFFFu) * unit,
 		.along = (float)(int16_t)(words[1] >> 16) * unit,
-		.normal_east = (int8_t)(words[2] & 0xFFu),
-		.normal_north = (int8_t)((words[2] >> 8) & 0xFFu),
-		.normal_up = (int8_t)((words[2] >> 16) & 0xFFu),
-		.tint = words[2] >> 24,
+		.own = ((float)own - (float)CITY_OWN_UNDER) * unit,
+		.normal_east = roof ? 0 : (int32_t)lroundf(out_east / size * 127.0f),
+		.normal_north = roof ? 0 : (int32_t)lroundf(out_north / size * 127.0f),
+		.normal_up = roof ? 127 : 0,
+		.tint = (uint32_t)(roof ? -last - 1 : last),
 	};
 }
 
@@ -386,7 +399,7 @@ static CityTestFound city_test_find(const CityMesh *mesh, CityTestBox box)
 }
 
 // Whether a mesh is one that can be drawn: every index of a vertex it has, three to a triangle, and every tint
-// 127 at most; its parts one after another through all of it, none larger than a part may be, and each one's
+// 126 at most; its parts one after another through all of it, none larger than a part may be, and each one's
 // indices of its own vertices; or nothing at all.
 static bool city_test_sound(const CityMesh *mesh)
 {
@@ -410,7 +423,7 @@ static bool city_test_sound(const CityMesh *mesh)
 			const CityTestVertex vertex = city_test_vertex(mesh, part->first_vertex + i);
 			if (vertex.east < part->west_m - 0.07f || vertex.east > part->east_m + 0.07f ||
 				vertex.north < part->south_m - 0.07f || vertex.north > part->north_m + 0.07f ||
-				vertex.up > part->top_m + 0.07f)
+				vertex.up > part->top_m + 0.07f || vertex.up < part->bottom_m - 0.07f)
 				return false;
 		}
 		for (uint32_t i = 0; i < part->index_count; i++) {
@@ -424,7 +437,9 @@ static bool city_test_sound(const CityMesh *mesh)
 	if (vertices != mesh->vertex_count || indices != mesh->index_count)
 		return false;
 	for (uint32_t i = 0; i < mesh->vertex_count; i++) {
-		if ((mesh->vertices[(size_t)i * CITY_VERTEX_WORDS + 2] >> 24) > 127u)
+		// Neither half of a vertex's height over its building's ground is more than 7 bits.
+		if (city_test_vertex(mesh, i).tint > 126u ||
+			(mesh->vertices[(size_t)i * CITY_VERTEX_WORDS + 2] & 0x00808000u) != 0)
 			return false;
 	}
 	return true;
@@ -501,7 +516,7 @@ static void city_test_check_meshes(void)
 
 	CityMesh mesh;
 	char why[CITY_WHY_MAX];
-	const bool made = city_mesh_make(&mesh, tile.bytes, tile.size, x, y, why);
+	const bool made = city_mesh_make(&mesh, tile.bytes, tile.size, x, y, NULL, why);
 	app_log("city: the test's tile, %u bytes, %u units across: %u buildings, %u vertices, %u indices, the tallest "
 		"%.1f m%s%s", (unsigned)tile.size, (unsigned)extent, (unsigned)mesh.buildings, (unsigned)mesh.vertex_count,
 		(unsigned)mesh.index_count, (double)mesh.tallest_m, made ? "" : ": ", made ? "" : why);
@@ -509,7 +524,7 @@ static void city_test_check_meshes(void)
 		made && mesh.buildings == 7 && mesh.left_out == 0 && near(mesh.tallest_m, 40.0f, 0.001f));
 	check("city: a building is four vertices and two triangles a wall, and a vertex a corner of its roof or a hole's",
 		mesh.vertex_count == 210 && mesh.index_count == 354);
-	check("city: every index is of a vertex the mesh has, and every tint is 127 at most",
+	check("city: every index is of a vertex the mesh has, and every tint is 126 at most",
 		mesh.index_count > 0 && city_test_sound(&mesh));
 
 	const CityTestFound all = city_test_find(&mesh, (CityTestBox){ -4000.0f, -4000.0f, 4000.0f, 4000.0f });
@@ -577,16 +592,16 @@ static void city_test_check_meshes(void)
 	// A tile of no bytes, one with no layer of buildings, and bytes that are no tile: the start of a gzip file,
 	// which is what the server sends before it is unpacked.
 	static const uint8_t gzipped[] = { 0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03 };
-	const bool nothing = city_mesh_make(&mesh, tile.bytes, 0, x, y, why);
+	const bool nothing = city_mesh_make(&mesh, tile.bytes, 0, x, y, NULL, why);
 	const bool nothing_empty = city_test_sound(&mesh) && mesh.vertex_count == 0 && mesh.buildings == 0;
 	city_mesh_free(&mesh);
-	const bool decoy = city_mesh_make(&mesh, tile.bytes, decoy_bytes, x, y, why);
+	const bool decoy = city_mesh_make(&mesh, tile.bytes, decoy_bytes, x, y, NULL, why);
 	const bool decoy_empty = city_test_sound(&mesh) && mesh.vertex_count == 0 && mesh.buildings == 0;
 	city_mesh_free(&mesh);
 	check("city: a tile of no bytes, and one with no layer of buildings, make an empty mesh",
 		nothing && nothing_empty && decoy && decoy_empty);
 	why[0] = 0;
-	const bool unpacked = city_mesh_make(&mesh, gzipped, sizeof gzipped, x, y, why);
+	const bool unpacked = city_mesh_make(&mesh, gzipped, sizeof gzipped, x, y, NULL, why);
 	check("city: bytes that are no tile are refused with a reason, and make nothing",
 		!unpacked && why[0] != 0 && city_test_sound(&mesh) && mesh.vertex_count == 0);
 	city_mesh_free(&mesh);
@@ -604,7 +619,7 @@ static void city_test_check_meshes(void)
 			memcpy(cut, tile.bytes, size);
 		CityMesh part;
 		char reason[CITY_WHY_MAX];
-		if (city_mesh_make(&part, cut, size, x, y, reason)) {
+		if (city_mesh_make(&part, cut, size, x, y, NULL, reason)) {
 			whole++;
 			sound = sound && city_test_sound(&part);
 		} else {
@@ -665,7 +680,7 @@ static void city_test_check_crowd(void)
 	const float unit_m = (float)(width_m / 4096.0);
 	CityMesh mesh;
 	char why[CITY_WHY_MAX];
-	const bool made = city_mesh_make(&mesh, tile.bytes, tile.size, x, y, why);
+	const bool made = city_mesh_make(&mesh, tile.bytes, tile.size, x, y, NULL, why);
 	app_log("city: the crowded tile, %u bytes: %u buildings, %u left out, %u vertices%s%s", (unsigned)tile.size,
 		(unsigned)mesh.buildings, (unsigned)mesh.left_out, (unsigned)mesh.vertex_count, made ? "" : ": ",
 		made ? "" : why);
@@ -696,9 +711,163 @@ static void city_test_check_crowd(void)
 	free(tile.bytes);
 }
 
+// The lowest and the highest of a mesh's vertices in a box, and of how high each is above its building's ground;
+// and the lowest of its roofs' vertices.
+typedef struct {
+	float lowest_m;
+	float highest_m;
+	float own_lowest_m;
+	float own_highest_m;
+	float roof_lowest_m;
+	uint32_t vertices;
+} CityTestHeights;
+
+static CityTestHeights city_test_heights(const CityMesh *mesh, CityTestBox box)
+{
+	CityTestHeights found = { 1e9f, -1e9f, 1e9f, -1e9f, 1e9f, 0 };
+	for (uint32_t i = 0; i < mesh->vertex_count; i++) {
+		const CityTestVertex vertex = city_test_vertex(mesh, i);
+		if (!city_test_inside(vertex, box))
+			continue;
+		found.lowest_m = fminf(found.lowest_m, vertex.up);
+		found.highest_m = fmaxf(found.highest_m, vertex.up);
+		found.own_lowest_m = fminf(found.own_lowest_m, vertex.own);
+		found.own_highest_m = fmaxf(found.own_highest_m, vertex.own);
+		if (vertex.normal_up == 127)
+			found.roof_lowest_m = fminf(found.roof_lowest_m, vertex.up);
+		found.vertices++;
+	}
+	return found;
+}
+
+// The land under tile x, y as the app gives it to the mesh's maker, `base_m` high at the tile's middle and
+// rising by `slope` to the east: `heights` has room for CITY_GROUND_SIDE squared.
+static CityGround city_test_slope(uint32_t x, uint32_t y, float base_m, float slope, float *heights)
+{
+	const double pi = 3.14159265358979323846;
+	const double cell = pi / (8192.0 * 32.0);
+	double lat = 0.0;
+	double lon = 0.0;
+	double width_m = 0.0;
+	city_tile_middle(x, y, &lat, &lon, &width_m);
+	int64_t first_row = 0;
+	int64_t first_column = 0;
+	CityGround ground = { .heights = heights, .cell = cell };
+	city_ground_cells(x, y, cell, &first_row, &first_column, &ground.rows, &ground.columns);
+	ground.north = pi / 2.0 - (double)first_row * cell;
+	ground.west = -pi + (double)first_column * cell;
+	for (uint32_t j = 0; j < ground.rows; j++) {
+		for (uint32_t i = 0; i < ground.columns; i++) {
+			const double east_m = (ground.west + (double)i * cell - lon) * CITY_EARTH_RADIUS_M * cos(lat);
+			heights[j * ground.columns + i] = base_m + slope * (float)east_m;
+		}
+	}
+	return ground;
+}
+
+static void city_test_check_land(void)
+{
+	// A cell of the land whose corners aren't on one plane: north-west 0 m, north-east 10, south-west 20 and
+	// south-east 100. The ground's two triangles meet along the line from the north-east to the south-west.
+	const float corners[4] = { 0.0f, 10.0f, 20.0f, 100.0f };
+	const CityGround cell = { .heights = corners, .rows = 2, .columns = 2, .north = 0.5, .west = 1.0, .cell = 0.001 };
+	check("city: the land between a cell's corners is its two triangles', not a curve through all four",
+		near(city_ground_at(&cell, 0.5 - 0.00025, 1.0 + 0.00025), 7.5f, 1e-3f) &&
+			near(city_ground_at(&cell, 0.5 - 0.00075, 1.0 + 0.00075), 57.5f, 1e-3f) &&
+			near(city_ground_at(&cell, 0.5 - 0.0005, 1.0 + 0.0005), 15.0f, 1e-3f));
+	check("city: at its corners the land is the corners', and past its edge its edge's",
+		near(city_ground_at(&cell, 0.5, 1.0), 0.0f, 1e-4f) && near(city_ground_at(&cell, 0.499, 1.001), 100.0f, 1e-3f) &&
+			near(city_ground_at(&cell, 0.6, 1.001), 10.0f, 1e-3f) && near(city_ground_at(&cell, 0.4, 0.9), 20.0f, 1e-3f));
+	// That is how the ground is drawn: the first cell's two triangles both have its north-east and its south-west.
+	static uint16_t indices[TILE_INDICES];
+	tile_grid_indices(indices);
+	const uint16_t north_east = 1;
+	const uint16_t south_west = TILE_SEGMENTS + 1;
+	bool along = true;
+	for (uint32_t triangle = 0; triangle < 2; triangle++) {
+		const uint16_t *const three = indices + triangle * 3;
+		along = along && (three[0] == north_east || three[1] == north_east || three[2] == north_east) &&
+			(three[0] == south_west || three[1] == south_west || three[2] == south_west);
+	}
+	check("city: and the ground's own triangles meet along that line", along);
+
+	// The way out of a wall, as one number of a vertex's: all the way round, it comes back within a degree or so.
+	float worst = 0.0f;
+	for (int32_t degrees = -180; degrees < 180; degrees += 3) {
+		const float angle = (float)degrees * 3.14159265f / 180.0f;
+		float east = 0.0f;
+		float north = 0.0f;
+		city_turn_out(city_turn(cosf(angle), sinf(angle)), &east, &north);
+		const float size = hypotf(east, north);
+		worst = fmaxf(worst, hypotf(east / size - cosf(angle), north / size - sinf(angle)));
+	}
+	check("city: a wall's way out is kept in a byte to within a degree and a half", worst < 0.026f);
+	check("city: east, north, west and south are kept as they are",
+		city_turn(1.0f, 0.0f) == 0 && abs(city_turn(-1.0f, 0.0f)) == 127 && city_turn(0.0f, -1.0f) == -city_turn(0.0f, 1.0f));
+
+	// The checks' buildings on land 500 m high at the tile's middle that rises 1 m in 10 to the east.
+	const uint32_t x = 4824;
+	const uint32_t y = 6153;
+	double lat = 0.0;
+	double lon = 0.0;
+	double width_m = 0.0;
+	city_tile_middle(x, y, &lat, &lon, &width_m);
+	static float heights[CITY_GROUND_SIDE * CITY_GROUND_SIDE];
+	CityGround slope = city_test_slope(x, y, 500.0f, 0.1f, heights);
+	const double tile_north = atan(sinh(3.14159265358979323846 * (1.0 - 2.0 * (double)y / 16384.0)));
+	const double tile_south = atan(sinh(3.14159265358979323846 * (1.0 - 2.0 * ((double)y + 1.0) / 16384.0)));
+	const double tile_west = (double)x / 16384.0 * 2.0 * 3.14159265358979323846 - 3.14159265358979323846;
+	check("city: the land under a tile is given at the corners of the ground's cells, with two more all round",
+		slope.columns == 37 && slope.rows > 20 && slope.rows <= 38 &&
+			near((float)((tile_west - slope.west) / slope.cell), 2.0f, 1e-3f) &&
+			slope.north - tile_north >= 2.0 * slope.cell && slope.north - tile_north < 3.0 * slope.cell &&
+			tile_south - (slope.north - (double)(slope.rows - 1) * slope.cell) >= 2.0 * slope.cell);
+
+	const uint32_t extent = CITY_TEST_UNITS * (uint32_t)lround(width_m);
+	CityTestBytes tile = { NULL, 0, 0 };
+	city_test_put_buildings(&tile, extent);
+	CityMesh mesh;
+	char why[CITY_WHY_MAX];
+	bool made = city_mesh_make(&mesh, tile.bytes, tile.size, x, y, &slope, why);
+	check("city: buildings on a slope are as many as on the level, and sound",
+		made && mesh.buildings == 7 && mesh.vertex_count == 210 && mesh.index_count == 354 && city_test_sound(&mesh));
+	check("city: a mesh's heights are from the land's at its tile's middle", made && near(mesh.ground_m, 500.0f, 0.01f));
+	// The square is from 40 m to 60 m east, where the land is 4 m to 6 m over the middle's, and 30 m high.
+	const CityTestHeights square = city_test_heights(&mesh, (CityTestBox){ 39.0f, 39.0f, 61.0f, 61.0f });
+	app_log("city: on the slope the square's vertices are from %.2f m to %.2f m, and from %.2f m to %.2f m over its "
+		"own ground", (double)square.lowest_m, (double)square.highest_m, (double)square.own_lowest_m,
+		(double)square.own_highest_m);
+	check("city: a building's roof is level, at its height over the land between its corners",
+		made && near(square.roof_lowest_m, 35.0f, 0.07f) && near(square.highest_m, 35.0f, 0.07f));
+	check("city: each wall's foot is 2 m under the land at its own corner",
+		made && near(square.lowest_m, 2.0f, 0.07f) && near(square.own_lowest_m, -3.0f, 0.07f));
+	check("city: a vertex knows how high it is over its own building's ground",
+		made && near(square.own_highest_m, 30.0f, 0.07f));
+	// The west twin starts 10 m over its ground, which is 13.5 m under the middle's, and ends 40 m over it.
+	const CityTestHeights twin = city_test_heights(&mesh, (CityTestBox){ -141.0f, -21.0f, -129.0f, -9.0f });
+	check("city: a building that starts above its ground starts level",
+		made && near(twin.lowest_m, -3.5f, 0.07f) && near(twin.highest_m, 26.5f, 0.07f) &&
+			near(twin.own_lowest_m, 10.0f, 0.07f) && near(twin.own_highest_m, 40.0f, 0.07f));
+	check("city: the mesh knows its lowest foot and its highest roof, and a part its own",
+		made && mesh.lowest_m < -20.0f && near(mesh.highest_m, 35.0f, 0.07f) && mesh.part_count == 1 &&
+			near(mesh.parts[0].bottom_m, mesh.lowest_m, 1e-3f) && near(mesh.parts[0].top_m, mesh.highest_m, 1e-3f));
+	city_mesh_free(&mesh);
+
+	// On land as steep as 1 in 1, the L, 12.5 m high and 30 m wide, would have its roof under the land at its
+	// east end, 15 m over the land between its corners: it stands as much higher as has its roof clear that.
+	slope = city_test_slope(x, y, 500.0f, 1.0f, heights);
+	made = city_mesh_make(&mesh, tile.bytes, tile.size, x, y, &slope, why);
+	const CityTestHeights ell = city_test_heights(&mesh, (CityTestBox){ -101.0f, 19.0f, -69.0f, 51.0f });
+	check("city: on a steep slope a low building's roof clears the land at its highest corner",
+		made && near(ell.roof_lowest_m, -67.5f, 0.07f) && near(ell.lowest_m, -102.0f, 0.07f) && city_test_sound(&mesh));
+	city_mesh_free(&mesh);
+	free(tile.bytes);
+}
+
 static void check_city(void)
 {
 	city_test_check_grid();
 	city_test_check_meshes();
 	city_test_check_crowd();
+	city_test_check_land();
 }

@@ -43,6 +43,8 @@ typedef struct {
 	double lon;
 	float width;
 	float tallest;
+	// The land's height at the tile's middle, metres, which its buildings' heights are from.
+	float ground_m;
 	uint32_t buildings;
 	// How far its buildings have risen since they arrived, 0 to 1.
 	float risen;

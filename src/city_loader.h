@@ -28,6 +28,8 @@ typedef struct {
 	// The longest a mesh took to make, seconds, and the buildings the tiles held that their meshes had no room for.
 	float slowest_s;
 	uint32_t left_out;
+	// The tiles whose buildings were made before the land's heights under them were as fine as the ground's.
+	uint32_t on_coarse_land;
 } CityLoaderCounts;
 
 // Starts the threads. Once, after http_start.

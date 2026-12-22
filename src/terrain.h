@@ -112,10 +112,15 @@ TerrainKey terrain_tile_at(double lat, double lon, uint32_t zoom);
 // The land's height at a place, radians, in metres: from the tile of `zoom` there, or the nearest held above it,
 // whose zoom `found` is given, if it isn't NULL. 0 with no tile held at all.
 float terrain_height(Terrain *terrain, double lat, double lon, uint32_t zoom, uint32_t *found);
-// Heights over a tile of the Web Mercator grid at any zoom, x across and y down it, as a grid of side * side
-// points from its north-west corner to its south-east, a row after another, in metres, taken from tiles of
-// TERRAIN_ZOOM_MAX or the nearest held above. Returns the coarsest zoom any came from.
-uint32_t terrain_grid(Terrain *terrain, uint32_t zoom, uint32_t x, uint32_t y, uint32_t side, float *heights);
+// The land's heights at the corners of the cells the ground is drawn in at its finest level, TILE_Z_MAX, just as
+// the reliefs of that level's patches have them: `rows` of `columns` of them, metres, the first at the cell row
+// `first_row` from the north pole and the cell column `first_column` from 180 west, going east and then south.
+// Returns the coarsest zoom any came from.
+uint32_t terrain_ground(Terrain *terrain, int64_t first_row, int64_t first_column, uint32_t rows, uint32_t columns,
+	float *heights);
+// The tiles those heights come from when they are as fine as they come, at most `max` of them. Returns how many.
+uint32_t terrain_ground_tiles(int64_t first_row, int64_t first_column, uint32_t rows, uint32_t columns,
+	TerrainKey *keys, uint32_t max);
 
 // The zoom a patch of the ground takes its heights from.
 static inline uint32_t terrain_zoom_for(TileKey patch)

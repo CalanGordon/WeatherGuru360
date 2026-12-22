@@ -41,6 +41,10 @@ typedef enum {
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static Terrain terrain;
 static bool terrain_made;
+// The tiles asked for besides, TERRAIN_NONE where there is none, and where the next goes.
+enum { NEEDED_MAX = 8 };
+static TerrainKey needed[NEEDED_MAX];
+static uint32_t needed_next;
 static TerrainKey wanted[TERRAIN_WANTED_MAX];
 static uint32_t wanted_count;
 static TerrainKey fetching[WORKERS];
@@ -57,19 +61,26 @@ static uint32_t workers_ended;
 static pthread_t threads[WORKERS];
 static uint32_t threads_started;
 
-// The most wanted tile that isn't held, that no thread is fetching and that didn't just fail, or TERRAIN_NONE.
+// Whether a tile is to be fetched now: it isn't held, no thread is fetching it and it didn't just fail. Under
+// the lock.
+static bool to_fetch(TerrainKey key, time_t now)
+{
+	bool free_to_fetch = key != TERRAIN_NONE && !terrain_holds(&terrain, key);
+	for (uint32_t j = 0; j < WORKERS && free_to_fetch; j++)
+		free_to_fetch = fetching[j] != key;
+	for (uint32_t j = 0; j < FAILED_MAX && free_to_fetch; j++)
+		free_to_fetch = failed[j].key != key || now >= failed[j].retry_at;
+	return free_to_fetch;
+}
+
+// The first tile to fetch of those asked for besides, then the most wanted of the view's, or TERRAIN_NONE.
 // Under the lock.
 static TerrainKey next_wanted(uint32_t worker)
 {
 	const time_t now = time(NULL);
-	for (uint32_t i = 0; i < wanted_count; i++) {
-		const TerrainKey key = wanted[i];
-		bool free_to_fetch = !terrain_holds(&terrain, key);
-		for (uint32_t j = 0; j < WORKERS && free_to_fetch; j++)
-			free_to_fetch = fetching[j] != key;
-		for (uint32_t j = 0; j < FAILED_MAX && free_to_fetch; j++)
-			free_to_fetch = failed[j].key != key || now >= failed[j].retry_at;
-		if (free_to_fetch) {
+	for (uint32_t i = 0; i < NEEDED_MAX + wanted_count; i++) {
+		const TerrainKey key = i < NEEDED_MAX ? needed[i] : wanted[i - NEEDED_MAX];
+		if (to_fetch(key, now)) {
 			fetching[worker] = key;
 			return key;
 		}
@@ -170,6 +181,9 @@ static void *work(void *context)
 		fetching[worker] = TERRAIN_NONE;
 		if (outcome == FROM_CACHE || outcome == FROM_NETWORK) {
 			(void)terrain_put(&terrain, key, heights);
+			for (uint32_t i = 0; i < NEEDED_MAX; i++)
+				if (needed[i] == key)
+					needed[i] = TERRAIN_NONE;
 			counts.from_cache += outcome == FROM_CACHE;
 			counts.from_network += outcome == FROM_NETWORK;
 			counts.network_bytes += network_bytes;
@@ -198,6 +212,8 @@ void terrain_loader_start(void)
 	terrain_made = true;
 	for (uint32_t i = 0; i < WORKERS; i++)
 		fetching[i] = TERRAIN_NONE;
+	for (uint32_t i = 0; i < NEEDED_MAX; i++)
+		needed[i] = TERRAIN_NONE;
 	for (uint32_t i = 0; i < FAILED_MAX; i++)
 		failed[i].key = TERRAIN_NONE;
 	const bool held = world && terrain_put(&terrain, terrain_key(0, 0, 0), world);
@@ -295,14 +311,33 @@ uint32_t terrain_loader_generation(void)
 	return generation;
 }
 
-uint32_t terrain_loader_grid(uint32_t zoom, uint32_t x, uint32_t y, uint32_t side, float *heights)
+uint32_t terrain_loader_ground(
+	int64_t first_row, int64_t first_column, uint32_t rows, uint32_t columns, float *heights)
 {
 	pthread_mutex_lock(&lock);
 	uint32_t coarsest = 0;
 	if (terrain_made)
-		coarsest = terrain_grid(&terrain, zoom, x, y, side, heights);
+		coarsest = terrain_ground(&terrain, first_row, first_column, rows, columns, heights);
 	else
-		memset(heights, 0, (size_t)side * side * sizeof heights[0]);
+		memset(heights, 0, (size_t)rows * columns * sizeof heights[0]);
 	pthread_mutex_unlock(&lock);
 	return coarsest;
+}
+
+void terrain_loader_need(const TerrainKey *keys, uint32_t count)
+{
+	pthread_mutex_lock(&lock);
+	for (uint32_t i = 0; i < count && terrain_made; i++) {
+		bool asked = terrain_holds(&terrain, keys[i]);
+		for (uint32_t j = 0; j < NEEDED_MAX && !asked; j++)
+			asked = needed[j] == keys[i];
+		if (!asked) {
+			needed[needed_next] = keys[i];
+			needed_next = (needed_next + 1) % NEEDED_MAX;
+		}
+	}
+	// A tile held is one the view may need tomorrow: it isn't the next to go.
+	if (terrain_made)
+		terrain_touch(&terrain, keys, count);
+	pthread_mutex_unlock(&lock);
 }

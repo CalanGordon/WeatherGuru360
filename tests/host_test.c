@@ -1471,12 +1471,38 @@ static void check_terrain(void)
 		near((made.high - made.low) / metre, 640.0f, 2.0f) && made.low > 0.0f && made.coarsest == 9 &&
 			near((made_beside.low - made.low) / metre, 640.0f, 2.0f));
 
-	// Heights over a tile of the grid the buildings are on: zoom 14, 32 of them across the tile of zoom 9.
-	static float grid[33 * 33];
-	const uint32_t grid_zoom = terrain_grid(&terrain, 14, 256 * 32 + 5, 255 * 32 + 7, 33, grid);
-	check("terrain: heights over a buildings' tile are a grid from its north-west corner, rising east as the land does",
-		grid_zoom == 9 && near(grid[32] - grid[0], 20.0f * 8.0f, 1.0f) && near(grid[32 * 33] - grid[0], 0.0f, 0.5f) &&
-			near(grid[0], 100.0f + 20.0f * (5.0f * 8.0f - 0.5f), 1.0f));
+	// The land for buildings to stand on: the ground's own heights at the corners of its finest cells, which are
+	// the vertices of a patch of its finest level, here one just north of the equator at 0.1 east.
+	const TileKey finest = tile_key(TILE_Z_MAX, (1u << TILE_Z_MAX) / 2 - 1, (1u << TILE_Z_MAX) + 5);
+	static float ground[(TILE_SEGMENTS + 1) * (TILE_SEGMENTS + 1)];
+	const uint32_t ground_zoom = terrain_ground(&terrain, (int64_t)tile_row(finest) * TILE_SEGMENTS,
+		(int64_t)tile_col(finest) * TILE_SEGMENTS, side, side, ground);
+	TerrainPatch finest_made;
+	terrain_relief(&terrain, finest, relief, &finest_made);
+	float apart = 0.0f;
+	for (uint32_t k = 0; k < side * side; k++) {
+		float lift = 0.0f;
+		float east = 0.0f;
+		float north = 0.0f;
+		terrain_relief_vertex(relief + (size_t)k * TERRAIN_VERTEX_WORDS, &lift, &east, &north);
+		apart = fmaxf(apart, fabsf(lift * (float)TERRAIN_EARTH_RADIUS_M - ground[k]));
+	}
+	app_log("terrain: the land for buildings is from %.1f m to %.1f m across a patch, %.4f m from its relief at most",
+		(double)ground[0], (double)ground[side - 1], (double)apart);
+	check("terrain: the land buildings stand on is the ground's relief, vertex for vertex",
+		ground_zoom == 9 && finest_made.coarsest == 9 && apart < 0.01f && ground[side - 1] - ground[0] > 30.0f &&
+			near(ground[(side - 1) * side] - ground[0], 0.0f, 0.5f));
+	TerrainKey under[4];
+	// A degree north of the equator, where no edge of a tile is near.
+	const uint32_t under_count = terrain_ground_tiles((int64_t)4050 * TILE_SEGMENTS - 2,
+		(int64_t)tile_col(finest) * TILE_SEGMENTS - 2, side + 4, side + 4, under, 4);
+	check("terrain: and comes, at its finest, from the one tile of zoom 11 over it",
+		under_count == 1 && under[0] == terrain_key(11, 1024, 1018));
+	const uint32_t across_count = terrain_ground_tiles((int64_t)(1u << TILE_Z_MAX) / 2 * TILE_SEGMENTS - 2, -2, 5, 5,
+		under, 4);
+	check("terrain: or from four, where it lies across the equator and 180 west",
+		across_count == 4 && under[0] == terrain_key(11, 2047, 1023) && under[1] == terrain_key(11, 0, 1023) &&
+			under[2] == terrain_key(11, 2047, 1024) && under[3] == terrain_key(11, 0, 1024));
 
 	// More tiles than are held: the one looked up longest ago goes, the whole Earth's never, nor those just touched.
 	terrain_touch(&terrain, &ramp_key, 1);
@@ -1647,7 +1673,15 @@ static void check_city_view(void)
 	// the ground each way: east is to its right and north up.
 	const double eye[3] = { 0.0, 0.0, 1.0 + 1000.0 / CITY_EARTH_RADIUS_M };
 	float place[CITY_PLACE_CONSTANTS];
-	city_place(0.0, 0.0, eye, 0.0, 0.0, 1.0f, place);
+	city_place(0.0, 0.0, 0.0, eye, 0.0, 0.0, 1.0f, place);
+	// On land a kilometre high the tile's middle is where the camera is, and a metre east of it is as much
+	// longer as the land is further from the Earth's centre than the sea.
+	float high[CITY_PLACE_CONSTANTS];
+	city_place(0.0, 0.0, 1000.0, eye, 0.0, 0.0, 1.0f, high);
+	check("city view: a tile on high land is placed that high, its metres as much longer",
+		near(place[2], -1000.0f / (float)CITY_EARTH_RADIUS_M, 1e-9f) && near(high[2], 0.0f, 1e-9f) &&
+			near(high[4] - place[4], 1000.0f / (float)CITY_EARTH_RADIUS_M, 2e-7f) && place[4] == 1.0f &&
+			near(high[9] - place[9], 1000.0f / (float)CITY_EARTH_RADIUS_M, 2e-7f));
 	const float down[3] = { 0.0f, 0.0f, -1.0f };
 	const float away[3] = { 0.0f, 0.0f, 1.0f };
 	const float east[3] = { 1.0f, 0.0f, 0.0f };
@@ -1694,7 +1728,7 @@ static void check_city_sample(void)
 	CityMesh mesh;
 	char why[CITY_WHY_MAX] = "";
 	const clock_t start = clock();
-	const bool made = city_mesh_make(&mesh, tile, tile_bytes, SAMPLE_X, SAMPLE_Y, why);
+	const bool made = city_mesh_make(&mesh, tile, tile_bytes, SAMPLE_X, SAMPLE_Y, NULL, why);
 	const double seconds = (double)(clock() - start) / CLOCKS_PER_SEC;
 	free(tile);
 	check("city: the middle of Vienna, as the server sent it, makes a mesh that can be drawn",

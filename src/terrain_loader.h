@@ -31,11 +31,15 @@ void terrain_loader_counts(TerrainLoaderCounts *counts);
 
 // What terrain.h makes of the tiles held, for any thread: the land's height at a place, in metres, from the finest
 // tile held there; a patch's relief; the coarsest zoom a patch's relief would now come from; one more for every
-// tile that has arrived; and heights over a tile of the Web Mercator grid.
+// tile that has arrived; and the ground's own heights at the corners of its finest cells (terrain_ground).
 float terrain_loader_height(double lat, double lon);
 void terrain_loader_relief(TileKey patch, uint32_t *words, TerrainPatch *made);
 uint32_t terrain_loader_coarsest(TileKey patch);
 uint32_t terrain_loader_generation(void);
-uint32_t terrain_loader_grid(uint32_t zoom, uint32_t x, uint32_t y, uint32_t side, float *heights);
+uint32_t terrain_loader_ground(
+	int64_t first_row, int64_t first_column, uint32_t rows, uint32_t columns, float *heights);
+// Asks for tiles besides those the view wants, which are fetched before them: what a thread needs to stand
+// buildings on. A few are remembered, each until it is held. Any thread.
+void terrain_loader_need(const TerrainKey *keys, uint32_t count);
 
 #endif

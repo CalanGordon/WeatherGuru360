@@ -952,6 +952,8 @@ int main(void)
 		(unsigned)app.globe.city.blocks_most, (unsigned)app.globe.city.blocks, (unsigned)app.globe.city.parts_without_room,
 		(double)city.slowest_s, (unsigned)city.left_out, (unsigned)app.city_buildings_most,
 		(unsigned)app.city_triangles_most);
+	app_log("city: %u of those tiles' buildings were made before the land's heights under them were as fine as "
+		"the ground's, and may stand in it or over it", (unsigned)city.on_coarse_land);
 	if (city.from_cache + city.from_network > city.empty)
 		app_check("app: the buildings that arrived reached the globe as meshes and were drawn",
 			app.globe.city.meshes_taken > 0 && app.city_triangles_most > 0);

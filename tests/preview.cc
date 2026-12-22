@@ -508,13 +508,13 @@ static void fill(const Corner corner[3], uint32_t row_from, uint32_t row_to, std
 
 // Draws the tile's buildings as the console does: city.vert for every vertex, with the constants src/city.c makes
 // for the app, each triangle cut at the near plane, and city.frag for every pixel of it that is nearest. `depth`
-// is left under 2 where a building is.
-static CityDrawn draw_city(const City &city, const Camera &camera, Vec3 sun, std::vector<vec3> &colour,
-	std::vector<float> &depth)
+// is left under 2 where a building is. `stands` is how much of their height the buildings stand at.
+static CityDrawn draw_city(const City &city, const Camera &camera, Vec3 sun, float stands,
+	std::vector<vec3> &colour, std::vector<float> &depth)
 {
 	const CityMesh &mesh = city.mesh;
 	float place[CITY_PLACE_CONSTANTS];
-	city_place(city.lat, city.lon, camera.eye_exact, camera.lat, camera.lon, 1.0f, place);
+	city_place(city.lat, city.lon, (double)mesh.ground_m, camera.eye_exact, camera.lat, camera.lon, stands, place);
 	float light[CITY_LIGHT_CONSTANTS];
 	const float to_sun[3] = { sun.x, sun.y, sun.z };
 	city_light(camera.lat, camera.lon, to_sun, light);
@@ -543,11 +543,16 @@ static CityDrawn draw_city(const City &city, const Camera &camera, Vec3 sun, std
 			corners[i].from_eye = v_from_eye;
 
 			// Where the sphere has that place, worked out another way, in doubles: so many metres north and east of
-			// the tile's middle as latitude and longitude, and so many up as a longer radius.
+			// the tile's middle as latitude and longitude, and so many up from the land at the middle as a longer
+			// radius, less what a building that doesn't stand whole is sunk by: so much of its height over its own
+			// ground, which the vertex's third word has in two halves, and of 12 m more.
 			const double per_metre = 1.0 / ((double)CITY_UNITS_PER_METRE * CITY_EARTH_RADIUS_M);
 			const double lat = city.lat + (double)north * per_metre;
 			const double lon = city.lon + (double)east * per_metre / cos(city.lat);
-			const double radius = 1.0 + (double)up * per_metre;
+			const double own = (double)(((words[2] >> 8) & 0x7Fu) | ((words[2] >> 16) & 0x7Fu) << 7) - CITY_OWN_UNDER;
+			const double sunk = (1.0 - (double)stands) * std::fmax(own + CITY_SINK_M * CITY_UNITS_PER_METRE, 0.0);
+			const double radius =
+				1.0 + (double)mesh.ground_m / CITY_EARTH_RADIUS_M + ((double)up - sunk) * per_metre;
 			const double from_eye[3] = {
 				radius * cos(lat) * sin(lon) - camera.eye_exact[0],
 				radius * sin(lat) - camera.eye_exact[1],
@@ -730,7 +735,7 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path)
 	if (view.city) {
 		city_colour.resize((size_t)WIDTH * HEIGHT);
 		city_depth.assign((size_t)WIDTH * HEIGHT, 2.0f);
-		city_drawn = draw_city(scene.city, camera, sun, city_colour, city_depth);
+		city_drawn = draw_city(scene.city, camera, sun, 1.0f, city_colour, city_depth);
 	}
 	const bool under_clouds = camera.height < layer.base;
 
@@ -864,12 +869,11 @@ int main(int argc, char **argv)
 	size_t tile_bytes = 0;
 	char why[CITY_WHY_MAX] = "";
 	if (packed.empty() || !gzip_unpack(packed.data(), packed.size(), &tile, &tile_bytes) ||
-		!city_mesh_make(&scene.city.mesh, tile, tile_bytes, SAMPLE_X, SAMPLE_Y, why) ||
+		!city_mesh_make(&scene.city.mesh, tile, tile_bytes, SAMPLE_X, SAMPLE_Y, NULL, why) ||
 		scene.city.mesh.vertex_count == 0) {
 		fprintf(stderr, "preview: tests/osm_sample.pbf.gz made no buildings: %s\n", why);
 		return 1;
 	}
-	free(tile);
 	double width_m = 0.0;
 	city_tile_middle(SAMPLE_X, SAMPLE_Y, &scene.city.lat, &scene.city.lon, &width_m);
 
@@ -919,6 +923,59 @@ int main(int argc, char **argv)
 			all_shown ? "PASS" : "FAIL", city_views[i].name);
 		failed = failed || !all_shown;
 	}
+	// The same tile on land: 800 m high at its middle and rising a metre in five to the north-east, as steep as
+	// a city is built on, its buildings half risen, seen by a camera that stands on that land. city.vert has to
+	// put each vertex on its own building's ground, and sink it by its own height over that.
+	{
+		const double pi = 3.14159265358979323846;
+		const double cell = pi / (8192.0 * 32.0);
+		static float heights[CITY_GROUND_SIDE * CITY_GROUND_SIDE];
+		int64_t first_row = 0;
+		int64_t first_column = 0;
+		CityGround ground = {};
+		ground.heights = heights;
+		ground.cell = cell;
+		city_ground_cells(SAMPLE_X, SAMPLE_Y, cell, &first_row, &first_column, &ground.rows, &ground.columns);
+		ground.north = pi / 2.0 - (double)first_row * cell;
+		ground.west = -pi + (double)first_column * cell;
+		for (uint32_t j = 0; j < ground.rows; j++) {
+			for (uint32_t i = 0; i < ground.columns; i++) {
+				const double east_m =
+					(ground.west + (double)i * cell - scene.city.lon) * CITY_EARTH_RADIUS_M * cos(scene.city.lat);
+				const double north_m = (ground.north - (double)j * cell - scene.city.lat) * CITY_EARTH_RADIUS_M;
+				heights[j * ground.columns + i] = (float)(800.0 + 0.2 * (east_m + north_m));
+			}
+		}
+		City sloped = {};
+		sloped.lat = scene.city.lat;
+		sloped.lon = scene.city.lon;
+		const bool made = city_mesh_make(&sloped.mesh, tile, tile_bytes, SAMPLE_X, SAMPLE_Y, &ground, why);
+		Camera camera = {};
+		camera.lat = scene.city.lat;
+		camera.lon = scene.city.lon;
+		camera.altitude = 900.0f * metre;
+		camera.tilt = 62.0f * APP_DEGREES;
+		camera.heading = 120.0f * APP_DEGREES;
+		camera.ground = made ? sloped.mesh.ground_m * metre : 0.0f;
+		camera.under = camera.ground;
+		camera_update(&camera, (float)WIDTH / (float)HEIGHT);
+		std::vector<vec3> colour((size_t)WIDTH * HEIGHT);
+		std::vector<float> depth((size_t)WIDTH * HEIGHT, 2.0f);
+		CityDrawn drawn = { 1e9, 0, 0.0, 0, 1 };
+		if (made)
+			drawn = draw_city(sloped, camera, sun_direction((time_t)1797940800), 0.5f, colour, depth);
+		const bool placed = made && drawn.in_frame > 1000 && drawn.worst_pixels < 1.0 &&
+			std::fabs(sloped.mesh.ground_m - 800.0f) < 1.0f;
+		printf("%s: preview: on sloping land, half risen, city.vert puts %u vertices where the land has their "
+			"buildings, to %.2f pixels\n", placed ? "PASS" : "FAIL", (unsigned)drawn.in_frame, drawn.worst_pixels);
+		failed = failed || !placed;
+		const bool all_shown = drawn.parts_shown > 0 && drawn.hidden_in_frame == 0;
+		printf("%s: preview: on sloping land no part of the buildings left undrawn has a vertex in the frame\n",
+			all_shown ? "PASS" : "FAIL");
+		failed = failed || !all_shown;
+		city_mesh_free(&sloped.mesh);
+	}
+	free(tile);
 	city_mesh_free(&scene.city.mesh);
 	clouds_cube_free(&scene.cube);
 	return failed ? 1 : 0;

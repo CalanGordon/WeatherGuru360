@@ -10,6 +10,7 @@
 #include "app_log.h"
 #include "files.h"
 #include "http.h"
+#include "terrain_loader.h"
 #include "threads.h"
 
 enum {
@@ -23,6 +24,11 @@ enum {
 	OFFLINE_RETRY_S = 2,
 	FETCH_TIMEOUT_S = 30,
 	IDLE_MS = 20,
+	// How long a tile's buildings wait for the land's heights under them, how often they look, and for how long
+	// none waits after one waited in vain.
+	LAND_WAIT_MS = 8000,
+	LAND_POLL_MS = 50,
+	LAND_GIVE_UP_S = 60,
 	STOP_WAIT_MS = 3000,
 	FILE_MAX_BYTES = 8 * 1024 * 1024,
 	// A folder of the cache holds a square of this many tiles a side: 4,096 files at most.
@@ -54,6 +60,7 @@ typedef enum {
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t wanted[CITY_NEAR_MAX];
 static uint32_t wanted_count;
+static time_t land_gave_up_until;
 static uint32_t fetching[WORKERS];
 static CityLoaded done[DONE_MAX];
 static uint32_t done_count;
@@ -188,19 +195,67 @@ static bool find_base(CURL *curl, char found[CITY_BASE_MAX])
 	return got;
 }
 
-// A tile's mesh from the tile's bytes as they unpacked, or from the one byte kept for a tile with nothing in it.
+// The land under a tile, for its buildings to stand on: the ground's own heights at the corners of its finest
+// cells, into `heights`. Buildings made on coarser heights than the ground is drawn with stand in the hillsides
+// or over them, so the tiles the heights come from are asked for and waited for, a while. Returns the coarsest
+// zoom the heights came from.
+static uint32_t land_under(uint32_t key, CityGround *ground, float heights[CITY_GROUND_SIDE * CITY_GROUND_SIDE])
+{
+	const double pi = 3.14159265358979323846;
+	const double cell = tile_span(TILE_Z_MAX) / TILE_SEGMENTS;
+	int64_t first_row = 0;
+	int64_t first_column = 0;
+	uint32_t rows = 0;
+	uint32_t columns = 0;
+	city_ground_cells(city_key_x(key), city_key_y(key), cell, &first_row, &first_column, &rows, &columns);
+	TerrainKey tiles[4];
+	const uint32_t tile_count = terrain_ground_tiles(first_row, first_column, rows, columns, tiles, 4);
+	pthread_mutex_lock(&lock);
+	const bool waits = time(NULL) >= land_gave_up_until;
+	pthread_mutex_unlock(&lock);
+	uint32_t coarsest = 0;
+	for (uint32_t ms = 0;; ms += LAND_POLL_MS) {
+		terrain_loader_need(tiles, tile_count);
+		coarsest = terrain_loader_ground(first_row, first_column, rows, columns, heights);
+		if (coarsest >= TERRAIN_ZOOM_MAX || !waits || ms >= LAND_WAIT_MS || http_stopping())
+			break;
+		nanosleep(&(struct timespec){ .tv_nsec = LAND_POLL_MS * 1000 * 1000 }, NULL);
+	}
+	if (coarsest < TERRAIN_ZOOM_MAX && waits) {
+		pthread_mutex_lock(&lock);
+		land_gave_up_until = time(NULL) + LAND_GIVE_UP_S;
+		pthread_mutex_unlock(&lock);
+	}
+	*ground = (CityGround){
+		.heights = heights,
+		.rows = rows,
+		.columns = columns,
+		.north = pi / 2.0 - (double)first_row * cell,
+		.west = -pi + (double)first_column * cell,
+		.cell = cell,
+	};
+	return coarsest;
+}
+
+// A tile's mesh from the tile's bytes as they unpacked, or from the one byte kept for a tile with nothing in it,
+// standing on the land.
 static bool make(const uint8_t *bytes, size_t size_bytes, uint32_t key, CityLoaded *loaded, char why[CITY_WHY_MAX])
 {
 	const bool nothing = size_bytes == sizeof NOTHING && bytes[0] == NOTHING[0];
+	float heights[CITY_GROUND_SIDE * CITY_GROUND_SIDE];
+	CityGround ground = { .heights = NULL };
+	const uint32_t land_zoom = nothing ? TERRAIN_ZOOM_MAX : land_under(key, &ground, heights);
 	struct timespec start;
 	struct timespec end;
 	clock_gettime(CLOCK_MONOTONIC, &start);
 	const bool made =
-		city_mesh_make(&loaded->mesh, bytes, nothing ? 0 : size_bytes, city_key_x(key), city_key_y(key), why);
+		city_mesh_make(&loaded->mesh, bytes, nothing ? 0 : size_bytes, city_key_x(key), city_key_y(key),
+			nothing ? NULL : &ground, why);
 	clock_gettime(CLOCK_MONOTONIC, &end);
 	const float seconds = (float)(end.tv_sec - start.tv_sec) + (float)(end.tv_nsec - start.tv_nsec) / 1e9f;
 	pthread_mutex_lock(&lock);
 	counts.slowest_s = seconds > counts.slowest_s ? seconds : counts.slowest_s;
+	counts.on_coarse_land += made && land_zoom < TERRAIN_ZOOM_MAX;
 	pthread_mutex_unlock(&lock);
 	return made;
 }

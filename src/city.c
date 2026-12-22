@@ -286,6 +286,10 @@ typedef struct {
 	float base_m;
 	float top_m;
 	uint32_t tint;
+	// The land's height its roof and its windows are measured from, and its lowest wall's foot, metres above the
+	// land at the tile's middle: stand() says both.
+	float ground;
+	float low;
 	// How many corners its roof's ring has with every hole cut out of it: the outline's, each hole's, and two more a
 	// hole for the bridge to it.
 	uint32_t corners;
@@ -325,6 +329,14 @@ typedef struct {
 	double half;
 	uint32_t tile_x;
 	uint32_t tile_y;
+	// The land under the tile, or NULL for level land; the tile's middle, radians, and the radians north and east
+	// a metre is there; and the land's height at the middle, metres.
+	const CityGround *ground;
+	double lat;
+	double lon;
+	double per_north;
+	double per_east;
+	float ground_m;
 	bool no_memory;
 } Gathered;
 
@@ -418,7 +430,7 @@ static bool close_ring(
 			.first_ring = g->ring_count,
 			.base_m = heights->base_m,
 			.top_m = heights->top_m,
-			.tint = chance & 127,
+			.tint = chance % 127u,
 			.corners = kept,
 			.west = INFINITY,
 			.south = INFINITY,
@@ -681,13 +693,130 @@ static void arrange(Gathered *g)
 	qsort(g->buildings, g->building_count, sizeof *g->buildings, earlier);
 }
 
+void city_ground_cells(uint32_t x, uint32_t y, double cell, int64_t *first_row, int64_t *first_column,
+	uint32_t *rows, uint32_t *columns)
+{
+	enum { ROUND = 2 };
+	// The tile's edges: down from the north pole, and east from 180 west.
+	const double north = PI / 2.0 - atan(sinh(PI * (1.0 - 2.0 * (double)y / GRID)));
+	const double south = PI / 2.0 - atan(sinh(PI * (1.0 - 2.0 * ((double)y + 1.0) / GRID)));
+	const double west = (double)x / GRID * 2.0 * PI;
+	const double east = ((double)x + 1.0) / GRID * 2.0 * PI;
+	// A corner within a millionth of a cell of a tile's edge is on it.
+	const int64_t row_from = (int64_t)floor(north / cell + 1e-6) - ROUND;
+	const int64_t row_to = (int64_t)ceil(south / cell - 1e-6) + ROUND;
+	const int64_t column_from = (int64_t)floor(west / cell + 1e-6) - ROUND;
+	const int64_t column_to = (int64_t)ceil(east / cell - 1e-6) + ROUND;
+	const int64_t down = row_to - row_from + 1;
+	const int64_t across = column_to - column_from + 1;
+	*first_row = row_from;
+	*first_column = column_from;
+	*rows = (uint32_t)(down < CITY_GROUND_SIDE ? down : CITY_GROUND_SIDE);
+	*columns = (uint32_t)(across < CITY_GROUND_SIDE ? across : CITY_GROUND_SIDE);
+}
+
+float city_ground_at(const CityGround *ground, double lat, double lon)
+{
+	const double most_across = (double)(ground->columns - 1);
+	const double most_down = (double)(ground->rows - 1);
+	double across = (lon - ground->west) / ground->cell;
+	double down = (ground->north - lat) / ground->cell;
+	across = !(across > 0.0) ? 0.0 : across > most_across ? most_across : across;
+	down = !(down > 0.0) ? 0.0 : down > most_down ? most_down : down;
+	const uint32_t column = (uint32_t)across < ground->columns - 1 ? (uint32_t)across : ground->columns - 2;
+	const uint32_t row = (uint32_t)down < ground->rows - 1 ? (uint32_t)down : ground->rows - 2;
+	const float u = (float)(across - (double)column);
+	const float v = (float)(down - (double)row);
+	// The cell's corners north-west, north-east, south-west and south-east: its two triangles meet along the line
+	// from the north-east to the south-west.
+	const float *const upper = ground->heights + (size_t)row * ground->columns + column;
+	const float *const lower = upper + ground->columns;
+	const float a = upper[0];
+	const float b = upper[1];
+	const float c = lower[0];
+	const float d = lower[1];
+	return u + v <= 1.0f ? a + (b - a) * u + (c - a) * v : d + (c - d) * (1.0f - u) + (b - d) * (1.0f - v);
+}
+
+int32_t city_turn(float east, float north)
+{
+	const float size = fabsf(east) + fabsf(north);
+	if (!(size > 0.0f))
+		return 0;
+	const float turn = (1.0f - east / size) * 0.5f;
+	return (int32_t)lroundf((north < 0.0f ? -turn : turn) * 127.0f);
+}
+
+void city_turn_out(int32_t turn, float *east, float *north)
+{
+	const float t = (float)turn / 127.0f;
+	*east = 1.0f - 2.0f * fabsf(t);
+	*north = (1.0f - fabsf(*east)) * (t < 0.0f ? -1.0f : 1.0f);
+}
+
+// The land's height under a point of the tile, metres above the land's at the tile's middle: 0 on level land.
+static float land_under(const Gathered *g, Point at)
+{
+	if (!g->ground)
+		return 0.0f;
+	const double lat = g->lat + (double)at.north * g->per_north;
+	const double lon = g->lon + (double)at.east * g->per_east;
+	return city_ground_at(g->ground, lat, lon) - g->ground_m;
+}
+
+// How far under the land at its corner a wall's foot is, metres, as between two corners the land may lie under
+// the straight line a wall's foot is; how far over the land's highest corner a roof is at the least, if the
+// building is that high; and the lowest a wall's foot is held under its building's ground, which a vertex has
+// room for.
+static const float WALL_UNDER_M = 2.0f;
+static const float ROOF_CLEAR_M = 2.5f;
+static const float FOOT_LOWEST_M = 60.0f;
+
+// Where a wall's foot is at a corner of its building, metres above the land at the tile's middle.
+static float foot(const Gathered *g, const Building *building, Point at)
+{
+	if (!g->ground || building->base_m > 0.0f)
+		return building->ground + building->base_m;
+	return fmaxf(land_under(g, at) - WALL_UNDER_M, building->ground - FOOT_LOWEST_M);
+}
+
+// Stands each building kept on the land: its ground is the land's height at its outline's corners, between
+// them all, or as much higher as has its roof clear the highest of them.
+static void stand(Gathered *g)
+{
+	for (uint32_t i = 0; i < g->building_count; i++) {
+		Building *const building = &g->buildings[i];
+		if (!building->kept)
+			continue;
+		const Ring *const outline = &g->rings[building->first_ring];
+		double sum = 0.0;
+		float highest = -INFINITY;
+		for (uint32_t c = 0; c < outline->count; c++) {
+			const float land = land_under(g, g->points[outline->first + c]);
+			sum += (double)land;
+			highest = fmaxf(highest, land);
+		}
+		building->ground = (float)(sum / (double)outline->count);
+		if (building->base_m <= 0.0f)
+			building->ground =
+				fmaxf(building->ground, highest + fminf(ROOF_CLEAR_M, building->top_m) - building->top_m);
+		building->low = INFINITY;
+		for (uint32_t r = 0; r < building->rings; r++) {
+			const Ring *const ring = &g->rings[building->first_ring + r];
+			for (uint32_t c = 0; c < ring->count; c++)
+				building->low = fminf(building->low, foot(g, building, g->points[ring->first + c]));
+		}
+	}
+}
+
 // Divides the buildings kept among the mesh's parts, in the order they are in, a new part where the next building
 // is more than the last has room for, and notes the box each part's buildings stand in. A building the last part
 // of all has no room for isn't kept.
 static void divide(CityMesh *mesh, Gathered *g)
 {
 	const CityPart nothing = {
-		.west_m = INFINITY, .south_m = INFINITY, .east_m = -INFINITY, .north_m = -INFINITY, .top_m = 0.0f,
+		.west_m = INFINITY, .south_m = INFINITY, .east_m = -INFINITY, .north_m = -INFINITY,
+		.bottom_m = INFINITY, .top_m = -INFINITY,
 	};
 	CityPart part = nothing;
 	for (uint32_t i = 0; i < g->building_count; i++) {
@@ -713,7 +842,8 @@ static void divide(CityMesh *mesh, Gathered *g)
 		part.south_m = fminf(part.south_m, building->south);
 		part.east_m = fmaxf(part.east_m, building->east);
 		part.north_m = fmaxf(part.north_m, building->north);
-		part.top_m = fmaxf(part.top_m, building->top_m);
+		part.bottom_m = fminf(part.bottom_m, building->low);
+		part.top_m = fmaxf(part.top_m, building->ground + building->top_m);
 	}
 	if (part.vertex_count > 0)
 		mesh->parts[mesh->part_count++] = part;
@@ -728,13 +858,15 @@ static uint32_t eighths(float metres)
 	return (uint32_t)(int32_t)lroundf(held * (float)CITY_UNITS_PER_METRE) & 0xFFFFu;
 }
 
-// A face's unit normal and its building's tint, as a vertex's third word holds them.
-static uint32_t facing(float east, float north, float up, uint32_t tint)
+// A vertex's third word: the way out of its wall, as city_turn has it, or that it is a roof's; how high it is
+// above its building's ground, metres; and the building's tint.
+static uint32_t facing(int32_t turn, bool roof, float own_m, uint32_t tint)
 {
-	const uint32_t e = (uint32_t)(int32_t)lroundf(east * 127.0f) & 0xFFu;
-	const uint32_t n = (uint32_t)(int32_t)lroundf(north * 127.0f) & 0xFFu;
-	const uint32_t u = (uint32_t)(int32_t)lroundf(up * 127.0f) & 0xFFu;
-	return e | (n << 8) | (u << 16) | ((tint & 0x7Fu) << 24);
+	const float held = own_m * (float)CITY_UNITS_PER_METRE + (float)CITY_OWN_UNDER;
+	const uint32_t most = CITY_OWN_MOST;
+	const uint32_t own = !(held > 0.0f) ? 0u : held > (float)most ? most : (uint32_t)lroundf(held);
+	const int32_t last = roof ? -(int32_t)tint - 1 : (int32_t)tint;
+	return ((uint32_t)turn & 0xFFu) | (own & 0x7Fu) << 8 | (own >> 7) << 16 | ((uint32_t)last & 0xFFu) << 24;
 }
 
 static void put_vertex(uint32_t *words, Point at, float up_m, float along_m, uint32_t faces)
@@ -930,6 +1062,8 @@ static void emit(CityMesh *mesh, const Gathered *g, uint32_t *order)
 {
 	// A wall's two triangles of its four vertices: counter-clockwise seen from outside.
 	static const uint8_t wall_corners[6] = { 0, 3, 2, 0, 2, 1 };
+	mesh->lowest_m = INFINITY;
+	mesh->highest_m = -INFINITY;
 	uint32_t made = 0;
 	uint32_t drawn = 0;
 	double covered_m2 = 0.0;
@@ -948,12 +1082,18 @@ static void emit(CityMesh *mesh, const Gathered *g, uint32_t *order)
 				const float length = fmaxf(hypotf(east, north), 1e-6f);
 				// Out of the building is to the left of the way round, for an outline and for a hole alike. The
 				// vertices: the wall's start and its end on the ground, then its end and its start at the top.
-				const uint32_t out = facing(-north / length, east / length, 0.0f, building->tint);
+				const int32_t turn = city_turn(-north / length, east / length);
+				const float foot_from = foot(g, building, from);
+				const float foot_to = foot(g, building, to);
+				const float top = building->ground + building->top_m;
+				const uint32_t at_top = facing(turn, false, building->top_m, building->tint);
 				uint32_t *const words = mesh->vertices + (size_t)made * CITY_VERTEX_WORDS;
-				put_vertex(words, from, building->base_m, 0.0f, out);
-				put_vertex(words + CITY_VERTEX_WORDS, to, building->base_m, length, out);
-				put_vertex(words + 2 * CITY_VERTEX_WORDS, to, building->top_m, length, out);
-				put_vertex(words + 3 * CITY_VERTEX_WORDS, from, building->top_m, 0.0f, out);
+				put_vertex(words, from, foot_from, 0.0f,
+					facing(turn, false, foot_from - building->ground, building->tint));
+				put_vertex(words + CITY_VERTEX_WORDS, to, foot_to, length,
+					facing(turn, false, foot_to - building->ground, building->tint));
+				put_vertex(words + 2 * CITY_VERTEX_WORDS, to, top, length, at_top);
+				put_vertex(words + 3 * CITY_VERTEX_WORDS, from, top, 0.0f, at_top);
 				for (uint32_t k = 0; k < 6; k++)
 					mesh->indices[drawn++] = made + wall_corners[k];
 				made += 4;
@@ -968,9 +1108,10 @@ static void emit(CityMesh *mesh, const Gathered *g, uint32_t *order)
 		const Ring *const last_ring = outline + hole_count;
 		const Point *const corners = g->points + outline->first;
 		const uint32_t corner_count = last_ring->first + last_ring->count - outline->first;
-		const uint32_t up = facing(0.0f, 0.0f, 1.0f, building->tint);
+		const float roof_m = building->ground + building->top_m;
+		const uint32_t up = facing(0, true, building->top_m, building->tint);
 		for (uint32_t c = 0; c < corner_count; c++)
-			put_vertex(mesh->vertices + (size_t)(made + c) * CITY_VERTEX_WORDS, corners[c], building->top_m, 0.0f, up);
+			put_vertex(mesh->vertices + (size_t)(made + c) * CITY_VERTEX_WORDS, corners[c], roof_m, 0.0f, up);
 		for (uint32_t c = 0; c < outline->count; c++)
 			order[c] = outline->count - 1 - c;
 		// The holes are cut from the east, as each is joined to what lies east of it: every time, the one furthest
@@ -1012,6 +1153,8 @@ static void emit(CityMesh *mesh, const Gathered *g, uint32_t *order)
 		made += corner_count;
 		mesh->buildings++;
 		mesh->tallest_m = fmaxf(mesh->tallest_m, building->top_m);
+		mesh->lowest_m = fminf(mesh->lowest_m, building->low);
+		mesh->highest_m = fmaxf(mesh->highest_m, building->ground + building->top_m);
 	}
 	mesh->vertex_count = made;
 	mesh->index_count = drawn;
@@ -1023,6 +1166,7 @@ static bool build(CityMesh *mesh, Gathered *g)
 {
 	if (!choose(g))
 		return false;
+	stand(g);
 	arrange(g);
 	divide(mesh, g);
 	uint32_t vertices = 0;
@@ -1063,7 +1207,8 @@ static bool refuse(char why[CITY_WHY_MAX], const char *reason)
 }
 
 bool city_mesh_make(
-	CityMesh *mesh, const uint8_t *tile, size_t tile_bytes, uint32_t x, uint32_t y, char why[CITY_WHY_MAX])
+	CityMesh *mesh, const uint8_t *tile, size_t tile_bytes, uint32_t x, uint32_t y, const CityGround *ground,
+	char why[CITY_WHY_MAX])
 {
 	memset(mesh, 0, sizeof *mesh);
 	why[0] = 0;
@@ -1101,6 +1246,12 @@ bool city_mesh_make(
 		.half = (double)facts.extent / 2.0,
 		.tile_x = x,
 		.tile_y = y,
+		.ground = ground,
+		.lat = lat,
+		.lon = lon,
+		.per_north = 1.0 / CITY_EARTH_RADIUS_M,
+		.per_east = 1.0 / (CITY_EARTH_RADIUS_M * cos(lat)),
+		.ground_m = ground ? city_ground_at(ground, lat, lon) : 0.0f,
 	};
 	double *values = NULL;
 	if (facts.value_count) {
@@ -1115,6 +1266,8 @@ bool city_mesh_make(
 		reason = gathered.no_memory ? NO_MEMORY : GARBLED;
 	else if (!build(mesh, &gathered))
 		reason = NO_MEMORY;
+	if (!reason)
+		mesh->ground_m = gathered.ground_m;
 	free(values);
 	free(gathered.points);
 	free(gathered.rings);
@@ -1223,8 +1376,8 @@ bool city_tiles_base(const char *json, size_t size_bytes, char base[CITY_BASE_MA
 	return false;
 }
 
-void city_place(double tile_lat, double tile_lon, const double eye[3], double near_lat, double near_lon,
-	float stands, float constants[CITY_PLACE_CONSTANTS])
+void city_place(double tile_lat, double tile_lon, double ground_m, const double eye[3], double near_lat,
+	double near_lon, float stands, float constants[CITY_PLACE_CONSTANTS])
 {
 	const double sin_lat = sin(tile_lat);
 	const double cos_lat = cos(tile_lat);
@@ -1233,17 +1386,22 @@ void city_place(double tile_lat, double tile_lon, const double eye[3], double ne
 	// Earth radii to one of the mesh's units, and the units to a radian along the ground.
 	const double per_radian = (double)CITY_UNITS_PER_METRE * CITY_EARTH_RADIUS_M;
 	const float unit = (float)(1.0 / per_radian);
+	// The middle is on the land, that much further from the Earth's centre than the sea, and so many times
+	// further is a metre east or north of it, as the mesh's metres are the sea's.
+	const double out = 1.0 + ground_m / CITY_EARTH_RADIUS_M;
 	const float sink_over = (float)((CITY_NEAR_M - CITY_SINK_FROM_M) * CITY_UNITS_PER_METRE);
 	const float place[CITY_PLACE_CONSTANTS] = {
 		// The middle from the camera, and Earth radii to a unit.
-		(float)(cos_lat * sin_lon - eye[0]), (float)(sin_lat - eye[1]), (float)(cos_lat * cos_lon - eye[2]), unit,
+		(float)(out * cos_lat * sin_lon - eye[0]), (float)(out * sin_lat - eye[1]),
+		(float)(out * cos_lat * cos_lon - eye[2]), unit,
 		// East there, and how much of their height the buildings stand at.
-		(float)cos_lon, 0.0f, (float)-sin_lon, stands,
+		(float)(out * cos_lon), 0.0f, (float)(out * -sin_lon), stands,
 		// North, and metres to a unit.
-		(float)(-sin_lat * sin_lon), (float)cos_lat, (float)(-sin_lat * cos_lon), 1.0f / (float)CITY_UNITS_PER_METRE,
+		(float)(out * -sin_lat * sin_lon), (float)(out * cos_lat), (float)(out * -sin_lat * cos_lon),
+		1.0f / (float)CITY_UNITS_PER_METRE,
 		// Up, and how far the round ground has fallen away from the flat mesh, in units, a unit squared from the
 		// middle: the square of the way there over twice the radius.
-		(float)(cos_lat * sin_lon), (float)sin_lat, (float)(cos_lat * cos_lon), unit * 0.5f,
+		(float)(cos_lat * sin_lon), (float)sin_lat, (float)(cos_lat * cos_lon), unit * 0.5f * (float)out,
 		// The place looked at, east and north of the middle in units, and the ring the buildings sink over.
 		(float)((near_lon - tile_lon) * cos_lat * per_radian), (float)((near_lat - tile_lat) * per_radian),
 		(float)(CITY_SINK_FROM_M * CITY_UNITS_PER_METRE), 1.0f / sink_over,
@@ -1262,11 +1420,13 @@ bool city_part_shows(const CityPart *part, const float place[CITY_PLACE_CONSTANT
 	const float right[3], const float up[3], float tan_across, float tan_down)
 {
 	// The box about the part's buildings, in the mesh's units: a metre wider each way than they are, and from as
-	// far under the ground as city.vert sinks a building, and a metre, to a metre over the highest roof.
+	// far under its lowest wall's foot as city.vert sinks a building, and a metre, to a metre over the highest
+	// roof.
 	const float units = (float)CITY_UNITS_PER_METRE;
 	const float east[2] = { (part->west_m - 1.0f) * units, (part->east_m + 1.0f) * units };
 	const float north[2] = { (part->south_m - 1.0f) * units, (part->north_m + 1.0f) * units };
-	const float height[2] = { -4.0f * units, (part->top_m + 1.0f) * units };
+	const float height[2] = {
+		(part->bottom_m - (float)CITY_SINK_M - 1.0f) * units, (part->top_m + 1.0f) * units };
 	// Whether every corner so far is behind the eye, or past one and the same edge of what the view takes in.
 	bool behind = true;
 	bool left = true;

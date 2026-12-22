@@ -9,9 +9,14 @@
 // shows them credits "OpenFreeMap © OpenMapTiles Data from OpenStreetMap".
 //
 // A mesh's lengths are from the middle of its tile: east, north and up, a right-handed frame, flat, as the ground
-// very nearly is over a tile. Every triangle's corners go counter-clockwise seen from outside the building: a
-// roof's seen from above, a wall's seen from the air beside it. A building that starts above the ground has no
-// floor under it, and a courtyard is roofed over with the rest.
+// very nearly is over a tile, and up from the land's height at the tile's middle. Every triangle's corners go
+// counter-clockwise seen from outside the building: a roof's seen from above, a wall's seen from the air beside
+// it. A building that starts above the ground has no floor under it, and a courtyard is roofed over with the
+// rest.
+//
+// A building stands on the land: its ground is the land's height between its outline's corners, its roof is flat
+// at its height over that, and each wall's foot is a little under the land at its own corner, so on a slope no
+// wall hangs in the air.
 
 #ifndef APP_CITY_H
 #define APP_CITY_H
@@ -23,13 +28,21 @@
 enum {
 	CITY_ZOOM = 14,
 	// A vertex is three 32-bit words, as xsdk's vertex formats lay components out, the first in a word's low bits.
-	// Word 0: east, then north, 16 bits each, signed. Word 1: up, then along, likewise. Word 2: four signed bytes:
-	// the face's normal east, north and up, each -127 to 127, then the building's tint, 0 to 127, the same on all
-	// of a building's vertices.
+	// Word 0: east, then north, 16 bits each, signed. Word 1: up, then along, likewise. Word 2: four signed bytes.
+	// The first is the way out of a wall, as city_turn has it, and 0 on a roof. The next two are how high the
+	// vertex is above its own building's ground, in eighths of a metre and CITY_OWN_UNDER more, so none is under
+	// 0: the low 7 bits of that, then the high 7. The last is the building's tint, 0 to 126, the same on all of
+	// a building's vertices, on a wall; on a roof it is -1 less the tint.
 	CITY_VERTEX_WORDS = 3,
-	// Lengths are whole eighths of a metre: east and north from the tile's middle, up from the ground, and along a
-	// wall from where it starts, which is 0 all over a roof.
+	// Lengths are whole eighths of a metre: east and north from the tile's middle, up from the land's height at
+	// the tile's middle, and along a wall from where it starts, which is 0 all over a roof.
 	CITY_UNITS_PER_METRE = 8,
+	// What a vertex's height above its building's ground is held with added, in eighths: 64 m, as a wall's foot
+	// is under the building's ground where the land falls away from it. And the most the 14 bits hold.
+	CITY_OWN_UNDER = 512,
+	CITY_OWN_MOST = 16383,
+	// The most rows of heights, and columns, the land under a tile is given in.
+	CITY_GROUND_SIDE = 40,
 	// A mesh is in parts, each with few enough vertices that 16 bits count them and no more indices than a draw
 	// takes, so a part is drawn at once with indices of 16 bits; a building is whole in one part. A part's vertices
 	// and indices at their most fill 256 KiB.
@@ -50,7 +63,8 @@ enum {
 #define CITY_EARTH_RADIUS_M 6378137.0
 
 // A part of a mesh: its vertices and its indices, which are of those vertices and no others, and the box its
-// buildings stand in: metres east and north of the tile's middle, and the height of its highest roof. The
+// buildings stand in: metres east and north of the tile's middle, and from its lowest wall's foot to its highest
+// roof, metres above the land at the tile's middle. The
 // buildings of a part are neighbours, so a view that has none of the box needs none of the part.
 typedef struct {
 	uint32_t first_vertex;
@@ -61,6 +75,7 @@ typedef struct {
 	float south_m;
 	float east_m;
 	float north_m;
+	float bottom_m;
 	float top_m;
 } CityPart;
 
@@ -83,19 +98,51 @@ typedef struct {
 	uint32_t holes;
 	uint32_t holes_cut;
 	float roof_m2;
-	// The highest roof in the mesh, metres.
+	// The highest roof in the mesh above its own building's ground, metres.
 	float tallest_m;
+	// The land's height at the tile's middle, metres, which the vertices' heights are from; and the lowest and the
+	// highest of those.
+	float ground_m;
+	float lowest_m;
+	float highest_m;
 } CityMesh;
 
 // The middle of a tile, radians, and how many metres wide the tile is there.
 void city_tile_middle(uint32_t x, uint32_t y, double *lat, double *lon, double *width_m);
 // The tile that holds a place, radians: the nearest of the grid's for a place past its edges.
 void city_tile_at(double lat, double lon, uint32_t *x, uint32_t *y);
-// Makes a mesh of the buildings in tile x, y, from the server's answer for it unpacked. True with an empty mesh,
+// The land under a tile's buildings: its height in metres at the corners of the cells the ground is drawn in,
+// `rows` of `columns` of them, the first at `north` and `west`, radians, going east and then south, `cell`
+// radians from one to the next both ways. Between the corners the land is as the ground's triangles have it
+// (tile_grid_indices in src/tiles.c): each cell cut from its north-east corner to its south-west.
+typedef struct {
+	const float *heights;
+	uint32_t rows;
+	uint32_t columns;
+	double north;
+	double west;
+	double cell;
+} CityGround;
+// The cells of that size that hold tile x, y, and two more all round, as an outline may reach past its tile's
+// edge: the first one's row from the north pole and its column from 180 west, and how many corners they have
+// each way, CITY_GROUND_SIDE at most.
+void city_ground_cells(uint32_t x, uint32_t y, double cell, int64_t *first_row, int64_t *first_column,
+	uint32_t *rows, uint32_t *columns);
+// The land's height at a place, radians, and its edge's past its edge.
+float city_ground_at(const CityGround *ground, double lat, double lon);
+// The way out of a wall as a vertex holds it, -127 to 127, for the unit vector's parts east and north; and
+// that number as the vector it stands for, which is no unit vector: the way east runs from 1 to -1 as the
+// number goes from 0 to 127 or to -127, and the way north is what is left of 1, with the number's sign.
+int32_t city_turn(float east, float north);
+void city_turn_out(int32_t turn, float *east, float *north);
+
+// Makes a mesh of the buildings in tile x, y, from the server's answer for it unpacked, standing on `ground`, or
+// with NULL on land that is level at the height of the sea. True with an empty mesh,
 // its counts 0 and its pointers NULL, for a tile of no bytes or with no buildings in it. False, with the reason in
 // `why`, for bytes that aren't a vector tile's or are cut short, or without memory.
 bool city_mesh_make(
-	CityMesh *mesh, const uint8_t *tile, size_t tile_bytes, uint32_t x, uint32_t y, char why[CITY_WHY_MAX]);
+	CityMesh *mesh, const uint8_t *tile, size_t tile_bytes, uint32_t x, uint32_t y, const CityGround *ground,
+	char why[CITY_WHY_MAX]);
 void city_mesh_free(CityMesh *mesh);
 
 // A tile as one number, its row over its column, and no tile.
@@ -134,12 +181,16 @@ enum {
 // Windows show whole to six tenths of this far from the camera, metres, and not at all from 1.6 times it, where one
 // is a pixel of a frame 720 high and would only flicker.
 #define CITY_WINDOWS_TO_M 650.0
-// What src/shaders/city.vert is given for a tile after its matrix: where the tile's middle, radians, is from the
+// How far under its ground city.vert has a building that doesn't stand at all, metres: the land hides it
+// unless it falls this far under the building.
+#define CITY_SINK_M 12.0
+// What src/shaders/city.vert is given for a tile after its matrix: where the tile's middle, radians, on land
+// `ground_m` high, is from the
 // camera, whose place on the unit sphere `eye` is, in doubles, as close to the ground a float of either has too few
 // digits for their difference; the ground's axes there; the place the camera looks at, radians, about which the
 // buildings stand; and how much of their height they stand at, 0 to 1.
-void city_place(double tile_lat, double tile_lon, const double eye[3], double near_lat, double near_lon,
-	float stands, float constants[CITY_PLACE_CONSTANTS]);
+void city_place(double tile_lat, double tile_lon, double ground_m, const double eye[3], double near_lat,
+	double near_lon, float stands, float constants[CITY_PLACE_CONSTANTS]);
 // Whether any of a part of a tile's mesh may show in a view: false only if all of its box lies behind the eye,
 // or past one edge of what the view takes in. `place` is the tile's, as city_place makes it; forward, right and
 // up are the view's unit vectors, and the tangents those of half the angle it takes in across and down.

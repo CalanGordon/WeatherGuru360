@@ -227,18 +227,6 @@ float terrain_height(Terrain *terrain, double lat, double lon, uint32_t zoom, ui
 	return height;
 }
 
-uint32_t terrain_grid(Terrain *terrain, uint32_t zoom, uint32_t x, uint32_t y, uint32_t side, float *heights)
-{
-	Sampler s = sampler(terrain, TERRAIN_ZOOM_MAX);
-	const double tiles = (double)(1u << zoom);
-	const double steps = side > 1 ? (double)(side - 1) : 1.0;
-	for (uint32_t j = 0; j < side; j++)
-		for (uint32_t i = 0; i < side; i++)
-			heights[j * side + i] =
-				sample(&s, ((double)x + (double)i / steps) / tiles, ((double)y + (double)j / steps) / tiles);
-	return s.coarsest;
-}
-
 // A 16-bit number of a relief, as a word holds it.
 static uint32_t steps_of(float value, float steps, int32_t least)
 {
@@ -306,6 +294,48 @@ void terrain_relief(Terrain *terrain, TileKey patch, uint32_t *words, TerrainPat
 		.high = high / (float)TERRAIN_EARTH_RADIUS_M,
 		.coarsest = s.coarsest,
 	};
+}
+
+uint32_t terrain_ground(Terrain *terrain, int64_t first_row, int64_t first_column, uint32_t rows, uint32_t columns,
+	float *heights)
+{
+	// As terrain_relief asks for a height and holds it, so the two agree to the last digit.
+	const TileKey finest = tile_key(TILE_Z_MAX, 0, 0);
+	const double cell = cell_of(finest);
+	Sampler s = sampler(terrain, terrain_zoom_for(finest));
+	for (uint32_t j = 0; j < rows; j++) {
+		const double y = down(PI / 2.0 - (double)(first_row + j) * cell);
+		for (uint32_t i = 0; i < columns; i++) {
+			const float height = sample(&s, across(-PI + (double)(first_column + i) * cell), y);
+			heights[j * columns + i] =
+				(float)(int16_t)steps_of(height, TERRAIN_HEIGHT_STEPS, 0) / TERRAIN_HEIGHT_STEPS;
+		}
+	}
+	return s.coarsest;
+}
+
+uint32_t terrain_ground_tiles(int64_t first_row, int64_t first_column, uint32_t rows, uint32_t columns,
+	TerrainKey *keys, uint32_t max)
+{
+	const TileKey finest = tile_key(TILE_Z_MAX, 0, 0);
+	const double cell = cell_of(finest);
+	const uint32_t zoom = terrain_zoom_for(finest);
+	const uint32_t tiles = 1u << zoom;
+	const uint32_t west = tile_of(across(-PI + (double)first_column * cell), zoom);
+	const uint32_t east = tile_of(across(-PI + (double)(first_column + columns - 1) * cell), zoom);
+	const uint32_t north = tile_of(down(PI / 2.0 - (double)first_row * cell), zoom);
+	const uint32_t south = tile_of(down(PI / 2.0 - (double)(first_row + rows - 1) * cell), zoom);
+	uint32_t count = 0;
+	for (uint32_t y = north; y <= south; y++) {
+		// Eastward, and round past 180 where the cells are either side of it.
+		for (uint32_t x = west;; x = (x + 1) % tiles) {
+			if (count < max)
+				keys[count++] = terrain_key(zoom, x, y);
+			if (x == east)
+				break;
+		}
+	}
+	return count;
 }
 
 void terrain_relief_vertex(const uint32_t *words, float *lift, float *slope_east, float *slope_north)

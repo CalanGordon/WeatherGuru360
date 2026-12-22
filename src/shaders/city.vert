@@ -2,7 +2,9 @@
 // The buildings of one tile (src/city.h): each vertex is a few metres east, north and up of the tile's middle, in
 // eighths of a metre, and the app gives where the middle is from the camera and which way east, north and up are
 // there. So, as with the ground (tile.vert), a position is a small step from a place near the camera, and stays
-// exact to the centimetre where a position on the whole sphere would not.
+// exact to the centimetre where a position on the whole sphere would not. The middle is on the land, and a
+// vertex's height is from the land's there; how high it is above its own building's ground comes besides, for
+// the building to rise by and its windows to be counted from.
 layout(location = 0) in vec4 a_place;
 layout(location = 2) in vec4 a_face;
 layout(location = 0) out vec4 v_look;
@@ -28,18 +30,29 @@ layout(push_constant) uniform Push {
 
 void main()
 {
+	// The four bytes come as 127ths. The second and third are the vertex's height above its building's ground, in
+	// eighths and 512 more: the low 7 bits, then the high 7. The last is the tint on a wall, and -1 less the tint
+	// on a roof.
+	float own = floor(a_face.y * 127.0 + 0.5) + floor(a_face.z * 127.0 + 0.5) * 128.0 - 512.0;
+	float tinted = a_face.w * 127.0;
+	float roof = step(tinted, -0.5);
 	vec2 from_near = a_place.xy - pc.near.xy;
 	float stands = pc.east.w * clamp(1.0 - (length(from_near) - pc.near.z) * pc.near.w, 0.0, 1.0);
 	float fallen = dot(a_place.xy, a_place.xy) * pc.up.w;
-	// What doesn't stand whole is so much under the ground, 3 m at the most, where the ground hides it: flat on the
-	// ground a roof would show through it in patches.
-	float height = a_place.z * stands - fallen - (1.0 - stands) * 24.0;
+	// What doesn't stand whole is so much under its building's ground, 12 m at the most (CITY_SINK_M), where the
+	// land hides it: flat on the ground a roof would show through it in patches.
+	float height = a_place.z - (1.0 - stands) * max(own + 96.0, 0.0) - fallen;
 	vec3 aside = pc.east.xyz * a_place.x + pc.north.xyz * a_place.y + pc.up.xyz * height;
 	vec3 from_eye = pc.centre.xyz + aside * pc.centre.w;
 	gl_Position = pc.ground_projection * vec4(from_eye, 1.0);
-	// Along the wall and up it in metres, at the height the building has when it stands whole, so its windows rise
-	// with it; the building's tint; and 1 on a roof, 0 on a wall.
-	v_look = vec4(a_place.w * pc.north.w, a_place.z * pc.north.w, a_face.w, a_face.z);
-	v_normal = pc.east.xyz * a_face.x + pc.north.xyz * a_face.y + pc.up.xyz * a_face.z;
+	// The first byte is the way out of a wall (city_turn_out in src/city.c): east goes from 1 to -1 as it goes
+	// from 0 to 127 or to -127, and north is what is left of 1, with its sign. city.frag makes a unit vector of it.
+	float out_east = 1.0 - 2.0 * abs(a_face.x);
+	float out_north = (1.0 - abs(out_east)) * (step(0.0, a_face.x) * 2.0 - 1.0);
+	vec3 out_of_wall = pc.east.xyz * out_east + pc.north.xyz * out_north;
+	// Along the wall and up it from the building's ground in metres, at the height the building has when it stands
+	// whole, so its windows rise with it; the building's tint; and 1 on a roof, 0 on a wall.
+	v_look = vec4(a_place.w * pc.north.w, own * pc.north.w, (abs(tinted) - roof) * (1.0 / 127.0), roof);
+	v_normal = mix(out_of_wall, pc.up.xyz, roof);
 	v_from_eye = from_eye;
 }
