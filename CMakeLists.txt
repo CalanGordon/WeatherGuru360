@@ -22,6 +22,7 @@ add_executable(app
 	src/app_log.c
 	src/assets.c
 	src/camera.c
+	src/files.c
 	src/forecast.c
 	src/globe.c
 	src/gzip.c

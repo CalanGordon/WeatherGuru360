@@ -3,8 +3,8 @@
 // drawn mirrored, a sun on the wrong side, a view with a hole in its tiles, a map that doesn't decode or a forecast
 // read the wrong way round stops the build and never reaches the console.
 //
-//   cc -std=gnu17 -isystem third_party/stb tests/host_test.c src/app_log.c src/camera.c src/forecast.c src/gzip.c
-//     src/image.c src/mesh.c src/sun.c src/tiles.c stb_impl.o -lm -pthread
+//   cc -std=gnu17 -isystem third_party/stb tests/host_test.c src/app_log.c src/camera.c src/files.c src/forecast.c
+//     src/gzip.c src/image.c src/mesh.c src/sun.c src/tiles.c stb_impl.o -lm -pthread
 // It reads the maps from assets/ and the samples from tests/, so it runs from the repository's root.
 
 #include <math.h>
@@ -14,9 +14,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "../src/app_log.h"
 #include "../src/camera.h"
+#include "../src/files.h"
 #include "../src/forecast.h"
 #include "../src/gzip.h"
 #include "../src/image.h"
@@ -916,6 +918,37 @@ static void check_forecast(void)
 		covers && ramp[drizzle] >> 24 == 0 && ramp[drizzle + 12] >> 24 > 0);
 }
 
+static void check_files(void)
+{
+	// Folders made here, under tests/, and taken away again at the end.
+	static const char folder[] = "tests/files_made/a/b";
+	static const char path[] = "tests/files_made/a/b/kept.bin";
+	static const uint8_t first[] = "what a thread fetched";
+	static const uint8_t second[] = "what it fetched three hours later, which is longer";
+	files_make_folders(folder);
+	files_make_folders(folder);
+	const bool kept = files_keep(path, first, sizeof first);
+	size_t size_bytes = 0;
+	size_t part_bytes = 0;
+	uint8_t *read = files_read(path, 64, &size_bytes);
+	check("files: a file kept in folders made for it reads back whole, and nothing is left of its .part",
+		kept && read && size_bytes == sizeof first && memcmp(read, first, sizeof first) == 0 &&
+			!files_read("tests/files_made/a/b/kept.bin.part", 64, &part_bytes));
+	free(read);
+	const bool again = files_keep(path, second, sizeof second);
+	read = files_read(path, 64, &size_bytes);
+	check("files: a file kept again takes the first one's place",
+		again && read && size_bytes == sizeof second && memcmp(read, second, sizeof second) == 0);
+	free(read);
+	check("files: a file larger than is asked for isn't read, nor one that isn't there, nor is one kept in no folder",
+		!files_read(path, 8, &size_bytes) && !files_read("tests/files_made/a/none.bin", 64, &size_bytes) &&
+			!files_keep("tests/files_made/none/kept.bin", first, sizeof first));
+	(void)remove(path);
+	(void)rmdir("tests/files_made/a/b");
+	(void)rmdir("tests/files_made/a");
+	(void)rmdir("tests/files_made");
+}
+
 int main(void)
 {
 	check_axes();
@@ -929,6 +962,7 @@ int main(void)
 	check_tile_plan();
 	check_pictures();
 	check_forecast();
+	check_files();
 	app_log_checks();
 	return failed ? 1 : 0;
 }

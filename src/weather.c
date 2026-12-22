@@ -6,16 +6,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <time.h>
 
 #include "app_log.h"
+#include "files.h"
 #include "http.h"
 #include "net.h"
 #include "threads.h"
 
 // The cache's folders, from the top, and a field's file in the last: an answer as the server sent it, unpacked.
-static const char *const cache_folders[] = { "game:/cache", "game:/cache/wx" };
+static const char CACHE_FOLDER[] = "game:/cache/wx";
 static const char CACHE_FILE_FORMAT[] = "game:/cache/wx/%s.dods";
 
 enum {
@@ -91,50 +91,13 @@ static double seconds_now(void)
 	return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
 }
 
-// A whole file, from malloc, or NULL.
-static uint8_t *read_file(const char *path, size_t *size_bytes)
-{
-	FILE *const file = fopen(path, "rb");
-	if (!file)
-		return NULL;
-	uint8_t *bytes = NULL;
-	if (fseek(file, 0, SEEK_END) == 0) {
-		const long size = ftell(file);
-		if (size > 0 && size <= FILE_MAX_BYTES && fseek(file, 0, SEEK_SET) == 0) {
-			bytes = malloc((size_t)size);
-			if (bytes && fread(bytes, 1, (size_t)size, file) != (size_t)size) {
-				free(bytes);
-				bytes = NULL;
-			}
-			*size_bytes = (size_t)size;
-		}
-	}
-	fclose(file);
-	return bytes;
-}
-
-// Keeps a field's answer in the cache: written under another name, then renamed over the last one, so a file cut
-// short is never read as a field.
+// Keeps a field's answer in the cache, over the last one.
 static void keep_file(ForecastField field, const uint8_t *bytes, size_t size_bytes)
 {
-	// A folder already there fails, which is as good.
-	for (uint32_t i = 0; i < sizeof cache_folders / sizeof cache_folders[0]; i++)
-		(void)mkdir(cache_folders[i], 0777);
 	char path[PATH_MAX_BYTES];
-	// The path and ".part".
-	char part[PATH_MAX_BYTES + 8];
 	(void)snprintf(path, sizeof path, CACHE_FILE_FORMAT, forecast_variable(field));
-	(void)snprintf(part, sizeof part, "%s.part", path);
-	FILE *const file = fopen(part, "wb");
-	bool kept = file != NULL;
-	if (file) {
-		kept = fwrite(bytes, 1, size_bytes, file) == size_bytes;
-		kept = fclose(file) == 0 && kept;
-		kept = kept && rename(part, path) == 0;
-		if (!kept)
-			(void)remove(part);
-	}
-	if (!kept)
+	files_make_folders(CACHE_FOLDER);
+	if (!files_keep(path, bytes, size_bytes))
 		app_log("forecast: %s wasn't kept in the cache", path);
 }
 
@@ -268,7 +231,7 @@ static void load_cached(ForecastField field)
 	char path[PATH_MAX_BYTES];
 	(void)snprintf(path, sizeof path, CACHE_FILE_FORMAT, forecast_variable(field));
 	size_t size_bytes = 0;
-	uint8_t *const bytes = read_file(path, &size_bytes);
+	uint8_t *const bytes = files_read(path, FILE_MAX_BYTES, &size_bytes);
 	if (!bytes)
 		return;
 	ForecastGrid grid;

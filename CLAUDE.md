@@ -59,6 +59,8 @@ The graphics are the point of it.
 - `src/tiles.c`: the ground as a quadtree of tiles, with no xsdk call in it: which tiles a view needs, the patch of
   sphere each is drawn as, which are held as textures, and what a patch shows until its own arrives.
   `src/tile_loader.c` fetches them on four threads, from `cache/s2/` beside the `.xex` or from EOX.
+  `src/files.c` reads and keeps the files of both caches, and asks whether one is there before it opens it,
+  as xsdk logs every open that fails.
 - `src/http.c`: libcurl for every thread that asks the network anything. `src/net.c`: a thread that asks the time
   over plain HTTP and fetches the clouds over HTTPS, so no frame waits for the network. `src/threads.c` puts each
   thread on a core. `src/image.c` decodes pictures with stb (`third_party/stb`).

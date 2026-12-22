@@ -4,11 +4,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <time.h>
 
 #include "app_log.h"
+#include "files.h"
 #include "http.h"
 #include "threads.h"
 
@@ -31,7 +31,6 @@ enum {
 	FREE_LEAST_MB = 1024,
 	FREE_CHECK_EVERY = 128,
 	FAILURES_LOGGED = 12,
-	PATH_MAX_BYTES = TILE_NAME_MAX + 8,
 };
 
 typedef enum {
@@ -92,28 +91,6 @@ static TileKey next_wanted(uint32_t worker)
 	return TILE_NONE;
 }
 
-// A whole file, from malloc, or NULL.
-static uint8_t *read_file(const char *path, size_t *size_bytes)
-{
-	FILE *const file = fopen(path, "rb");
-	if (!file)
-		return NULL;
-	uint8_t *bytes = NULL;
-	if (fseek(file, 0, SEEK_END) == 0) {
-		const long size = ftell(file);
-		if (size > 0 && size <= FILE_MAX_BYTES && fseek(file, 0, SEEK_SET) == 0) {
-			bytes = malloc((size_t)size);
-			if (bytes && fread(bytes, 1, (size_t)size, file) != (size_t)size) {
-				free(bytes);
-				bytes = NULL;
-			}
-			*size_bytes = (size_t)size;
-		}
-	}
-	fclose(file);
-	return bytes;
-}
-
 // Whether the drive still has room for the cache to grow.
 static bool drive_has_room(void)
 {
@@ -128,8 +105,7 @@ static bool drive_has_room(void)
 	return free_mb >= FREE_LEAST_MB;
 }
 
-// Keeps a tile's file in the cache: written under another name, then renamed, so a file cut short is never read as a
-// tile. `folder_of` names the folder this thread last made.
+// Keeps a tile's file in the cache, while the drive has room. `folder_of` names the folder this thread last made.
 static void keep_file(TileKey key, const char *path, const uint8_t *bytes, size_t size_bytes, TileKey *folder_of)
 {
 	pthread_mutex_lock(&lock);
@@ -147,26 +123,12 @@ static void keep_file(TileKey key, const char *path, const uint8_t *bytes, size_
 	const TileKey folder_key =
 		tile_key(tile_z(key), tile_row(key) / TILE_FOLDER_SIDE, tile_col(key) / TILE_FOLDER_SIDE);
 	if (*folder_of != folder_key) {
-		// Each folder of the path below the drive, from the top: one already there fails, which is as good.
 		char folder[TILE_NAME_MAX];
 		tile_cache_folder(key, folder);
-		char *at = strchr(folder, '/');
-		for (at = at ? strchr(at + 1, '/') : NULL; at; at = strchr(at + 1, '/')) {
-			*at = 0;
-			(void)mkdir(folder, 0777);
-			*at = '/';
-		}
-		(void)mkdir(folder, 0777);
+		files_make_folders(folder);
 		*folder_of = folder_key;
 	}
-	char part[PATH_MAX_BYTES];
-	(void)snprintf(part, sizeof part, "%s.part", path);
-	FILE *const file = fopen(part, "wb");
-	if (!file)
-		return;
-	const bool written = fwrite(bytes, 1, size_bytes, file) == size_bytes;
-	if (fclose(file) != 0 || !written || rename(part, path) != 0)
-		(void)remove(part);
+	(void)files_keep(path, bytes, size_bytes);
 }
 
 // A tile's picture from its file's bytes, with its smaller copies; false if they aren't a tile's.
@@ -193,7 +155,7 @@ static Outcome load(CURL **curl, TileKey key, TileKey *folder_of, TileLoaded *lo
 	char path[TILE_NAME_MAX];
 	tile_cache_path(key, path);
 	size_t size_bytes = 0;
-	uint8_t *bytes = read_file(path, &size_bytes);
+	uint8_t *bytes = files_read(path, FILE_MAX_BYTES, &size_bytes);
 	if (bytes) {
 		const bool decoded = decode(bytes, size_bytes, name, loaded);
 		free(bytes);
