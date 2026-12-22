@@ -49,13 +49,14 @@ enum {
 	// The hardware thread the night map is decoded on, while the drawing thread decodes the day map (threads.h).
 	DECODE_THREAD = 0,
 	// The clouds' check: the frames timed for each view, the level of the map whose texels, most of a degree, say
-	// what the map holds about a place, how many places it looks at each way from the middle one, the longitudes
-	// it chooses its view from, the pixel of the frame's corner it reads, and the cover, of 255, a covered place has
-	// at least and a clear one at most.
+	// what the map holds about a place, how many places it looks at each way from the middle one, the latitudes
+	// and the longitudes of each it chooses its view from, the pixel of the frame's corner it reads, and the cover,
+	// of 255, a covered place has at least and a clear one at most.
 	CHECK_TIMED_FRAMES = 4,
 	CHECK_MAP_LEVEL = 3,
 	CHECK_REACH = 6,
-	CHECK_LONGITUDES = 6,
+	CHECK_LATITUDES = 3,
+	CHECK_LONGITUDES = 12,
 	CHECK_CORNER = 4,
 	CHECK_COVERED = 128,
 	CHECK_LEFT_CLEAR = 40,
@@ -89,12 +90,14 @@ static const float CLOUDS_BUDGET_MS = 6.5f;
 static const float CLOUD_FADE_SECONDS = 2.5f;
 // The clouds' check looks from this far out, at places this far apart, and takes the map about each of them from
 // this far off it; a place counts as clear only if the map is no more than the value for clear sky, and as
-// thick with cloud from this value up, three quarters of the way from clear to full. The frames it times from
-// inside the layer are from this height, tipped this far up.
+// thick with cloud from this value up, over half the way from clear to full, where the shader draws a cover of
+// nine tenths straight down. Its views are from over latitudes this far apart. The frames it times from inside
+// the layer are from this height, tipped this far up.
 static const float CHECK_ALTITUDE = 2.2f;
 static const float CHECK_STEP = 6.0f * APP_DEGREES;
 static const float CHECK_ABOUT = 1.5f * APP_DEGREES;
-static const float CHECK_THICK = 0.72f;
+static const float CHECK_THICK = 0.55f;
+static const float CHECK_LATITUDES_APART = 35.0f * APP_DEGREES;
 static const float CHECK_INSIDE_ALTITUDE = 0.002f;
 static const float CHECK_INSIDE_TILT = 70.0f * APP_DEGREES;
 // The air's glow.
@@ -993,19 +996,23 @@ bool globe_check_clouds(Globe *globe, const CloudsCube *clouds, time_t utc, Glob
 	const bool largest = globe->clouds_width == GLOBE_CLOUDS_WIDTH && globe->clouds_height == GLOBE_CLOUDS_HEIGHT;
 	if (!globe->clouds_tiles || !largest)
 		return false;
-	// Over the equator, at the longitude of a few with the most to judge by: both thick cloud and clear sky.
+	// From over the place, of a few round the equator and round each side's storms, with the most to judge by: both
+	// thick cloud and clear sky. Over the equator alone an hour's map can have next to no cloud that is thick all
+	// about a place, and the console's first map had one.
 	uint32_t most = 0;
-	for (uint32_t i = 0; i < CHECK_LONGITUDES; i++) {
-		const float lon = (float)i * (2.0f * APP_PI / CHECK_LONGITUDES) - APP_PI;
-		const uint32_t places = places_to_judge(clouds, 0.0f, lon);
+	for (uint32_t i = 0; i < CHECK_LATITUDES * CHECK_LONGITUDES; i++) {
+		const float lat = ((float)(i / CHECK_LONGITUDES) - (float)(CHECK_LATITUDES / 2)) * CHECK_LATITUDES_APART;
+		const float lon = (float)(i % CHECK_LONGITUDES) * (2.0f * APP_PI / CHECK_LONGITUDES) - APP_PI;
+		const uint32_t places = places_to_judge(clouds, lat, lon);
 		if (i == 0 || places > most) {
 			most = places;
+			found->lat = lat;
 			found->lon = lon;
 		}
 	}
 	const float aspect = (float)GLOBE_CLOUDS_WIDTH / GLOBE_CLOUDS_HEIGHT;
 	const Vec3 sun = sun_direction(utc);
-	Camera camera = { .lat = 0.0f, .lon = found->lon, .altitude = CHECK_ALTITUDE };
+	Camera camera = { .lat = found->lat, .lon = found->lon, .altitude = CHECK_ALTITUDE };
 	camera_update(&camera, aspect);
 	draw_clouds_frame(globe, &camera, sun, 1.0f);
 	const NTSTATUS status = xsdk_gpu_wait(xsdk_gpu_fence(), FENCE_TIMEOUT_MS);
@@ -1023,7 +1030,7 @@ bool globe_check_clouds(Globe *globe, const CloudsCube *clouds, time_t utc, Glob
 	const float middle = 1.0f + (layer.base + layer.top) / 2.0f;
 	for (int32_t north = -CHECK_REACH; north <= CHECK_REACH; north++) {
 		for (int32_t east = -CHECK_REACH; east <= CHECK_REACH; east++) {
-			const float lat = (float)north * CHECK_STEP;
+			const float lat = found->lat + (float)north * CHECK_STEP;
 			const float lon = found->lon + (float)east * CHECK_STEP;
 			const int32_t held = map_about(clouds, lat, lon);
 			float x = 0.0f;
@@ -1042,7 +1049,9 @@ bool globe_check_clouds(Globe *globe, const CloudsCube *clouds, time_t utc, Glob
 	}
 
 	found->far_ms = time_clouds(globe, &camera, sun);
-	Camera inside = { .lat = 0.0f, .lon = found->lon, .altitude = CHECK_INSIDE_ALTITUDE, .tilt = CHECK_INSIDE_TILT };
+	Camera inside = {
+		.lat = found->lat, .lon = found->lon, .altitude = CHECK_INSIDE_ALTITUDE, .tilt = CHECK_INSIDE_TILT,
+	};
 	camera_update(&inside, aspect);
 	found->near_ms = time_clouds(globe, &inside, sun);
 	found->fitted_ms = fmaxf(found->far_ms, found->near_ms);

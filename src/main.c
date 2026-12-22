@@ -105,6 +105,8 @@ static const float PLAY_RATE = 3.0f * 3600.0f;
 // A field of the forecast fades in and out over this long, and so do the clouds when B turns them off and on.
 static const float FIELD_FADE_SECONDS = 0.3f;
 static const float FRAME_SECONDS_MAX = 0.1f;
+// How often the log says how the app is doing.
+static const double STATUS_SECONDS = 15.0;
 // About 300 km and 25 km up.
 static const float low_shot_altitudes[LOW_SHOTS] = { 0.05f, 0.004f };
 
@@ -604,9 +606,10 @@ static void check_clouds(App *app, const CloudsCube *clouds)
 	GlobeCloudsCheck found;
 	const bool drawn = globe_check_clouds(&app->globe, clouds, shown_time(app), &found);
 	if (drawn) {
-		app_log("app: from over %.0f\xC2\xB0 east, the clouds' frame covers %u of %u places the map has thick with cloud and "
-			"leaves clear %u of %u it has clear; its corner, off the Earth, holds %u of 255",
-			(double)(found.lon / APP_DEGREES), (unsigned)found.thick_covered, (unsigned)found.thick,
+		app_log("app: from over %.0f\xC2\xB0 north, %.0f\xC2\xB0 east, the clouds' frame covers %u of %u places the map has "
+			"thick with cloud and leaves clear %u of %u it has clear; its corner, off the Earth, holds %u of 255",
+			(double)(found.lat / APP_DEGREES), (double)(found.lon / APP_DEGREES), (unsigned)found.thick_covered,
+			(unsigned)found.thick,
 			(unsigned)found.clear_left, (unsigned)found.clear, (unsigned)found.corner);
 		app_log("app: a frame's clouds take the GPU %.1f ms from far out and %.1f ms from inside them; their frame is "
 			"left %ux%u, where they take %.1f ms at most",
@@ -647,6 +650,9 @@ static void run(App *app)
 {
 	const float aspect = (float)app->width / (float)app->height;
 	double before = seconds_now();
+	const double started = before;
+	double status_at = before;
+	uint32_t status_frames = 0;
 	for (uint32_t frame = 0;; frame++) {
 		uint16_t buttons = 0;
 		const INPUT_GAMEPAD pad = read_pads(&buttons);
@@ -736,6 +742,17 @@ static void run(App *app)
 			app->city_triangles_most = city->triangles_drawn;
 		if (city->buildings_shown > app->city_buildings_most)
 			app->city_buildings_most = city->buildings_shown;
+		// Every so often the log says how the app is doing, so a run that ends without a word still says how far it
+		// got, and how fast it drew what.
+		status_frames++;
+		if (now - status_at >= STATUS_SECONDS) {
+			app_log("app: %.0f s in, %.1f frames a second from %.1f km up, with %u patches of ground and %u triangles of "
+				"buildings in %u tiles and %u blocks", now - started, (double)status_frames / (now - status_at),
+				(double)app->camera.height * EARTH_RADIUS_KM, (unsigned)app->globe.patch_count,
+				(unsigned)city->triangles_drawn, (unsigned)city->tiles_drawn, (unsigned)city->blocks_held);
+			status_at = now;
+			status_frames = 0;
+		}
 		if (app->hud && !checking)
 			draw_hud(app, utc);
 		// The resolve copies eDRAM into the front buffer, then clears eDRAM for the next frame.

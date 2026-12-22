@@ -123,12 +123,15 @@ void main()
 		float height = (length(place) - pc.shell.z) * pc.shell.w;
 		float blur = coarse * longer;
 		vec4 form = mix(pc.crisp, pc.soft, clamp(blur * SOFT_PER_LENGTH - SOFT_FROM, 0.0, 1.0));
-		vec3 at = place * pc.noise.x;
+		// A step too long to show the billows reads them all at one place, which the GPU has at hand: read at places
+		// many texels apart, as from far out, they took it five times as long a pixel as from inside the layer.
+		float fine = clamp(SHOWS_ALL - blur * SHOWS_PER_LENGTH, 0.0, 1.0);
+		vec3 at = place * (pc.noise.x * step(0.001, fine));
 		float billow = texture(u_noise, at).r;
 		float sunward = texture(u_noise, at + pc.shade.xyz).r;
 		// The noise shapes the cloud the map has, and makes none where the map has none.
 		float mapped = cover_at(place, level);
-		float shows = clamp(SHOWS_ALL - blur * SHOWS_PER_LENGTH, 0.0, 1.0) * clamp(mapped * 4.0, 0.0, 1.0) * pc.noise.y;
+		float shows = fine * clamp(mapped * 4.0, 0.0, 1.0) * pc.noise.y;
 		float shape = mapped + (billow - 0.5) * shows;
 		// How far inside the cloud's surface the place is: the more the map holds, the higher the cloud stands.
 		float deep = shape - form.x - form.y * height;

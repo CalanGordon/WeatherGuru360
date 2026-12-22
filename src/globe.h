@@ -151,9 +151,10 @@ void globe_draw_clouds(const Globe *globe, const Camera *camera, const GlobeFram
 void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame);
 // Takes a new map of the clouds, on a cube. Drawing thread; it waits for the GPU to finish with the old one.
 bool globe_set_clouds(Globe *globe, const CloudsCube *clouds);
-// What globe_check_clouds found of the clouds drawn from far out over the equator.
+// What globe_check_clouds found of the clouds drawn from far out.
 typedef struct {
-	// The longitude it looked from over, radians.
+	// The latitude and longitude it looked from over, radians.
+	float lat;
 	float lon;
 	// The places looked at where the map is thick with cloud all about, and how many of them the frame covers;
 	// those where the map is clear all about, and how many of them the frame leaves clear.
@@ -172,7 +173,7 @@ typedef struct {
 	uint32_t height;
 	float fitted_ms;
 } GlobeCloudsCheck;
-// Draws the clouds, all of them showing, from far out over the equator, where the map has both thick cloud and
+// Draws the clouds, all of them showing, from far out over a place about which the map has both thick cloud and
 // clear sky, and reads their frame back against the map; then times a few frames of them, and makes their frame
 // smaller if they take too long. Once, while the frame is at its largest size. Drawing thread,
 // between frames: it waits for the GPU several times. False, with the reason logged, if the frame can't be

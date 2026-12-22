@@ -202,7 +202,9 @@ emulator in the loop, and Xenia has no display controller and gets much else wro
 - **The user launches the app** from Aurora and says what the screen shows. Ask for a run when a change needs the
   console to settle it, and say what they should see and do.
 - **The log is how you see it.** After the user leaves the app, `mac/log.sh` prints it. xsdk writes the first and
-  last lines; a log without `exit: status <n>` at its end hung or crashed where it stops.
+  last lines; a log without `exit: status <n>` at its end hung or crashed where it stops, or the app was left
+  by the Guide or the power button. The app adds a line every 15 seconds, `app: <n> s in, ...`, with the frame
+  rate, the camera's height and what it drew, so such a log still says how long the run was and how it went.
 - **Screenshots are how you see the picture.** The app writes a frame as `shot_<n>.jpg` beside the `.xex` when Y is
   pressed, and by itself a few seconds after it starts, after the clouds arrive, the first time the ground is
   sharp from under 300 km and from under 25 km, the first time each field of the forecast shows, and the
