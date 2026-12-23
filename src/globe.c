@@ -250,8 +250,8 @@ static void make_borders(Globe *globe)
 		atlas_ribbon_indices(indices, ATLAS_DRAW_RIBBONS);
 		write_gpu(globe->line_memory, vertices, vertices_bytes);
 		write_gpu(globe->line_memory + vertices_bytes / 4, indices, LINE_INDICES_BYTES);
-		app_log("globe: the borders are %u ribbons in %u KB, and %u places have names", (unsigned)atlas->ribbon_count,
-			(unsigned)((vertices_bytes + LINE_INDICES_BYTES) / 1024), (unsigned)atlas->place_count);
+		app_log("globe: the borders are %u ribbons, %u of them the finest, in %u KB, and %u places have names",
+			(unsigned)atlas->ribbon_count, (unsigned)(atlas->level_first[1] - atlas->level_first[0]),
 	} else {
 		app_log("globe: no memory for the borders' %u ribbons", (unsigned)atlas->ribbon_count);
 		if (globe->line_memory)
@@ -907,9 +907,10 @@ static void draw_borders(const Globe *globe, const Camera *camera, const GlobeFr
 	xsdk_built_shader_set_literals(&line_frag);
 	xsdk_gpu_set_vertex_constants(LINE_VERT_PUSH, vertex_constants, LINE_VERT_PUSH_REGISTERS);
 	const uint32_t indices = xsdk_gpu_address(globe->line_memory) + atlas->ribbon_count * ATLAS_RIBBON_BYTES;
-	// The borders both sides agree on, then the others, fainter.
-	const uint32_t ends[ATLAS_LINE_KINDS] = { atlas->agreed_ribbons, atlas->ribbon_count };
-	uint32_t ribbon = 0;
+	// The level of detail for this height: its borders both sides agree on, then the others, fainter.
+	const uint32_t level = atlas_level(camera->clear);
+	uint32_t ribbon = atlas->level_first[level];
+	const uint32_t ends[ATLAS_LINE_KINDS] = { ribbon + atlas->level_agreed[level], atlas->level_first[level + 1] };
 	for (uint32_t kind = 0; kind < ATLAS_LINE_KINDS; kind++) {
 		float pixel_constants[ATLAS_PIXEL_CONSTANTS];
 		atlas_pixel_constants(kind, shown, pixel_constants);

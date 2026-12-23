@@ -128,14 +128,26 @@ bool atlas_open(Atlas *atlas, const void *file, size_t size_bytes)
 	const uint8_t *const bytes = file;
 	if (size_bytes < ATLAS_HEADER_BYTES || memcmp(bytes, ATLAS_MAGIC, 4) != 0)
 		return false;
-	const uint32_t line_count = get_u32(bytes + 4);
-	const uint32_t agreed = get_u32(bytes + 8);
-	const uint32_t point_count = get_u32(bytes + 12);
-	const uint32_t place_count = get_u32(bytes + 16);
-	const uint32_t names_bytes = get_u32(bytes + 20);
+	uint32_t level_lines[ATLAS_LEVELS];
+	uint32_t level_agreed_lines[ATLAS_LEVELS];
+	uint64_t lines_in_all = 0;
+	for (uint32_t level = 0; level < ATLAS_LEVELS; level++) {
+		level_lines[level] = get_u32(bytes + 4 + level * 8);
+		level_agreed_lines[level] = get_u32(bytes + 8 + level * 8);
+		if (level_agreed_lines[level] > level_lines[level])
+			return false;
+		lines_in_all += level_lines[level];
+	}
+	if (lines_in_all > UINT32_MAX / ATLAS_LINE_BYTES)
+		return false;
+	const uint32_t line_count = (uint32_t)lines_in_all;
+	const uint8_t *const counts = bytes + 4 + ATLAS_LEVELS * 8;
+	const uint32_t point_count = get_u32(counts);
+	const uint32_t place_count = get_u32(counts + 4);
+	const uint32_t names_bytes = get_u32(counts + 8);
 	const uint64_t size = ATLAS_HEADER_BYTES + (uint64_t)line_count * ATLAS_LINE_BYTES +
 		(uint64_t)point_count * ATLAS_POINT_BYTES + (uint64_t)place_count * ATLAS_PLACE_BYTES + names_bytes;
-	if (size != size_bytes || agreed > line_count || place_count > UINT16_MAX || names_bytes == 0)
+	if (size != size_bytes || place_count > UINT16_MAX || names_bytes == 0)
 		return false;
 	atlas->lines = bytes + ATLAS_HEADER_BYTES;
 	atlas->points = atlas->lines + (size_t)line_count * ATLAS_LINE_BYTES;
@@ -146,22 +158,27 @@ bool atlas_open(Atlas *atlas, const void *file, size_t size_bytes)
 		return false;
 	// Each line's corners are in the file, two or more of them.
 	uint32_t ribbons = 0;
-	uint32_t agreed_ribbons = 0;
-	for (uint32_t i = 0; i < line_count; i++) {
-		const uint32_t first = get_u32(atlas->lines + (size_t)i * ATLAS_LINE_BYTES);
-		const uint32_t count = get_u32(atlas->lines + (size_t)i * ATLAS_LINE_BYTES + 4);
-		if (count < 2 || first > point_count || count > point_count - first)
-			return false;
-		ribbons += count - 1;
-		if (i < agreed)
-			agreed_ribbons += count - 1;
+	uint32_t line = 0;
+	for (uint32_t level = 0; level < ATLAS_LEVELS; level++) {
+		atlas->level_first[level] = ribbons;
+		for (uint32_t i = 0; i < level_lines[level]; i++, line++) {
+			const uint32_t first = get_u32(atlas->lines + (size_t)line * ATLAS_LINE_BYTES);
+			const uint32_t count = get_u32(atlas->lines + (size_t)line * ATLAS_LINE_BYTES + 4);
+			if (count < 2 || first > point_count || count > point_count - first) {
+				memset(atlas, 0, sizeof *atlas);
+				return false;
+			}
+			ribbons += count - 1;
+			if (i < level_agreed_lines[level])
+				atlas->level_agreed[level] += count - 1;
+		}
 	}
+	atlas->level_first[ATLAS_LEVELS] = ribbons;
 	atlas->line_count = line_count;
 	atlas->point_count = point_count;
 	atlas->place_count = place_count;
 	atlas->names_bytes = names_bytes;
 	atlas->ribbon_count = ribbons;
-	atlas->agreed_ribbons = agreed_ribbons;
 	atlas->entries = malloc((size_t)(place_count ? place_count : 1) * sizeof *atlas->entries);
 	if (!atlas->entries) {
 		memset(atlas, 0, sizeof *atlas);
@@ -273,6 +290,14 @@ void atlas_pixel_constants(uint32_t line_kind, float shown, float constants[ATLA
 float atlas_ribbon_half_width(void)
 {
 	return LINE_HALF_WIDTH;
+}
+
+uint32_t atlas_level(float clear)
+{
+	// A level's lines are good to under a pixel of a frame 720 high from its height up.
+	const float fine_under = (float)(1500000.0 / EARTH_M);
+	const float coarse_over = (float)(10000000.0 / EARTH_M);
+	return clear < fine_under ? 0 : clear < coarse_over ? 1 : 2;
 }
 
 float atlas_borders_shown(float clear)

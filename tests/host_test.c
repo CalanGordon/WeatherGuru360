@@ -2285,11 +2285,18 @@ static void check_atlas(void)
 		free(file);
 		return;
 	}
-	printf("atlas: %u lines in %u ribbons, %u of them of agreed borders, and %u places\n", (unsigned)atlas.line_count,
-		(unsigned)atlas.ribbon_count, (unsigned)atlas.agreed_ribbons, (unsigned)atlas.place_count);
-	check("atlas: it has the world's borders, most of them agreed, and thousands of places",
-		atlas.ribbon_count > 20000 && atlas.ribbon_count < 120000 && atlas.agreed_ribbons > atlas.ribbon_count / 2 &&
-		atlas.agreed_ribbons < atlas.ribbon_count && atlas.place_count > 8000);
+	const uint32_t fine = atlas.level_first[1] - atlas.level_first[0];
+	const uint32_t middling = atlas.level_first[2] - atlas.level_first[1];
+	const uint32_t coarse = atlas.level_first[3] - atlas.level_first[2];
+	printf("atlas: %u lines in %u ribbons: %u, %u and %u by the level of detail, %u, %u and %u of them of agreed "
+		"borders; and %u places\n", (unsigned)atlas.line_count, (unsigned)atlas.ribbon_count, (unsigned)fine,
+		(unsigned)middling, (unsigned)coarse, (unsigned)atlas.level_agreed[0], (unsigned)atlas.level_agreed[1],
+		(unsigned)atlas.level_agreed[2], (unsigned)atlas.place_count);
+	check("atlas: it has the world's borders at three levels of detail, most of each agreed, and thousands of places",
+		fine > 20000 && fine < 150000 && middling > 2000 && middling < fine / 2 && coarse > 300 &&
+		coarse < middling / 2 && atlas.level_agreed[0] > fine / 2 && atlas.level_agreed[0] < fine &&
+		atlas.level_agreed[1] > middling / 2 && atlas.level_agreed[2] > coarse / 2 &&
+		atlas.ribbon_count == fine + middling + coarse && atlas.place_count > 8000);
 
 	// A file cut short, and one with a line that runs past its corners, are refused.
 	Atlas broken;
@@ -2310,6 +2317,7 @@ static void check_atlas(void)
 		malloc((size_t)atlas.ribbon_count * ATLAS_RIBBON_BYTES);
 	bool ribbons_right = vertices != NULL;
 	double longest = 0.0;
+	double longest_coarse = 0.0;
 	if (vertices) {
 		atlas_ribbons(&atlas, vertices);
 		for (uint32_t ribbon = 0; ribbon < atlas.ribbon_count && ribbons_right; ribbon++) {
@@ -2326,14 +2334,16 @@ static void check_atlas(void)
 				(double)first[5] * first[5]);
 			const double apart = sqrt(pow((double)first[3] - first[0], 2.0) + pow((double)first[4] - first[1], 2.0) +
 				pow((double)first[5] - first[2], 2.0));
-			longest = fmax(longest, apart);
+			if (ribbon < fine)
+				longest = fmax(longest, apart);
+			longest_coarse = fmax(longest_coarse, apart);
 			ribbons_right = ribbons_right && fabs(from - 1.0) < 1e-6 && fabs(to - 1.0) < 1e-6 && apart > 0.0;
 		}
 		free(vertices);
 	}
-	printf("atlas: the longest ribbon is %.0f km\n", longest * 6371.0);
-	check("atlas: each ribbon has its line's two ends on the sphere, under 110 km apart, and its four corners",
-		ribbons_right && longest < 0.017);
+	printf("atlas: the longest ribbon is %.0f km, of the finest %.0f km\n", longest_coarse * 6371.0, longest * 6371.0);
+	check("atlas: each ribbon has its line's two ends on the sphere, apart, and its four corners; the finest are "
+		"under 110 km long", ribbons_right && longest < 0.017 && longest_coarse < 0.16);
 	uint16_t indices[2 * ATLAS_RIBBON_INDICES];
 	atlas_ribbon_indices(indices, 2);
 	static const uint16_t TWO[2 * ATLAS_RIBBON_INDICES] = { 0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7 };
@@ -2461,6 +2471,9 @@ static void check_atlas(void)
 		printf("atlas: over Mont Blanc: %s\n", blanc->text);
 	check("atlas: Mont Blanc is named with its height", blanc && blanc->kind == ATLAS_PEAK && strstr(blanc->text, " m"));
 
+	check("atlas: the finest borders are drawn from under 1,500 km and the coarsest from over 10,000 km",
+		atlas_level(0.0f) == 0 && atlas_level(0.2f) == 0 && atlas_level(0.3f) == 1 && atlas_level(1.5f) == 1 &&
+		atlas_level(1.6f) == 2 && atlas_level(4.0f) == 2);
 	check("atlas: the borders show from 6 km up and not from under 1.5 km", atlas_borders_shown(0.001f) == 1.0f &&
 		atlas_borders_shown(1000.0f / 6371000.0f) == 0.0f && atlas_borders_shown(3500.0f / 6371000.0f) > 0.2f &&
 		atlas_borders_shown(3500.0f / 6371000.0f) < 0.8f);

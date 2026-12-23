@@ -3,8 +3,9 @@
 // (tools/atlas.c), which is built into the .xex. Here it is read where it lies; the borders are made into ribbons
 // for src/shaders/line.vert; and for a view, the names that fit on its screen are chosen. No xsdk call in it.
 //
-// The file, big-endian: "WGA1"; how many lines, how many of those are borders both sides agree on (they come
-// first), how many corners, how many places and how many bytes of names; each line's first corner and its count;
+// The file, big-endian: "WGA2"; for each of the borders' three levels of detail, the finest first, how many lines
+// it has and how many of those are borders both sides agree on (they come first); how many corners, how many
+// places and how many bytes of names; each line's first corner and its count, a level after another;
 // each corner's longitude and latitude in units of 1e-7 degrees; each place's longitude, latitude, name's offset,
 // and a word of its kind, its rank and a number of its own; then the names, UTF-8, a 0 after each.
 
@@ -17,7 +18,7 @@
 
 #include "camera.h"
 
-#define ATLAS_MAGIC "WGA1"
+#define ATLAS_MAGIC "WGA2"
 
 enum {
 	ATLAS_LINE_AGREED,
@@ -39,7 +40,10 @@ enum {
 };
 
 enum {
-	ATLAS_HEADER_BYTES = 24,
+	// The borders are kept three times over, each good to a pixel from a range of heights: to 150 m, to 1.5 km
+	// and to 12 km. From far out the finest would be tens of thousands of ribbons under a pixel long.
+	ATLAS_LEVELS = 3,
+	ATLAS_HEADER_BYTES = 4 + ATLAS_LEVELS * 8 + 12,
 	ATLAS_LINE_BYTES = 8,
 	ATLAS_POINT_BYTES = 8,
 	ATLAS_PLACE_BYTES = 16,
@@ -79,9 +83,11 @@ typedef struct {
 	uint32_t point_count;
 	uint32_t place_count;
 	uint32_t names_bytes;
-	// A ribbon for each two corners running of a line, the agreed borders' first.
+	// A ribbon for each two corners running of a line: how many in all, the first of each level with the end of
+	// the last after them, and how many of a level are of agreed borders, which come first in it.
 	uint32_t ribbon_count;
-	uint32_t agreed_ribbons;
+	uint32_t level_first[ATLAS_LEVELS + 1];
+	uint32_t level_agreed[ATLAS_LEVELS];
 	// The places, the most worth naming first: from malloc.
 	AtlasEntry *entries;
 } Atlas;
@@ -136,7 +142,7 @@ void atlas_towards(double lon, double lat, double towards[3]);
 void atlas_squash(double towards[3]);
 // What line.vert takes to do as atlas_squash does: what the polar axis is shortened by, and the series after it.
 void atlas_squash_series(bool squashed, float series[4]);
-// The vertices of every ribbon, ribbon_count * ATLAS_RIBBON_VERTICES of them, the agreed borders' first.
+// The vertices of every ribbon, ribbon_count * ATLAS_RIBBON_VERTICES of them, a level after another.
 void atlas_ribbons(const Atlas *atlas, float (*vertices)[ATLAS_VERTEX_FLOATS]);
 // The colour a name of a kind is written in, as 0xAARRGGBB.
 uint32_t atlas_label_argb(uint8_t kind);
@@ -154,6 +160,9 @@ void atlas_ribbon_indices(uint16_t *indices, uint32_t count);
 // up to `room`, and how many.
 uint32_t atlas_labels(const Atlas *atlas, const Camera *camera, const AtlasView *view, AtlasLabel *labels,
 	uint32_t room);
+// The level of the borders to draw from a height above the land, in Earth radii: the finest under 1,500 km,
+// the coarsest over 10,000 km.
+uint32_t atlas_level(float clear);
 // How much of the borders shows from a height above the land, in Earth radii: all from 6 km, none under 1.5 km,
 // where a line good to a few hundred metres would lie through the wrong street.
 float atlas_borders_shown(float clear);

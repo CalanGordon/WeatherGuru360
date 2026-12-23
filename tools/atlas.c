@@ -18,7 +18,7 @@
 #include "../src/json.h"
 
 enum {
-	LINES_MAX = 1 << 16,
+	LINES_MAX = 1 << 18,
 	POINTS_MAX = 400000,
 	PLACES_MAX = 16384,
 	NAMES_MAX = 1 << 20,
@@ -26,9 +26,10 @@ enum {
 	PATH_MAX_BYTES = 1024,
 };
 
-// A corner is dropped if it lies within this of the straight line between the corners kept on either side:
-// 150 m, in Earth radii. And how far apart the points put into a line before that are, in degrees.
-static const double THIN_RADII = 150.0 / 6371000.0;
+// A corner is dropped from a level of the borders if it lies within this of the straight line between the
+// corners kept on either side: 150 m, 1.5 km and 12 km, in Earth radii (src/atlas.h has what the levels are
+// for). And how far apart the points put into a line before that are, in degrees.
+static const double THIN_RADII[ATLAS_LEVELS] = { 150.0 / 6371000.0, 1500.0 / 6371000.0, 12000.0 / 6371000.0 };
 static const double STEP_DEGREES = 0.25;
 
 typedef struct {
@@ -42,6 +43,7 @@ typedef struct {
 	uint32_t first;
 	uint32_t count;
 	uint32_t kind;
+	uint32_t level;
 } Line;
 
 typedef struct {
@@ -58,7 +60,7 @@ static uint32_t line_count;
 static Point points[POINTS_MAX];
 static uint32_t point_count;
 static Point line_points[POINTS_MAX];
-static bool line_keeps[POINTS_MAX];
+static double line_off[POINTS_MAX];
 static Place places[PLACES_MAX];
 static uint32_t place_count;
 static char names[NAMES_MAX];
@@ -199,8 +201,10 @@ static double off_line(const Point *point, const Point *from, const Point *to)
 	return sqrt(off);
 }
 
-// Douglas and Peucker's thinning of line_points[first..last], whose ends are kept.
-static void thin(uint32_t first, uint32_t last)
+// Douglas and Peucker's thinning of line_points[first..last], whose ends are kept: for each point between them,
+// how far off the line it would be were it left out, or less where a point chosen before it was nearer. So the
+// points further off than a level's limit are that level's corners, and a coarser level's are among a finer's.
+static void thin(uint32_t first, uint32_t last, double under)
 {
 	double furthest = 0.0;
 	uint32_t at = first;
@@ -211,11 +215,12 @@ static void thin(uint32_t first, uint32_t last)
 			at = i;
 		}
 	}
-	if (furthest <= THIN_RADII)
+	if (furthest <= THIN_RADII[0])
 		return;
-	line_keeps[at] = true;
-	thin(first, at);
-	thin(at, last);
+	const double off = fmin(furthest, under);
+	line_off[at] = off;
+	thin(first, at, off);
+	thin(at, last, off);
 }
 
 static void push_point(double lon, double lat)
@@ -225,28 +230,45 @@ static void push_point(double lon, double lat)
 	line_points[line_length++] = point_at(lon, lat);
 }
 
-// The line gathered in line_points, thinned and added to the lines.
+// The line gathered in line_points, thinned and added to each level's lines. A level past the finest has no line
+// shorter than what it is good to: from where it is drawn, that is under a pixel.
 static void end_line(uint32_t kind)
 {
 	const uint32_t count = line_length;
 	line_length = 0;
 	if (count < 2)
 		return;
-	memset(line_keeps, 0, count);
-	line_keeps[0] = true;
-	line_keeps[count - 1] = true;
-	thin(0, count - 1);
-	if (line_count == LINES_MAX)
-		fail("too many borders", NULL);
-	Line *const line = &lines[line_count++];
-	*line = (Line){ .first = point_count, .kind = kind };
-	for (uint32_t i = 0; i < count; i++) {
-		if (!line_keeps[i])
+	for (uint32_t i = 0; i < count; i++)
+		line_off[i] = 0.0;
+	line_off[0] = INFINITY;
+	line_off[count - 1] = INFINITY;
+	thin(0, count - 1, INFINITY);
+	for (uint32_t level = 0; level < ATLAS_LEVELS; level++) {
+		double length = 0.0;
+		uint32_t before = 0;
+		for (uint32_t i = 1; i < count; i++) {
+			if (line_off[i] <= THIN_RADII[level])
+				continue;
+			double step = 0.0;
+			for (int axis = 0; axis < 3; axis++)
+				step += pow(line_points[i].at[axis] - line_points[before].at[axis], 2.0);
+			length += sqrt(step);
+			before = i;
+		}
+		if (length <= (level ? THIN_RADII[level] : 0.0))
 			continue;
-		if (point_count == POINTS_MAX)
-			fail("the borders have too many points", NULL);
-		points[point_count++] = line_points[i];
-		line->count++;
+		if (line_count == LINES_MAX)
+			fail("too many borders", NULL);
+		Line *const line = &lines[line_count++];
+		*line = (Line){ .first = point_count, .kind = kind, .level = level };
+		for (uint32_t i = 0; i < count; i++) {
+			if (line_off[i] <= THIN_RADII[level])
+				continue;
+			if (point_count == POINTS_MAX)
+				fail("the borders have too many points", NULL);
+			points[point_count++] = line_points[i];
+			line->count++;
+		}
 	}
 }
 
@@ -451,17 +473,23 @@ int main(int argc, char **argv)
 	if (argc != 3)
 		fail("usage: atlas <folder of Natural Earth's .geojson files> <atlas.bin>", NULL);
 	read_borders(argv[1]);
-	// The agreed borders first, as the app draws the two kinds apart.
+	// A level after another, and in each the agreed borders first, as the app draws the two kinds apart.
 	static Line sorted[LINES_MAX];
 	uint32_t sorted_count = 0;
-	uint32_t agreed = 0;
-	for (uint32_t kind = 0; kind < ATLAS_LINE_KINDS; kind++) {
-		for (uint32_t i = 0; i < line_count; i++) {
-			if (lines[i].kind == kind)
+	uint32_t level_lines[ATLAS_LEVELS] = { 0 };
+	uint32_t level_agreed[ATLAS_LEVELS] = { 0 };
+	uint32_t level_corners[ATLAS_LEVELS] = { 0 };
+	for (uint32_t level = 0; level < ATLAS_LEVELS; level++) {
+		for (uint32_t kind = 0; kind < ATLAS_LINE_KINDS; kind++) {
+			for (uint32_t i = 0; i < line_count; i++) {
+				if (lines[i].level != level || lines[i].kind != kind)
+					continue;
 				sorted[sorted_count++] = lines[i];
+				level_lines[level]++;
+				level_agreed[level] += kind == ATLAS_LINE_AGREED;
+				level_corners[level] += lines[i].count;
+			}
 		}
-		if (kind == ATLAS_LINE_AGREED)
-			agreed = sorted_count;
 	}
 	read_countries(argv[1]);
 	const uint32_t countries = place_count;
@@ -479,8 +507,10 @@ int main(int argc, char **argv)
 		fail("can't write", argv[2]);
 	if (fwrite(ATLAS_MAGIC, 1, 4, file) != 4)
 		fail("can't write the atlas", NULL);
-	put_u32(file, line_count);
-	put_u32(file, agreed);
+	for (uint32_t level = 0; level < ATLAS_LEVELS; level++) {
+		put_u32(file, level_lines[level]);
+		put_u32(file, level_agreed[level]);
+	}
 	put_u32(file, point_count);
 	put_u32(file, place_count);
 	put_u32(file, names_bytes);
@@ -500,9 +530,12 @@ int main(int argc, char **argv)
 	}
 	if (fwrite(names, 1, names_bytes, file) != names_bytes || fclose(file) != 0)
 		fail("can't write the atlas", NULL);
-	printf("atlas: %u borders, %u of them agreed, of %u corners kept from %u; %u countries, %u towns, %u airports "
-		"and %u peaks, their names in %u bytes\n", (unsigned)line_count, (unsigned)agreed, (unsigned)point_count,
-		(unsigned)points_read, (unsigned)countries, (unsigned)towns, (unsigned)airports, (unsigned)peaks,
-		(unsigned)names_bytes);
+	for (uint32_t level = 0; level < ATLAS_LEVELS; level++)
+		printf("atlas: the borders good to %.0f m are %u lines, %u of them agreed, of %u corners\n",
+			THIN_RADII[level] * 6371000.0, (unsigned)level_lines[level], (unsigned)level_agreed[level],
+			(unsigned)level_corners[level]);
+	printf("atlas: %u points of borders were read; %u countries, %u towns, %u airports and %u peaks, their names "
+		"in %u bytes\n", (unsigned)points_read, (unsigned)countries, (unsigned)towns, (unsigned)airports,
+		(unsigned)peaks, (unsigned)names_bytes);
 	return 0;
 }
