@@ -649,7 +649,7 @@ static void mark(Choice *choice)
 			deep[i] = 0;
 		} else {
 			kind[i] = kind[cover];
-			deep[i] = (uint8_t)(deep[cover] < EARTH_MARK_DEEP ? deep[cover] + 1 : EARTH_MARK_DEEP);
+			deep[i] = (uint8_t)(deep[cover] < EARTH_MARK_DEEP ? deep[cover] + 1 : (int)EARTH_MARK_DEEP);
 			// A finer tile of the last depth still has a mark over its stand-in's.
 			if (!chosen->standing[i] && deep[cover] == EARTH_MARK_DEEP)
 				deep[i] = EARTH_MARK_DEEP + 1;
