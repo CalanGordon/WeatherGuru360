@@ -22,6 +22,9 @@ from xsdk's docs, Xenia or libxenon.
   ignores; the FTP password in the macOS Keychain (`mac/setup-keychain.sh`); the GitHub token in the Keychain through
   git's credential helper, read with `git credential fill`. Never print or log the token or the password, never pass
   either as a command-line argument, and never ask the user to paste one into the chat.
+  The user's Cesium ion access token is in the Keychain too (`mac/setup-ion-token.sh`), goes to the console only
+  by `mac/push-ion-token.sh`, as a file beside the `.xex`, and is no more to be printed, logged or committed
+  than the others.
 
 ## How the build works
 
@@ -53,6 +56,12 @@ in satellite tiles that sharpen as the camera comes down, to 10 m a pixel, stand
 heights, mountains and valleys, with the buildings of the place and the trees of its woods and parks
 standing on it from a few kilometres up, and over it the forecast for the next 48 hours: temperature, humidity
 or rain. The graphics are the point of it.
+
+**With a Cesium ion access token on the console** (`ion.token` beside the `.xex`, which `mac/push-ion-token.sh`
+copies there from the Keychain) the ground, the buildings and the trees are instead Google's Photorealistic 3D
+Tiles, Google Earth's photographed cities and land, streamed through the user's own free Cesium ion account.
+The app then fetches none of EOX's tiles nor OpenStreetMap's buildings, and gives their memory to Google's
+meshes. Without the token it is as described above, and both ways are kept working.
 
 - `src/main.c`: the frame loop, the controls, the text on screen, and the check of the first frames.
 - `src/globe.c` and `src/shaders/`: the maps and the tiles as textures, the ground, the stars and the air;
@@ -98,6 +107,29 @@ or rain. The graphics are the point of it.
   its way along a wall being under 0 and `city.frag` paints green. A mesh has 7,280 at the most, left out by
   chance past that, and they stand only within 1.3 km of the place looked at: a part of trees all further
   off isn't drawn.
+- `src/earth.c`: Google's Photorealistic 3D Tiles, with no xsdk call in it: the tree of tiles as its tile sets
+  (JSON, read by `src/json.c`) arrive and are grafted on, each tile a box, how far wrong it is and a file's
+  name; which tiles a view draws and which files it wants (a tile's children take its place once all of them
+  that show are held, and until then the tile stands in for them); a tile's file, a binary glTF of positions,
+  picture coordinates, indices and a JPEG; and Google's metres from the Earth's centre as the app's place,
+  stretched along the poles' axis so the flattened Earth lies on the app's sphere. So a place has another
+  latitude on that sphere than on a map, by up to a tenth of a degree: `earth_latitude` and
+  `earth_sphere_latitude` turn one into the other, and `src/main.c` keeps the camera over its place as the view
+  changes. `src/earth_loader.c` opens a session (the token to Cesium, which answers with Google's address and a
+  key for some hours; the first tile set, whose names carry the session) and fetches on six threads, each
+  mesh's pictures packed as DXT1 (`src/image.c`), and opens another when Google starts refusing the old.
+  `src/earth_draw.c` holds the meshes and their pictures in blocks of GPU memory handed out 4 KB at a time,
+  gives up what was drawn longest ago for what arrives, asks for less detail when the view wants more than
+  fits, and draws them with `src/shaders/earth.vert` and `earth.frag`: each from its mesh's middle, as the
+  ground is drawn from the camera, the photograph as it is by day, under the clouds' shadows, and dimmed to
+  moonlight by night. `src/globe.c` draws them in place of its own ground once they cover the view, with the
+  clouds and the air over them, and the logos Cesium and Google ask for; `src/main.c` writes whose the
+  pictures in view are. **What their terms ask** (Cesium ion's Community plan and Google's Map Tiles API
+  policies): nothing of Google's is kept on disk, only in memory while it shows; the logos and the names show
+  wherever the tiles do; no other map is drawn on or beside them, so a field of the forecast is painted on the
+  globe's own maps and the tiles come back when it is put away; and the token is one person's, for their own
+  use, with 1,000 sessions a month. The token, Google's key and the session are never logged, nor any address
+  that holds one.
 - `src/http.c`: libcurl for every thread that asks the network anything. `src/net.c`: a thread that asks the time
   over plain HTTP and fetches the clouds over HTTPS, so no frame waits for the network. `src/threads.c` puts each
   thread on a core. `src/image.c` decodes pictures with stb (`third_party/stb`).
@@ -223,6 +255,8 @@ Commit first; only commits ship.
 | `mac/previews.sh` | fetches the frames the latest build drew with the app's shaders into `previews/`, which git ignores |
 | `mac/toolchain.sh [--force]` | starts and follows the Toolchain workflow (template repository only) |
 | `mac/setup-keychain.sh` | once: stores the console's FTP password in the Keychain |
+| `mac/setup-ion-token.sh` | once: stores a Cesium ion access token in the Keychain |
+| `mac/push-ion-token.sh [--remove] [ip]` | copies that token to the console as `ion.token`, or takes it off again |
 
 Aurora's FTP server only runs while Aurora is on screen, so deploy and read the log with the app closed. A running
 `.xex` can't be replaced.

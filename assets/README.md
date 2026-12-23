@@ -57,6 +57,12 @@ While it runs, the app fetches:
 - the land's heights, from those Terrain Tiles, zooms 1 to 11 (76 m a pixel at the equator), credited as above. The
   app keeps the tiles it has fetched in `cache/dem/` beside the `.xex`, as the server sent them, and names Mapzen
   and the USGS on screen.
+- with a Cesium ion access token on the console, and then in place of the satellite tiles and the buildings:
+  Google's Photorealistic 3D Tiles (https://developers.google.com/maps/documentation/tile/3d-tiles), through
+  Cesium ion (https://cesium.com/platform/cesium-ion/), under the user's own account there and its terms. The
+  app shows Cesium ion's logo, Google's logo and the names each tile gives for whose its pictures are, wherever
+  the tiles show; it keeps nothing of them on disk; and it draws no other map on them. None of it is built into
+  the `.xex` or the repository.
 - the buildings, from OpenFreeMap's vector tiles (https://openfreemap.org), which hold OpenStreetMap's outlines and
   heights in the OpenMapTiles schema: OpenFreeMap © OpenMapTiles Data from OpenStreetMap. OpenStreetMap's data is
   © OpenStreetMap contributors, under the Open Database License (https://www.openstreetmap.org/copyright); the

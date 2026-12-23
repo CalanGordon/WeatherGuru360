@@ -41,6 +41,22 @@ without a network; the forecast is kept there too, 13 MB of it, and shown from t
 folder grows with every new place looked at, stops growing when the drive has less than 1 GB free, and can be
 deleted at any time.
 
+### The Google Earth view
+
+With a Cesium ion access token on the console, the ground, the buildings and the trees are Google's
+Photorealistic 3D Tiles: the photographed cities and land of Google Earth, sharpening as the camera comes down
+until single houses and trees stand in 3D. Cesium ion's free Community account streams them, with no Google
+account and no card; it is for one person's own use, and counts 1,000 starts of the tiles a month.
+
+1. Sign up at https://ion.cesium.com/signup, open "Access Tokens" and copy the default token.
+2. `mac/setup-ion-token.sh` once: macOS asks for the token and keeps it in the Keychain.
+3. `mac/push-ion-token.sh` with Aurora on screen: it copies the token beside the app, as `ion.token`.
+
+The app says on screen that Google's tiles are on the way, and draws them once they cover the view. Choosing a
+field of the forecast (LB and RB) shows it on the globe's own maps, as Google's terms keep other maps off its
+tiles; putting the forecast away brings the tiles back. Nothing of Google's is kept on the console's drive.
+`mac/push-ion-token.sh --remove` takes the token off the console, and the app is as it was without it.
+
 Made from [x360-app-template](https://github.com/CalanGordon/x360-app-template), and what follows is the template's
 own account of how it is built and shipped, which holds here too. This app adds two things to the template's build,
 each built once on GitHub and kept in its cache: glslang for its shaders, and libcurl on Mbed TLS for HTTPS
