@@ -149,6 +149,15 @@ static void header_of(char header[HEADER_MAX])
 	pthread_mutex_unlock(&lock);
 }
 
+// A photograph's name, which is short, into its place.
+static void copy_id(char to[STREET_ID_MAX], const char *from)
+{
+	size_t length = strlen(from);
+	length = length < STREET_ID_MAX ? length : STREET_ID_MAX - 1;
+	memcpy(to, from, length);
+	to[length] = 0;
+}
+
 // These four with the lock held.
 static bool is_bad(const char *id)
 {
@@ -162,7 +171,7 @@ static bool is_bad(const char *id)
 static void mark_bad(const char *id)
 {
 	if (!is_bad(id))
-		(void)snprintf(bad[bad_count++ % BAD_MAX], STREET_ID_MAX, "%s", id);
+		copy_id(bad[bad_count++ % BAD_MAX], id);
 }
 
 static const StreetAddresses *addresses_of(const char *id)
@@ -499,13 +508,13 @@ static void *make_work(void *context)
 				const char *const other = want.photos[k].id;
 				if (k > i && (addresses_of(other) || busy_with(other) || is_bad(other)))
 					continue;
-				(void)snprintf(ids[id_count++], STREET_ID_MAX, "%s", other);
+				copy_id(ids[id_count++], other);
 			}
 			memcpy(asking[worker], ids, sizeof ids);
 			asking_count[worker] = id_count;
 		}
 		if (picked)
-			(void)snprintf(making[worker], STREET_ID_MAX, "%s", photo.id);
+			copy_id(making[worker], photo.id);
 		pthread_mutex_unlock(&lock);
 		if (picked && !curl && http_online())
 			curl = http_open();

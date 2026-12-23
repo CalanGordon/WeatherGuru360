@@ -80,7 +80,11 @@ photographed it for Mapillary (https://www.mapillary.com). There it is on rails:
 each photograph was taken, with the car on the road ahead; the right trigger glides on to the next
 photograph, which fades in over the last on the 3D mesh Mapillary made of what it saw, so walls and ground
 shift as the car moves; holding the left stick left or right takes the next street that leaves that way,
-if somebody photographed it; and the left trigger, at a stand, turns back. Where the photographs end, where
+if somebody photographed it; the left trigger, at a stand, turns back; and the right stick looks round.
+The app keeps a list of every photograph within 300 m of the car and has those of the way ahead, and of
+the turns off it, ready before the car is there. A forward-looking camera's picture shows only what was
+ahead of it, so the rest of the view is filled from the nearest photographs that looked other ways, and is
+whole where somebody drove a 360-degree camera. Where the photographs end, where
 there are none, or when the left stick is clicked, the car is on Google's ground again and drives freely.
 A free Mapillary account gives the token.
 

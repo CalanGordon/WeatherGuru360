@@ -171,20 +171,32 @@ meshes. Without the token it is as described above, and both ways are kept worki
   into the camera's frame), and the way along a street: which photograph is next ahead of one, to its left,
   to its right or behind it (`street_next`), which were taken by one rig at one spot (`street_mates`), and
   which a car joins the street at (`street_enter`).
-  `src/street_loader.c` asks for the photographs within 40 m of the car on a thread, again each 10 m gone,
-  hands the app their list, and fetches the mesh and the picture of each one the app names, the first first,
-  the picture packed as DXT1; the user's Mapillary token goes in a
-  header. `src/street_draw.c` holds sixteen photographs on the GPU and draws them with `src/shaders/street.vert`
+  `src/street_loader.c` keeps, on a thread, a list of every photograph within 300 m of the car, asked for a
+  cell of 200 m at a time, the nearest first, without the files' addresses, which is what makes an answer
+  long (a cell of a city's middle has 900 photographs, and the server gives 2,000 at the most); and on
+  three more threads makes ready the photographs the app names, the first first: where a photograph's files
+  are, asked for eight at once by name, then its mesh and its picture, the picture packed as DXT1. The
+  user's Mapillary token goes in a
+  header. `src/street_draw.c` holds forty photographs on the GPU and draws them with `src/shaders/street.vert`
   and `street.frag`: each pixel of a mesh shows the photograph where its camera's lens saw that place, so the
   picture lies on the walls and the ground it is of and they shift as the view moves. **The car is on rails
-  along them** (`street_frame` and `rail_stand` in `src/main.c`): the view is from where a photograph's own
-  camera stood, where the frame is the photograph itself, with the car on the road 6.5 m ahead; the right
-  trigger glides the camera to the next photograph, which fades in over the one left, each on its own mesh
-  and in its own twentieth of the frame's depth so that the car is in front of both; the left stick held
-  over takes the first street that leaves that way, the left trigger at a stand turns back, and the right
-  stick looks round. Every camera is taken to have stood 2.2 m over a level road. The car joins from
+  along them** (`street_frame`, `rail_plan` and `rail_stand` in `src/main.c`): the view is from where a
+  photograph's own camera stood, level as it was, where the frame is the photograph itself, with the car on
+  the road 7 to 9 m ahead; the right trigger glides the camera to the next photograph, which fades in over
+  the one left through the middle of the way; the left stick held over takes the first street that leaves
+  that way, the left trigger at a stand turns back, and the right stick looks round. The way straight on is
+  worked out fourteen photographs ahead from the list, and those, the first of each turn off it and what
+  fills the view are asked for before the car is there; it goes no faster than can stop at the last one
+  held, so it slows for a photograph rather than stops, and a car that goes fast passes photographs over.
+  A forward camera's picture is only of what was ahead of it, so about it are drawn the nearest photographs
+  that looked other ways (`street_surround`), or a panorama where there is one, each on its own mesh and in
+  its own hundredth of the frame's depth behind it, and under them all a floor of a road's grey, so there
+  is something all round; the car, within 25 m, is in front of them all. Every camera is taken to have
+  stood 2.2 m over a level road. The car joins from
   within 18 m of a photograph that looked its way and has another ahead; where the photographs end, or when
-  the left stick is clicked, it stands on the ground again and is driven freely as before. The first build
+  the left stick is clicked, it stands on the ground again and is driven freely as before. On the
+  photographs Google's tiles are chosen from 150 m over the car, not by the view, which would ask for a
+  town's worth of them and take the network from the photographs. The first build
   drew the photographs about a freely driven car instead, each on its mesh in the world, and from behind a
   car they were smears, tilts and holes: a photograph is only true from near where it was taken.
   `src/globe.c` draws them in place of the ground while the car is on them, with the air's own sky where
