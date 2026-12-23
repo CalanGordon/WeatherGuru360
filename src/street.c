@@ -542,6 +542,12 @@ bool street_next(const StreetPhoto *photos, uint32_t count, const StreetPhoto *f
 		const double turned = within_turn(after - heading);
 		if ((turn == STREET_LEFT && turned > -TURNED_LEAST) || (turn == STREET_RIGHT && turned < TURNED_LEAST))
 			continue;
+		// And onto a street: a photograph with another ahead of it. A camera that only looked aside is none.
+		uint32_t onward;
+		double onward_heading;
+		if ((turn == STREET_LEFT || turn == STREET_RIGHT) &&
+			!street_next(photos, count, to, after, STREET_AHEAD, radius_m, &onward, &onward_heading))
+			continue;
 		// The nearest along the way asked for; one of the same drive, or the same day, before a stranger.
 		double score = metres * (1.0 + off * 2.0);
 		const int64_t apart = to->taken - from->taken;

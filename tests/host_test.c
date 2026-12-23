@@ -3442,20 +3442,47 @@ static void check_street(void)
 			check("street: behind it is the one before, of the camera that looked back",
 				back && &photos[next] == found[3] && fabs(fabs(after - ahead) * degrees - 180.0) < 10.0);
 			const bool left = street_next(photos, count, found[0], ahead, STREET_LEFT, radius_m, &next, &after);
-			double left_way = 0.0;
-			if (left)
-				street_way(found[0], &photos[next], radius_m, &left_way, &metres);
-			printf("street: to the left of it is a photograph %.1f m off that looked %.1f degrees from north\n",
-				left ? metres : 0.0, left ? after * degrees : 0.0);
-			check("street: to the left is a photograph that looked left of the way travelled, a hop away",
-				left && !street_mates(found[0], &photos[next], radius_m) && metres < 10.0 &&
-				fabs(after * degrees + 59.0) < 15.0);
+			printf("street: to the left of it %s, that looked %.1f degrees from north\n",
+				left ? "is a photograph" : "is none", left ? after * degrees : 0.0);
+			const double left_turn = remainder(after - ahead, 2.0 * pi) * degrees;
+			check("street: to the left is none, or one that looked 30 degrees or more left of the way travelled",
+				!left || (left_turn <= -30.0 && left_turn > -160.0));
 			const bool right = street_next(photos, count, found[0], ahead, STREET_RIGHT, radius_m, &next, &after);
 			printf("street: to the right of it %s, that looked %.1f degrees from north\n",
 				right ? "is a photograph" : "is none", right ? after * degrees : 0.0);
 			const double right_turn = remainder(after - ahead, 2.0 * pi) * degrees;
 			check("street: to the right is none, or one that looked 30 degrees or more right of the way travelled",
 				!right || (right_turn >= 30.0 && right_turn < 160.0));
+			// A crossroads of panoramas: a street north with one leaving it to the west, and a lone photograph to
+			// the east of where they meet, which is no street.
+			{
+				static const double east_north[6][2] = { { 0.0, 0.0 }, { 0.0, 8.0 }, { 0.0, 16.0 }, { -8.0, 8.0 },
+					{ -16.0, 8.0 }, { 5.0, 10.0 } };
+				static StreetPhoto cross[6];
+				memset(cross, 0, sizeof cross);
+				for (uint32_t i = 0; i < 6; i++) {
+					snprintf(cross[i].id, sizeof cross[i].id, "%u", (unsigned)(i + 1));
+					cross[i].lon = east_north[i][0] / radius_m;
+					cross[i].lat = east_north[i][1] / radius_m;
+					cross[i].spherical = true;
+				}
+				uint32_t to = 6;
+				double way = 0.0;
+				const bool on_north = street_next(cross, 6, &cross[1], 0.0, STREET_AHEAD, radius_m, &to, &way);
+				check("street: at a crossroads, ahead is the street's own next photograph",
+					on_north && to == 2 && fabs(way) < 1e-6);
+				const bool west = street_next(cross, 6, &cross[1], 0.0, STREET_LEFT, radius_m, &to, &way);
+				check("street: to the left is the first photograph of the street that leaves that way, looking along it",
+					west && to == 3 && fabs(way * degrees + 90.0) < 1e-6);
+				check("street: a lone photograph to the right, with none past it, is no street to turn into",
+					!street_next(cross, 6, &cross[1], 0.0, STREET_RIGHT, radius_m, &to, &way));
+				check("street: before the crossroads there is no turn yet, only the way ahead",
+					!street_next(cross, 6, &cross[0], 0.0, STREET_LEFT, radius_m, &to, &way) &&
+					street_next(cross, 6, &cross[0], 0.0, STREET_AHEAD, radius_m, &to, &way) && to == 1);
+				const bool round = street_next(cross, 6, &cross[2], 0.0, STREET_BACK, radius_m, &to, &way);
+				check("street: at the street's end there is nothing ahead, and the way back is the photograph before",
+					!street_next(cross, 6, &cross[2], 0.0, STREET_AHEAD, radius_m, &to, &way) && round && to == 1);
+			}
 			check("street: with no photographs there is nowhere to go",
 				!street_next(photos, 0, found[0], ahead, STREET_AHEAD, radius_m, &next, &after) &&
 				!street_next(found[0], 1, found[0], ahead, STREET_AHEAD, radius_m, &next, &after));
