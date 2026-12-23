@@ -2508,18 +2508,23 @@ int main(int argc, char **argv)
 			{ "a third of the way to the next spot, its photograph a third in", -2.0f, 0.0f, 0.0f, 32.5f, 80.0f, 0.33f },
 			{ "two thirds of the way, two thirds in", -4.0f, 0.0f, 0.0f, 32.5f, 80.0f, 0.67f },
 			{ "at the next spot, its photograph all there is", 0.0f, 0.0f, 0.0f, 32.5f, 80.0f, 1.0f },
+			{ "at the next spot, level as the car's view is", 0.0f, 0.0f, 0.0f, 32.5f, 90.0f, 1.0f },
+			{ "at the next spot, looking to its right, where those taken behind fill the view", 0.0f, 0.0f, 0.0f, 122.5f,
+				90.0f, 1.0f },
 		};
 		for (size_t i = 0; i < sizeof street_views / sizeof street_views[0]; i++) {
 			char path[512];
 			snprintf(path, sizeof path, "%s/preview_%u.jpg", folder, (unsigned)(before + i));
 			const StreetDrawn drawn = draw_street_frame(shown, street_views[i], ground_m, path);
-			if (i < 2 || street_views[i].arrived >= 1.0f) {
+			// Looking aside, the spot's own photograph is too little of the frame to hold it to.
+			const bool aside = street_views[i].heading > 100.0f && street_views[i].arrived >= 1.0f;
+			if (i < 2 || (street_views[i].arrived >= 1.0f && !aside)) {
 				const bool same = drawn.compared > (uint32_t)(WIDTH * HEIGHT / 5) && drawn.off < 0.02;
 				printf("%s: preview: from a photograph's own camera, street.vert and street.frag show the photograph as "
 					"its lens saw it: %s\n", same ? "PASS" : "FAIL", street_views[i].name);
 				failed = failed || !same;
 			}
-			const bool covered = drawn.cover > (i == 4 ? 0.3 : 0.55);
+			const bool covered = drawn.cover > (i == 4 || aside ? 0.3 : 0.55);
 			printf("%s: preview: the photographs of a spot cover the view from about it: %s\n",
 				covered ? "PASS" : "FAIL", street_views[i].name);
 			failed = failed || !covered;

@@ -189,7 +189,9 @@ meshes. Without the token it is as described above, and both ways are kept worki
   fills the view are asked for before the car is there; it goes no faster than can stop at the last one
   held, so it slows for a photograph rather than stops, and a car that goes fast passes photographs over.
   A forward camera's picture is only of what was ahead of it, so about it are drawn the nearest photographs
-  that looked other ways (`street_surround`), or a panorama where there is one, each on its own mesh and in
+  that looked other ways (`street_surround`), or a panorama where there is one, and behind those up to
+  three taken further back along the street that looked the same way, whose pictures have in them the
+  walls beside it (`street_behind`), each on its own mesh and in
   its own hundredth of the frame's depth behind it, and under them all a floor of a road's grey, so there
   is something all round; the car, within 25 m, is in front of them all. Every camera is taken to have
   stood 2.2 m over a level road. The car joins from
