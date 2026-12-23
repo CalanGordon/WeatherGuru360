@@ -22,12 +22,17 @@ static const float STEER_RATE = 2.2f;
 static const float STEP_MOST = 0.55f;
 static const float STEP_WITHIN = 1.0f;
 static const float BOUNCE = 0.2f;
+// What is in its way at a slant it slides along: it is tried this far turned from it, radians, turns that
+// fast while it slides, radians a second, and loses its speed at that rate.
+static const float SLIDE_ANGLE = 0.4f;
+static const float SLIDE_TURN = 1.8f;
+static const float SLIDE_DRAG = 1.2f;
 // The ground gone this far from under it, it falls; else it follows the ground, and tips to it, at these rates.
 static const float DROP = 0.35f;
 static const float GRAVITY = 9.81f;
 static const float FOLLOW_RATE = 30.0f;
-static const float TIP_RATE = 9.0f;
-static const float TIP_MOST = 0.6f;
+static const float TIP_RATE = 6.0f;
+static const float TIP_MOST = 0.45f;
 // A frame that took longer than this moves the car no further than one that took this long.
 static const float STEP_SECONDS_MOST = 0.1f;
 
@@ -293,6 +298,26 @@ void car_place(Car *car, const CarModel *model, const double towards[3], float h
 	settle(car, model, 0.0f, true, ground, context);
 }
 
+// What stands in the way of a car moved to a place: ground that steps up just before the middle or a corner of
+// its leading end. A bit each: 1 for its right corner, 2 for its middle, 4 for its left.
+static uint32_t in_the_way(const Car *moved, const CarModel *model, float step, CarGround ground, void *context)
+{
+	const float lead = step > 0.0f ? model->high[2] : model->low[2];
+	uint32_t way = 0;
+	for (int side = -1; side <= 1; side++) {
+		double probe[3];
+		double before[3];
+		float there = 0.0f;
+		float short_of = 0.0f;
+		car_towards(moved, (float)side * model->high[0] * 0.9f, lead, probe);
+		car_towards(moved, (float)side * model->high[0] * 0.9f, lead - (step > 0.0f ? STEP_WITHIN : -STEP_WITHIN),
+			before);
+		if (ground(context, probe, &there) && ground(context, before, &short_of) && there - short_of > STEP_MOST)
+			way |= 1u << (side + 1);
+	}
+	return way;
+}
+
 void car_drive(Car *car, const CarModel *model, float seconds, const CarControls *controls, CarGround ground,
 	void *context)
 {
@@ -334,25 +359,37 @@ void car_drive(Car *car, const CarModel *model, float seconds, const CarControls
 	if (step != 0.0f) {
 		Car moved = *car;
 		car_towards(car, 0.0f, step, moved.towards);
-		// What stands in its way: ground that steps up just before the middle or a corner of its leading end.
-		const float lead = step > 0.0f ? model->high[2] : model->low[2];
-		bool blocked = false;
-		for (int side = -1; side <= 1; side++) {
-			double probe[3];
-			double before[3];
-			float there = 0.0f;
-			float short_of = 0.0f;
-			car_towards(&moved, (float)side * model->high[0] * 0.9f, lead, probe);
-			car_towards(&moved, (float)side * model->high[0] * 0.9f, lead - (step > 0.0f ? STEP_WITHIN : -STEP_WITHIN),
-				before);
-			blocked = blocked || (ground(context, probe, &there) && ground(context, before, &short_of) &&
-				there - short_of > STEP_MOST);
+		const uint32_t way = in_the_way(&moved, model, step, ground, context);
+		bool goes = way == 0;
+		if (!goes && step > 0.0f) {
+			// A wall met at a slant is slid along: the car turns from it a little a frame and goes on, slower.
+			// It turns from the corner that met it, or the way the wheel is held; one met head on stops it.
+			const float first = (way & 4u) && !(way & 1u) ? 1.0f
+				: (way & 1u) && !(way & 4u) ? -1.0f
+				: controls->wheel >= 0.0f ? 1.0f : -1.0f;
+			for (uint32_t attempt = 0; attempt < 2 && !goes; attempt++) {
+				const float turn_to = attempt == 0 ? first : -first;
+				Car turned = *car;
+				turned.heading = car->heading + turn_to * SLIDE_ANGLE;
+				car_towards(&turned, 0.0f, step, turned.towards);
+				if (in_the_way(&turned, model, step, ground, context) != 0)
+					continue;
+				goes = true;
+				moved = turned;
+				moved.heading = car->heading + turn_to * SLIDE_TURN * step_seconds;
+				moved.speed = car->speed * expf(-SLIDE_DRAG * step_seconds);
+				moved.slid += fabs((double)step);
+			}
 		}
-		car->blocked = blocked;
-		if (blocked) {
+		car->blocked = !goes;
+		if (!goes) {
 			car->speed = -car->speed * BOUNCE;
 		} else {
 			memcpy(car->towards, moved.towards, sizeof car->towards);
+			car->heading = moved.heading > PI ? moved.heading - 2.0f * PI
+				: moved.heading < -PI ? moved.heading + 2.0f * PI : moved.heading;
+			car->speed = moved.speed;
+			car->slid = moved.slid;
 			car->rolled += (double)step;
 			car->driven += fabs((double)step);
 		}

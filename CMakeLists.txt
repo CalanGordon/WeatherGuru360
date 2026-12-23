@@ -47,6 +47,7 @@ add_executable(app
 	src/forecast.c
 	src/globe.c
 	src/guard.c
+	src/roadbed.c
 	src/guard_watch.c
 	src/gzip.c
 	src/http.c

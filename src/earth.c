@@ -19,6 +19,16 @@ static const double ERROR_MOST = 1e6;
 static const float RADIUS_SLACK = 1.01f;
 // How far past a box's faces a place may be and still be over the box's tile, in half edges.
 static const double OVER_SLACK = 1.05;
+// How much more a tile far from the eye may be wrong by than one close to (EarthView's relax_from).
+static const float RELAX_MOST = 2.0f;
+// What earth_surplus gives for a tile the Earth hides, and the most it gives.
+static const float SURPLUS_HIDDEN = 1e6f;
+// What is shown in a tile's place when no mesh over it is held, Earth radii: worse than any tile.
+static const float SHOWN_NOTHING = 1e3f;
+// The most pixels a tile's ground counts as wrong by, when its file is weighed against others.
+static const float SHOWN_PIXELS_MOST = 65535.0f;
+// A tile between one held and the one wanted is asked for where it is this many times finer than what shows.
+static const float WORTH_FINER = 3.5f;
 
 void earth_place(const double metres[3], double place[3])
 {
@@ -76,6 +86,22 @@ void earth_tree_clear(EarthTree *tree)
 	tree->names_bytes = 1;
 	tree->graft_count = 0;
 	tree->full = false;
+}
+
+static uint32_t graft_of(const EarthTree *tree, uint32_t node);
+
+void earth_tree_keep(EarthTree *tree, uint32_t node, uint32_t frame)
+{
+	if (tree->graft_count == 0 || node >= tree->count)
+		return;
+	// The set the tile is in, the set that set's own tile is in, and so on up to the first.
+	for (uint32_t step = 0; step < 64; step++) {
+		const uint32_t parent = tree->grafts[graft_of(tree, node)].parent;
+		if (parent == EARTH_NONE || parent >= tree->count || tree->nodes[parent].seen_frame == frame)
+			return;
+		tree->nodes[parent].seen_frame = frame;
+		node = parent;
+	}
 }
 
 const char *earth_uri(const EarthTree *tree, uint32_t node)
@@ -381,13 +407,16 @@ typedef struct {
 	const EarthView *view;
 	EarthChosen *chosen;
 	uint32_t frame;
+	// For each tile drawn: which of the list stands in over it, EARTH_NONE for none; and how far the eye is from it.
+	uint32_t cover[EARTH_DRAWN_MAX];
+	float distance[EARTH_DRAWN_MAX];
 } Choice;
 
-// Whether any of a tile can be in the view, and how far the eye is from its box.
-static bool seen(const EarthNode *node, const EarthView *view, float *distance)
+// How far the eye is from a tile's box, and the way from the eye to the box's middle.
+static float box_distance(const EarthNode *node, const double eye[3], double exact[3])
 {
-	const double exact[3] = {
-		node->centre[0] - view->eye[0], node->centre[1] - view->eye[1], node->centre[2] - view->eye[2] };
+	for (uint32_t k = 0; k < 3; k++)
+		exact[k] = node->centre[k] - eye[k];
 	const float to[3] = { (float)exact[0], (float)exact[1], (float)exact[2] };
 	float outside = 0.0f;
 	for (uint32_t axis = 0; axis < 3; axis++) {
@@ -399,8 +428,36 @@ static bool seen(const EarthNode *node, const EarthView *view, float *distance)
 		const float past = along - length;
 		outside += past > 0.0f ? past * past : 0.0f;
 	}
-	*distance = sqrtf(outside);
+	return sqrtf(outside);
+}
 
+// Whether the Earth is between the eye and a tile: the line from the eye to the tile's middle passes deeper in the
+// Earth than the tile reaches.
+static bool behind_earth(const EarthNode *node, const double eye[3], const double exact[3])
+{
+	const float hides = HIDING_RADIUS - node->radius;
+	if (hides <= 0.0f)
+		return false;
+	const double length_squared = exact[0] * exact[0] + exact[1] * exact[1] + exact[2] * exact[2];
+	if (length_squared <= 0.0)
+		return false;
+	const double along = -(eye[0] * exact[0] + eye[1] * exact[1] + eye[2] * exact[2]) / length_squared;
+	if (along <= 0.0 || along >= 1.0)
+		return false;
+	double nearest_squared = 0.0;
+	for (uint32_t k = 0; k < 3; k++) {
+		const double at = eye[k] + along * exact[k];
+		nearest_squared += at * at;
+	}
+	return nearest_squared < (double)hides * (double)hides;
+}
+
+// Whether any of a tile can be in the view, and how far the eye is from its box.
+static bool seen(const EarthNode *node, const EarthView *view, float *distance)
+{
+	double exact[3];
+	*distance = box_distance(node, view->eye, exact);
+	const float to[3] = { (float)exact[0], (float)exact[1], (float)exact[2] };
 	const float radius = node->radius;
 	const float ahead = to[0] * view->forward[0] + to[1] * view->forward[1] + to[2] * view->forward[2];
 	if (ahead < -radius)
@@ -410,38 +467,43 @@ static bool seen(const EarthNode *node, const EarthView *view, float *distance)
 	if (beside > ahead * view->tan_half_x + radius * sqrtf(1.0f + view->tan_half_x * view->tan_half_x) ||
 		above > ahead * view->tan_half_y + radius * sqrtf(1.0f + view->tan_half_y * view->tan_half_y))
 		return false;
-	// Behind the Earth: the line from the eye to the tile's middle passes deeper in the Earth than the tile reaches.
-	const float hides = HIDING_RADIUS - radius;
-	if (hides <= 0.0f)
-		return true;
-	const double length_squared = exact[0] * exact[0] + exact[1] * exact[1] + exact[2] * exact[2];
-	if (length_squared <= 0.0)
-		return true;
-	const double along =
-		-(view->eye[0] * exact[0] + view->eye[1] * exact[1] + view->eye[2] * exact[2]) / length_squared;
-	if (along <= 0.0 || along >= 1.0)
-		return true;
-	double nearest_squared = 0.0;
-	for (uint32_t k = 0; k < 3; k++) {
-		const double at = view->eye[k] + along * exact[k];
-		nearest_squared += at * at;
-	}
-	return nearest_squared >= (double)hides * (double)hides;
+	return !behind_earth(node, view->eye, exact);
 }
 
-// Lists a tile whose file the view wants, among the most wanted: the coarser first, so the whole view is covered
-// before any of it sharpens and sharpens together; of a level, tile sets first, as nothing under one can be
-// chosen without it; then the nearer. With tile sets before every mesh, as the first builds had it, a view from
-// far out asked for six sets at once and showed nothing of Google's until they came.
-static void want(Choice *choice, uint32_t index, float distance)
+float earth_allowed(const EarthView *view, float distance)
+{
+	if (view->relax_from <= 0.0f || distance <= view->relax_from)
+		return view->most_error;
+	return view->most_error * fminf(distance / view->relax_from, RELAX_MOST);
+}
+
+float earth_surplus(const EarthNode *node, const EarthView *view)
+{
+	double exact[3];
+	const float distance = box_distance(node, view->eye, exact);
+	if (behind_earth(node, view->eye, exact))
+		return SURPLUS_HIDDEN;
+	// What the tile over it would be wrong by from here, were it looked at: tiles are wrong by half as much a
+	// level, near enough.
+	const float over_wrong_by = 2.0f * node->error * view->pixels / fmaxf(distance, 1e-9f);
+	return fminf(earth_allowed(view, distance) / fmaxf(over_wrong_by, 1e-9f), SURPLUS_HIDDEN);
+}
+
+// Lists a tile whose file the view wants, among the most wanted. `shown` is what the finest mesh held over it is
+// wrong by, Earth radii: what the view has of the tile's ground as it is. First what shows the worst, by half
+// a doubling of the pixels it is wrong by, so a hole close by is filled before the far ground sharpens; of those,
+// the coarser first, as one coarse tile covers what sixteen fine ones do; of a level, tile sets first, as nothing
+// under one can be chosen without it; then the nearer.
+static void want(Choice *choice, uint32_t index, float distance, float shown)
 {
 	const EarthNode *const node = &choice->tree->nodes[index];
 	if (node->state == EARTH_FAILED && choice->frame < node->retry_frame)
 		return;
 	EarthChosen *const chosen = choice->chosen;
 	chosen->wanted++;
-	const float weight = 2.0f * (float)(255 - node->depth) + (node->content == EARTH_CONTENT_TILESET ? 1.0f : 0.0f) +
-		0.5f / (1.0f + distance * 100.0f);
+	const float shown_pixels = fminf(shown * choice->view->pixels / fmaxf(distance, 1e-9f), SHOWN_PIXELS_MOST);
+	const float weight = floorf(log2f(shown_pixels + 1.0f) * 2.0f) * 1024.0f + 2.0f * (float)(255 - node->depth) +
+		(node->content == EARTH_CONTENT_TILESET ? 1.0f : 0.0f) + 0.5f / (1.0f + distance * 100.0f);
 	uint32_t at = chosen->want_count;
 	if (at == EARTH_WANTS_MAX) {
 		if (weight <= chosen->want_weights[at - 1])
@@ -458,11 +520,16 @@ static void want(Choice *choice, uint32_t index, float distance)
 	chosen->want_weights[at] = weight;
 }
 
-static bool draw(Choice *choice, uint32_t index)
+static bool draw(Choice *choice, uint32_t index, float distance)
 {
 	EarthChosen *const chosen = choice->chosen;
 	if (chosen->drawn_count < EARTH_DRAWN_MAX) {
-		chosen->drawn[chosen->drawn_count++] = index;
+		const uint32_t at = chosen->drawn_count++;
+		chosen->drawn[at] = index;
+		chosen->standing[at] = 0;
+		chosen->marks[at] = 0;
+		choice->cover[at] = EARTH_NONE;
+		choice->distance[at] = distance;
 		const uint32_t depth = choice->tree->nodes[index].depth;
 		chosen->finest = depth > chosen->finest ? depth : chosen->finest;
 	} else {
@@ -471,30 +538,44 @@ static bool draw(Choice *choice, uint32_t index)
 	return true;
 }
 
-static bool choose(Choice *choice, uint32_t index, bool standing_in);
+// Draws a tile behind the tiles under it that were listed from `first` on: it stands in for those that weren't.
+static bool stand_in(Choice *choice, uint32_t index, float distance, uint32_t first)
+{
+	EarthChosen *const chosen = choice->chosen;
+	const uint32_t at = chosen->drawn_count;
+	(void)draw(choice, index, distance);
+	if (chosen->drawn_count == at)
+		return true;
+	chosen->standing[at] = 1;
+	chosen->standing_count++;
+	for (uint32_t i = first; i < at; i++)
+		if (choice->cover[i] == EARTH_NONE)
+			choice->cover[i] = at;
+	return true;
+}
+
+static void pass(Choice *choice, uint32_t index)
+{
+	EarthChosen *const chosen = choice->chosen;
+	if (chosen->passed_count < EARTH_PASSED_MAX)
+		chosen->passed[chosen->passed_count++] = index;
+}
+
+static bool choose(Choice *choice, uint32_t index, bool standing_in, float shown);
 
 // Chooses among the tiles under one. True if they cover all the view sees of it.
-static bool choose_under(Choice *choice, const EarthNode *node, bool standing_in)
+static bool choose_under(Choice *choice, const EarthNode *node, bool standing_in, float shown)
 {
-	bool all = true;
+	bool all = node->child_count > 0;
 	for (uint32_t i = 0; i < node->child_count; i++)
-		all = choose(choice, node->first_child + i, standing_in) && all;
+		all = choose(choice, node->first_child + i, standing_in, shown) && all;
 	return all;
 }
 
-// The same, drawing none of them unless they cover it all.
-static bool choose_whole(Choice *choice, const EarthNode *node, bool standing_in)
-{
-	const uint32_t mark = choice->chosen->drawn_count;
-	if (node->child_count > 0 && choose_under(choice, node, standing_in))
-		return true;
-	choice->chosen->drawn_count = mark;
-	return false;
-}
-
 // Chooses what is drawn for a tile and what is asked for. True if what was listed covers all the view sees of it.
-// Standing in for a tile over it whose own mesh isn't held, a tile asks for nothing.
-static bool choose(Choice *choice, uint32_t index, bool standing_in)
+// Standing in for a tile over it whose own mesh isn't held, a tile asks for nothing. `shown` is what the finest
+// mesh held over the tile is wrong by, more than any tile is if there is none.
+static bool choose(Choice *choice, uint32_t index, bool standing_in, float shown)
 {
 	const EarthNode *const node = &choice->tree->nodes[index];
 	float distance = 0.0f;
@@ -504,36 +585,84 @@ static bool choose(Choice *choice, uint32_t index, bool standing_in)
 	if (node->content == EARTH_CONTENT_TILESET) {
 		if (held) {
 			choice->tree->nodes[index].seen_frame = choice->frame;
-			return node->child_count > 0 && choose_under(choice, node, standing_in);
+			return choose_under(choice, node, standing_in, shown);
 		}
 		if (!standing_in)
-			want(choice, index, distance);
+			want(choice, index, distance, shown);
 		return false;
 	}
 	// A tile with nothing of its own to draw is whatever is under it, as far as that goes.
 	if (node->content == EARTH_CONTENT_NONE)
-		return choose_under(choice, node, standing_in);
+		return node->child_count == 0 || choose_under(choice, node, standing_in, shown);
 	if (standing_in)
-		return held ? draw(choice, index) : choose_whole(choice, node, true);
+		return held ? draw(choice, index, distance) : choose_under(choice, node, true, shown);
 	const float wrong_by = node->error * choice->view->pixels / fmaxf(distance, 1e-9f);
-	if (wrong_by > choice->view->most_error && node->child_count > 0) {
-		if (choose_whole(choice, node, false))
+	if (wrong_by > earth_allowed(choice->view, distance) && node->child_count > 0) {
+		// Too coarse: the tiles under it, as far as they are held, and itself behind them for the rest.
+		const uint32_t first = choice->chosen->drawn_count;
+		if (choose_under(choice, node, false, held ? node->error : shown)) {
+			if (held)
+				pass(choice, index);
 			return true;
+		}
 		if (held)
-			return draw(choice, index);
-		want(choice, index, distance);
+			return stand_in(choice, index, distance, first);
+		// Not held, and only of use until the finer ones come: worth its file where it is far finer than what
+		// shows in its place, which leaves out every other level.
+		if (shown >= node->error * WORTH_FINER)
+			want(choice, index, distance, shown);
 		return false;
 	}
 	if (held)
-		return draw(choice, index);
-	want(choice, index, distance);
-	// Finer tiles held from before stand in for it until it comes.
-	return choose_whole(choice, node, true);
+		return draw(choice, index, distance);
+	want(choice, index, distance, shown);
+	// Finer tiles held from before stand in for it until it comes, as far as they go.
+	return choose_under(choice, node, true, shown);
+}
+
+// Works out each drawn tile's mark from which tile stands in over which. A tile standing in is listed after all
+// it stands in over, so from the list's end each one's own stand-in is known before it is.
+static void mark(Choice *choice)
+{
+	EarthChosen *const chosen = choice->chosen;
+	if (chosen->standing_count == 0)
+		return;
+	// The kinds of ground: the tiles standing in with none over them, the nearest the greatest. With more of
+	// them than there are kinds, neighbours in that order share one.
+	uint32_t tops = 0;
+	for (uint32_t i = 0; i < chosen->drawn_count; i++)
+		tops += chosen->standing[i] && choice->cover[i] == EARTH_NONE;
+	uint8_t deep[EARTH_DRAWN_MAX];
+	uint8_t kind[EARTH_DRAWN_MAX];
+	for (uint32_t i = chosen->drawn_count; i-- > 0;) {
+		const uint32_t cover = choice->cover[i];
+		if (chosen->standing[i] && cover == EARTH_NONE) {
+			uint32_t nearer = 0;
+			for (uint32_t k = 0; k < chosen->drawn_count; k++)
+				nearer += k != i && chosen->standing[k] && choice->cover[k] == EARTH_NONE &&
+					(choice->distance[k] < choice->distance[i] || (choice->distance[k] == choice->distance[i] && k < i));
+			const uint32_t rank = tops > EARTH_MARK_KINDS ? nearer * EARTH_MARK_KINDS / tops : nearer;
+			kind[i] = (uint8_t)(EARTH_MARK_KINDS - rank);
+			deep[i] = 1;
+		} else if (cover == EARTH_NONE) {
+			kind[i] = 0;
+			deep[i] = 0;
+		} else {
+			kind[i] = kind[cover];
+			deep[i] = (uint8_t)(deep[cover] < EARTH_MARK_DEEP ? deep[cover] + 1 : EARTH_MARK_DEEP);
+			// A finer tile of the last depth still has a mark over its stand-in's.
+			if (!chosen->standing[i] && deep[cover] == EARTH_MARK_DEEP)
+				deep[i] = EARTH_MARK_DEEP + 1;
+		}
+		chosen->marks[i] = (uint8_t)(kind[i] * 16 + deep[i]);
+	}
 }
 
 void earth_select(EarthTree *tree, const EarthView *view, uint32_t frame, EarthChosen *chosen)
 {
 	chosen->drawn_count = 0;
+	chosen->standing_count = 0;
+	chosen->passed_count = 0;
 	chosen->want_count = 0;
 	chosen->wanted = 0;
 	chosen->finest = 0;
@@ -541,8 +670,9 @@ void earth_select(EarthTree *tree, const EarthView *view, uint32_t frame, EarthC
 	chosen->too_many = false;
 	if (tree->count == 0)
 		return;
-	Choice choice = { tree, view, chosen, frame };
-	chosen->whole = choose(&choice, 0, false);
+	Choice choice = { .tree = tree, .view = view, .chosen = chosen, .frame = frame };
+	chosen->whole = choose(&choice, 0, false, SHOWN_NOTHING);
+	mark(&choice);
 }
 
 static void append(char *url, size_t room, size_t *length, const char *text)

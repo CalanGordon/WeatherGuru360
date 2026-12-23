@@ -32,6 +32,12 @@ enum {
 	EARTH_PARTS_MAX = 8,
 	EARTH_DRAWN_MAX = 640,
 	EARTH_WANTS_MAX = 24,
+	// The tiles a view passes through on its way to finer ones, which the caller keeps as it keeps those drawn.
+	EARTH_PASSED_MAX = 512,
+	// What a tile writes to the frame's stencil (EarthChosen): so many kinds of ground that stand apart, and
+	// so many tiles standing in, one behind another, in each.
+	EARTH_MARK_KINDS = 15,
+	EARTH_MARK_DEEP = 14,
 	EARTH_COPYRIGHT_MAX = 128,
 	EARTH_WHY_MAX = 96,
 	// What a vertex is for the GPU: where it is from its mesh's own place, three floats, and where in its picture,
@@ -119,6 +125,9 @@ bool earth_tree_graft(EarthTree *tree, uint32_t parent, const EarthTree *set);
 // with room for as many tiles as the tree held, gets where each is now, EARTH_NONE for one forgotten. The first
 // tile set always stays. How many tiles went.
 uint32_t earth_tree_prune(EarthTree *tree, uint32_t frame, uint32_t idle, uint32_t *remap);
+// Says a view still has a use for a tile, though it has not gone under it: every tile set over it counts as
+// gone under in `frame`, and so stays.
+void earth_tree_keep(EarthTree *tree, uint32_t node, uint32_t frame);
 // The name of a tile's file as its tile set gives it, a path on the server; "" if it has none.
 const char *earth_uri(const EarthTree *tree, uint32_t node);
 // The finest tile with a mesh held that lies under or over a place, given as the unit vector to it from the
@@ -136,14 +145,31 @@ typedef struct {
 	float tan_half_y;
 	float pixels;
 	float most_error;
+	// The distance from the eye, Earth radii, past which a tile may be wrong by more: twice as much by twice as
+	// far, and no more than that. A view along the ground reaches a thousand times as far as it is high, and
+	// its far end is under the air's haze. 0 for the same everywhere.
+	float relax_from;
 } EarthView;
 
 typedef struct {
-	// The tiles to draw: together they cover what the view sees of the Earth once, as far as the meshes held
-	// allow.
+	// The tiles to draw, in the order to draw them. Where the view wants finer tiles than are held, those that
+	// are held are drawn and the finest tile held over the rest stands in for it, after them in the list, so
+	// what is sharp stays sharp while the rest arrives. A tile standing in lies over the finer ones too, and
+	// is kept from showing through them by the frame's stencil: each tile writes its mark where it is seen,
+	// and one standing in is drawn only where the stencil is no more than its own mark (xsdk's compare
+	// "greater or equal", of the mark to the stencil). A mark is 0 for a tile with none standing in over
+	// it; else 16 times its kind of ground, the nearest ground's the greatest, and how many stand in over
+	// it, itself counted if it stands in and one more than its stand-in's if it does not.
 	uint32_t drawn[EARTH_DRAWN_MAX];
+	uint8_t marks[EARTH_DRAWN_MAX];
+	uint8_t standing[EARTH_DRAWN_MAX];
 	uint32_t drawn_count;
-	// The tiles whose files the view wants and hasn't, the most wanted first: tile sets, then the coarser meshes.
+	uint32_t standing_count;
+	// The tiles with meshes held that the view went through to finer ones: not drawn, and the first to stand
+	// in when the view turns to where the finer ones aren't held.
+	uint32_t passed[EARTH_PASSED_MAX];
+	uint32_t passed_count;
+	// The tiles whose files the view wants and hasn't, the most wanted first: what shows the worst as it is.
 	uint32_t wants[EARTH_WANTS_MAX];
 	float want_weights[EARTH_WANTS_MAX];
 	uint32_t want_count;
@@ -156,9 +182,17 @@ typedef struct {
 	bool too_many;
 } EarthChosen;
 
-// Chooses a frame's tiles. A tile is drawn in place of those under it until all of those the view sees are held,
-// and those under it are drawn in its place while its own mesh isn't.
+// Chooses a frame's tiles: the tiles fine enough for the view where they are held, finer ones held from before
+// where a coarser is wanted and isn't, and the finest held over the rest standing in. What isn't held is asked
+// for, first what shows the worst as it is. Of the tiles between one held and the one wanted, every other
+// level is passed over: each is a file to fetch and shows only until the next.
 void earth_select(EarthTree *tree, const EarthView *view, uint32_t frame, EarthChosen *chosen);
+// How many pixels a tile so far from the view's eye may be wrong by.
+float earth_allowed(const EarthView *view, float distance);
+// How many times finer a tile is than any view from the eye's place could want, whichever way it looked: over
+// 1, the tile over it would do from there, and its mesh is only of use again nearer by. A tile the Earth
+// hides from there is as fine as can be.
+float earth_surplus(const EarthNode *node, const EarthView *view);
 
 // A part of a mesh as its file holds it, little-endian: three floats a vertex, two floats of where in the picture,
 // indices of 1, 2 or 4 bytes each, and the picture's own file, a JPEG.

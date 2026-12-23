@@ -125,8 +125,9 @@ typedef struct {
 	// Whether the brake is on, for its lights; and whether the last move was stopped by something in the way.
 	bool braking;
 	bool blocked;
-	// How far it has gone since it was placed, metres.
+	// How far it has gone since it was placed, metres, and how far of that along something in its way.
 	double driven;
+	double slid;
 	// How many metres an Earth radius of the sphere it stands on is.
 	double radius_m;
 } Car;
@@ -140,7 +141,7 @@ typedef struct {
 void car_place(Car *car, const CarModel *model, const double towards[3], float heading, double radius_m,
 	CarGround ground, void *context);
 // Moves the car through a frame's time: the pedal and the wheel, the ground under its wheels, and whatever
-// stands in its way, which stops it.
+// stands in its way: met head on that stops it, and met at a slant the car slides along it.
 void car_drive(Car *car, const CarModel *model, float seconds, const CarControls *controls, CarGround ground,
 	void *context);
 // The place on the sphere that lies so far to the car's left and ahead of its middle, metres.

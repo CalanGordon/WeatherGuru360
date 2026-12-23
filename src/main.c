@@ -28,6 +28,7 @@
 #include "guard_watch.h"
 #include "http.h"
 #include "net.h"
+#include "roadbed.h"
 #include "shot.h"
 #include "street_loader.h"
 #include "sun.h"
@@ -66,6 +67,11 @@ enum {
 	SILENCE_SHOWN_S = 5,
 	// How long the screen says that the app stopped and started itself again.
 	RESUMED_SHOWN_S = 40,
+	// The map of the car's ground (roadbed.h): how many meshes answer for one, how many of its rows are made a
+	// frame, and how many frames a map stands before another is made for new meshes.
+	BED_NEAR_MAX = 48,
+	BED_ROWS_A_FRAME = 10,
+	BED_FRAMES_LEAST = 20,
 	EARTH_RADIUS_KM = 6371,
 	EARTH_AROUND_M = 40075017,
 	// The heights below which a screenshot is taken by itself, the first time the ground there is sharp.
@@ -125,6 +131,21 @@ static const float CHASE_LOOK_MOST = 2.8f;
 static const float CHASE_TURN_RATE = 3.5f;
 static const float CHASE_CLOSE_RATE = 2.2f;
 static const float CHASE_CLEAR_M = 1.6f;
+// And how it finds its room (chase_room): the line to it is looked under from so far behind the car's middle,
+// every so far, and so far to either side; a way with this share of the distance wanted clear will do; it
+// stands no nearer than the least; and it keeps this far over what is under it, all metres but the share.
+static const float CHASE_FROM_M = 2.5f;
+static const float CHASE_STEP_M = 0.75f;
+static const float CHASE_WIDE_M = 0.8f;
+static const float CHASE_ROOM_ENOUGH = 0.7f;
+static const float CHASE_LEAST_M = 3.5f;
+static const float CHASE_OVER_M = 0.8f;
+// The map of the car's ground (roadbed.h): the meshes within so far of its middle answer for it, metres; a
+// new one is begun when the car is this far from the last one's middle, about where the car will be in so
+// many seconds.
+static const double BED_REACH_M = 60.0;
+static const float BED_MOVE_M = 10.0f;
+static const float BED_AHEAD_SECONDS = 0.5f;
 // The first picture of the car is taken once it has been driven for this long.
 // Photographs that never came, which the car's way along the street then leaves out.
 enum { RAIL_BAD_MAX = 8, RAIL_ROUTE_MAX = 14, RAIL_ROUTE_FIRST = 5 };
@@ -210,6 +231,16 @@ typedef struct {
 	uint32_t car_stopped;
 	uint32_t car_asked;
 	uint32_t car_on_meshes;
+	// The map of the car's ground on Google's meshes, the meshes that answer for it and a number that changes
+	// when they do, and the frames since a map was begun; and how often the camera behind the car found no
+	// way clear, and was brought nearer at once.
+	Roadbed roadbed;
+	uint16_t bed_near[BED_NEAR_MAX];
+	uint32_t bed_near_count;
+	uint32_t bed_mark;
+	uint32_t bed_frames;
+	uint32_t chase_shut;
+	uint32_t chase_pulled;
 	bool shot_car;
 	// The street: whether a Mapillary token is here, whether the user has its photographs on, whether they
 	// are what is drawn now, for how long they have been, whose the nearest is, and counts.
@@ -417,8 +448,73 @@ static void steer_forecast(App *app, uint16_t pressed, uint16_t buttons, float s
 	app->field_full_seconds = full ? app->field_full_seconds + seconds : 0.0f;
 }
 
-// How high the ground stands at a place, for the car: by Google's meshes where they are what is drawn, a fine
-// one by the grid of its heights and a coarser by its average; else by the land's own heights.
+// How many metres an Earth radius of the sphere drawn is: Google's Earth is as wide as the equator, and the
+// app's own as the land's heights have it.
+static double sphere_radius_m(const App *app)
+{
+	return app->earth_view ? EARTH_RADIUS_M : (double)TERRAIN_EARTH_RADIUS_M;
+}
+
+// The map of the car's ground on Google's meshes (roadbed.h): the skin's height at a place, by the finest of the
+// meshes held that were found near the map's middle.
+static bool bed_top(void *context, const double towards[3], float *metres)
+{
+	App *const app = context;
+	float height = 0.0f;
+	if (!earth_draw_top(&app->globe.earth, app->bed_near, app->bed_near_count, towards, &height))
+		return false;
+	*metres = height * (float)EARTH_RADIUS_M;
+	return true;
+}
+
+// Finds the meshes near a place, and gives a number that changes when they do.
+static uint32_t bed_find(App *app, const double towards[3])
+{
+	const EarthDraw *const earth = &app->globe.earth;
+	app->bed_near_count =
+		earth_draw_near(earth, towards, (float)(BED_REACH_M / EARTH_RADIUS_M), app->bed_near, BED_NEAR_MAX);
+	uint32_t mark = app->bed_near_count;
+	for (uint32_t i = 0; i < app->bed_near_count; i++)
+		mark = mark * 31u + earth->held[app->bed_near[i]].node;
+	return mark;
+}
+
+// Makes the map about a place at once: a car is about to be stood there.
+static void bed_put(App *app, const double towards[3])
+{
+	if (!app->earth_view)
+		return;
+	app->bed_mark = bed_find(app, towards);
+	app->bed_frames = 0;
+	roadbed_make(&app->roadbed, towards, sphere_radius_m(app), bed_top, app);
+}
+
+// Keeps the map about the car: a few rows of one being made each frame, and a new one begun, a little ahead of
+// the car, when the car has left the middle of the last or the meshes about it are others than it was made of.
+static void bed_frame(App *app)
+{
+	if (!app->earth_view)
+		return;
+	Roadbed *const bed = &app->roadbed;
+	double middle[3];
+	if (roadbed_making(bed, middle)) {
+		(void)bed_find(app, middle);
+		(void)roadbed_work(bed, BED_ROWS_A_FRAME, bed_top, app);
+		return;
+	}
+	app->bed_frames++;
+	car_towards(&app->car, 0.0f, app->car.speed * BED_AHEAD_SECONDS, middle);
+	const uint32_t mark = bed_find(app, middle);
+	if (roadbed_away(bed, middle) > BED_MOVE_M || (mark != app->bed_mark && app->bed_frames >= BED_FRAMES_LEAST)) {
+		app->bed_mark = mark;
+		app->bed_frames = 0;
+		roadbed_begin(bed, middle, app->car.radius_m);
+	}
+}
+
+// How high the ground stands at a place, for the car: on Google's meshes the road of the map about the car, which
+// has the parked cars and the trees taken off it; where that doesn't reach, a mesh's average; else the land's own
+// heights.
 static bool car_ground(void *context, const double towards[3], float *metres)
 {
 	App *const app = context;
@@ -431,9 +527,8 @@ static bool car_ground(void *context, const double towards[3], float *metres)
 	if (app->earth_view) {
 		float height = 0.0f;
 		float highest = 0.0f;
-		if (earth_draw_height(&app->globe.earth, towards, &height)) {
+		if (roadbed_road(&app->roadbed, towards, metres)) {
 			app->car_on_meshes++;
-			*metres = height * (float)EARTH_RADIUS_M;
 			return true;
 		}
 		if (earth_draw_ground(&app->globe.earth, towards, &height, &highest)) {
@@ -446,11 +541,12 @@ static bool car_ground(void *context, const double towards[3], float *metres)
 	return true;
 }
 
-// How many metres an Earth radius of the sphere drawn is: Google's Earth is as wide as the equator, and the
-// app's own as the land's heights have it.
-static double sphere_radius_m(const App *app)
+// How high whatever stands at a place is, for the camera, which keeps over roofs and trees as the car does not.
+static bool camera_top(App *app, const double towards[3], float *metres)
 {
-	return app->earth_view ? EARTH_RADIUS_M : (double)TERRAIN_EARTH_RADIUS_M;
+	if (app->earth_view && !app->street_view && roadbed_top(&app->roadbed, towards, metres))
+		return true;
+	return car_ground(app, towards, metres);
 }
 
 // A puts the car on the ground where the camera looks, facing the way the camera does, and the driver in it;
@@ -648,6 +744,7 @@ static void rail_leave(App *app, bool ended)
 	const float speed = app->car.speed;
 	const double towards[3] = { app->car.towards[0], app->car.towards[1], app->car.towards[2] };
 	const double driven = app->car.driven;
+	bed_put(app, towards);
 	car_place(&app->car, &app->globe.car.model, towards, app->car.heading, sphere_radius_m(app), car_ground, app);
 	app->car.speed = speed;
 	app->car.driven = driven;
@@ -951,6 +1048,7 @@ static void toggle_car(App *app)
 	const Camera *const camera = &app->camera;
 	const double cos_lat = cos(camera->lat);
 	const double towards[3] = { cos_lat * sin(camera->lon), sin(camera->lat), cos_lat * cos(camera->lon) };
+	bed_put(app, towards);
 	car_place(&app->car, &app->globe.car.model, towards, camera->heading, sphere_radius_m(app), car_ground, app);
 	app->driving = true;
 	app->fly_across = app->fly_ahead = app->turn = app->tip = app->zoom = 0.0f;
@@ -977,6 +1075,7 @@ static void drive_car(App *app, const INPUT_GAMEPAD *pad, uint16_t pressed, floa
 	if (!app->street_view) {
 		const bool was_blocked = app->car.blocked;
 		const float speed_before = fabsf(app->car.speed);
+		bed_frame(app);
 		car_drive(&app->car, &app->globe.car.model, seconds, &controls, car_ground, app);
 		app->car_stopped += app->car.blocked && !was_blocked;
 		app->car_fastest = fmaxf(app->car_fastest, speed_before);
@@ -1002,8 +1101,31 @@ static float turn_within(float angle)
 	return angle;
 }
 
+// How far back from the car a camera tipped so far has nothing between it and the car, of the distance wanted:
+// whatever stands under the line from the car to the camera, and a little to either side of it, is to be under
+// the line by a margin that grows toward the camera.
+static float chase_room(App *app, const Car *from, float tilt, float wanted_m)
+{
+	const float look_m = from->height + CHASE_LOOK_M;
+	const float rise = cosf(tilt);
+	const float back = sinf(tilt);
+	// From past the car's own roof to a little past where the camera would stand.
+	for (float along_m = CHASE_FROM_M; along_m < wanted_m + CHASE_STEP_M; along_m += CHASE_STEP_M) {
+		const float margin_m = CHASE_CLEAR_M * fminf(along_m / CHASE_NEAR_M, 1.0f);
+		for (int side = -1; side <= 1; side++) {
+			double place[3];
+			float top_m = from->height;
+			car_towards(from, (float)side * CHASE_WIDE_M, -along_m * back, place);
+			if (camera_top(app, place, &top_m) && look_m + along_m * rise < top_m + margin_m)
+				return fmaxf(along_m - CHASE_STEP_M * 1.5f, 0.0f);
+		}
+	}
+	return wanted_m;
+}
+
 // The camera behind the car: it looks at the car from as far back and as near level as is wanted, or from
-// nearer and steeper where a wall or a roof stands between, and keeps over the ground under itself.
+// steeper and nearer where a wall, a roof or a tree stands between, and keeps over what is under itself. It
+// comes nearer at once, so nothing is ever between, and goes back out gently.
 static void chase(App *app, float seconds)
 {
 	Camera *const camera = &app->camera;
@@ -1015,43 +1137,54 @@ static void chase(App *app, float seconds)
 	const float behind = turn_within(turn_within(car->heading + app->chase_turn) - camera->heading);
 	camera->heading = turn_within(camera->heading + behind * fminf(seconds * CHASE_TURN_RATE, 1.0f));
 
-	// The ground under the line from the car to the camera, half way and at the camera, is to be under it.
-	static const float shares[] = { 1.0f, 0.75f, 0.55f };
 	const float wanted_m = app->chase_far ? CHASE_FAR_M : CHASE_NEAR_M;
 	Car from = *car;
 	from.heading = camera->heading;
-	float tilt = CHASE_TILT_LEAST * 0.6f;
-	float away_m = wanted_m * shares[2];
-	float under_m = car->height;
+	// As near level as is wanted if most of the distance is clear from there, else the first steeper way that
+	// is; with none, the one with the most room, or, with no room at all, as wanted and close behind the car:
+	// it is under a tree's crown or in a gateway, and from outside there is nothing of it to see.
+	float tilt = app->chase_tilt;
+	float away_m = 0.0f;
+	float most_m = -1.0f;
+	float most_tilt = app->chase_tilt;
 	bool found = false;
-	for (uint32_t i = 0; i < sizeof shares / sizeof shares[0] && !found; i++) {
-		for (float tipped = app->chase_tilt; tipped > CHASE_TILT_LEAST - 0.01f && !found; tipped -= CHASE_TILT_STEP) {
-			const float distance_m = wanted_m * shares[i];
-			bool clear = true;
-			float foot_m = car->height;
-			for (uint32_t step = 1; step <= 2 && clear; step++) {
-				const float share = (float)step * 0.5f;
-				double place[3];
-				car_towards(&from, 0.0f, -distance_m * sinf(tipped) * share, place);
-				car_ground(app, place, &foot_m);
-				const float line_m = car->height + CHASE_LOOK_M + distance_m * cosf(tipped) * share;
-				clear = line_m >= foot_m + CHASE_CLEAR_M * share;
-			}
-			if (clear) {
-				found = true;
-				tilt = tipped;
-				away_m = distance_m;
-				under_m = foot_m;
-			}
+	for (float tipped = app->chase_tilt; tipped > CHASE_TILT_LEAST - 0.01f && !found; tipped -= CHASE_TILT_STEP) {
+		const float room_m = chase_room(app, &from, tipped, wanted_m);
+		if (room_m >= wanted_m * CHASE_ROOM_ENOUGH) {
+			found = true;
+			tilt = tipped;
+			away_m = room_m;
+		} else if (room_m > most_m) {
+			most_m = room_m;
+			most_tilt = tipped;
 		}
+	}
+	if (!found) {
+		tilt = most_m >= CHASE_LEAST_M ? most_tilt : app->chase_tilt;
+		away_m = fmaxf(most_m, CHASE_LEAST_M);
+		app->chase_shut++;
 	}
 	// Up and over what is in the way quickly, and back down gently.
 	camera->tilt += (tilt - camera->tilt) * fminf(seconds * (tilt < camera->tilt ? 8.0f : 2.5f), 1.0f);
+	// Tipped as it is this frame, no further back than is clear.
+	const float room_m = fmaxf(chase_room(app, &from, camera->tilt, wanted_m), CHASE_LEAST_M);
+	const float away = fminf(away_m, room_m) * metre;
 	// From however far off the camera was: a share of the way each frame, of the distances' ratio, so it comes
 	// down from over a continent as it closes the last metres.
-	const float away = away_m * metre;
 	camera->altitude = away * powf(fmaxf(camera->altitude, away * 0.01f) / away, expf(-seconds * CHASE_CLOSE_RATE));
-	camera->under = under_m * metre;
+	if (camera->altitude < CHASE_FAR_M * 2.0f * metre && camera->altitude > room_m * metre) {
+		camera->altitude = room_m * metre;
+		app->chase_pulled++;
+	}
+	// What is under the camera: the roof or the crown it is over, or, under one, the road.
+	double place[3];
+	const float back_m = camera->altitude / metre * sinf(camera->tilt);
+	const float eye_m = car->height + CHASE_LOOK_M + camera->altitude / metre * cosf(camera->tilt);
+	float under_m = car->height;
+	car_towards(&from, 0.0f, -back_m, place);
+	if (camera_top(app, place, &under_m) && under_m > eye_m - CHASE_OVER_M)
+		(void)car_ground(app, place, &under_m);
+	camera->under = fminf(under_m, eye_m - CHASE_OVER_M) * metre;
 }
 
 // Flying: the left stick moves the place looked at along the ground, the right turns and tips the view, and
@@ -1705,6 +1838,7 @@ static void resume_car(App *app)
 	const double lat = app->earth_view ? earth_sphere_latitude(app->resume_car_lat) : app->resume_car_lat;
 	const double cos_lat = cos(lat);
 	const double towards[3] = { cos_lat * sin(app->resume_car_lon), sin(lat), cos_lat * cos(app->resume_car_lon) };
+	bed_put(app, towards);
 	car_place(&app->car, &app->globe.car.model, towards, app->resume_car_heading, sphere_radius_m(app), car_ground,
 		app);
 	app->driving = true;
@@ -1919,12 +2053,14 @@ static void run(App *app)
 				(unsigned)GUARD_SAY_SECONDS, (unsigned)guard.said, (unsigned)guard.passed_on);
 		}
 		if (now - status_at >= STATUS_SECONDS && app->driving)
-			app_log("app: the car is %.0f m on at %.0f km/h, its ground %.0f m up; something stopped it %u times; "
-				"of %u heights asked for it and its camera, the grids of Google's meshes gave %u, and %u meshes "
-				"held have one", app->car.driven,
-				(double)app->car.speed * 3.6, (double)app->car.height, (unsigned)app->car_stopped,
-				(unsigned)app->car_asked, (unsigned)app->car_on_meshes,
-				app->with_earth ? (unsigned)earth_draw_grids(&app->globe.earth) : 0u);
+			app_log("app: the car is %.0f m on at %.0f km/h, its ground %.0f m up; something stopped it %u times and "
+				"it slid %.0f m along what was in its way; of %u heights asked for it and its camera, the map of its "
+				"road on Google's meshes gave %u: %u maps made, %u of the last one's %u cells known, from %u meshes; "
+				"the camera had no way clear in %u frames and was brought nearer at once in %u", app->car.driven,
+				(double)app->car.speed * 3.6, (double)app->car.height, (unsigned)app->car_stopped, app->car.slid,
+				(unsigned)app->car_asked, (unsigned)app->car_on_meshes, (unsigned)app->roadbed.made,
+				(unsigned)app->roadbed.known, (unsigned)(ROADBED_CELLS * ROADBED_CELLS),
+				(unsigned)app->bed_near_count, (unsigned)app->chase_shut, (unsigned)app->chase_pulled);
 		if (now - status_at >= STATUS_SECONDS && app->with_street && app->driving) {
 			StreetLoaderCounts photos;
 			street_loader_counts(&photos);
@@ -2208,14 +2344,14 @@ int main(void)
 	app_check("car: the model built in was read and is on the GPU", car->ready && car->triangles > 50000);
 	if (app.cars_placed > 0) {
 		app_log("app: a car was placed %u times and driven %.0f m in %.0f s, %.0f km/h at the most; something "
-			"stopped it %u times; %u frames drew it; of %u heights asked for it and its camera, the grids of "
-			"Google's meshes gave %u", (unsigned)app.cars_placed, app.car.driven, (double)app.car_seconds,
+			"stopped it %u times; %u frames drew it; of %u heights asked for it and its camera, the map of its road "
+			"on Google's meshes gave %u", (unsigned)app.cars_placed, app.car.driven, (double)app.car_seconds,
 			(double)app.car_fastest * 3.6, (unsigned)app.car_stopped, (unsigned)car->frames_drawn,
 			(unsigned)app.car_asked, (unsigned)app.car_on_meshes);
 		app_check("app: the car that was placed was drawn", car->frames_drawn > 0);
 		// Driven over Google's tiles for a while, it stood on their own heights more often than not.
 		if (app.with_earth && app.car_seconds > 10.0f)
-			app_check("app: the car drove on the heights of Google's meshes",
+			app_check("app: the car drove on the road made of Google's meshes",
 				app.car_on_meshes * 2 > app.car_asked);
 	} else {
 		app_log("app: no car was placed: A puts one where the camera looks");

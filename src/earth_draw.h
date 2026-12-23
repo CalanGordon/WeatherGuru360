@@ -42,6 +42,9 @@ typedef struct {
 	bool dying;
 	// A tile of a whole region stays: it is small, and without it a view of somewhere new would have holes.
 	bool pinned;
+	// How many times finer it is than any view from where the eye was could want, as last worked out: over 2,
+	// it is the first to go for another's room.
+	float surplus;
 	// Its memory: so many units from the first.
 	uint32_t first_unit;
 	uint32_t unit_count;
@@ -86,6 +89,11 @@ typedef struct {
 	uint32_t held_count;
 	// The frame's tiles.
 	EarthChosen chosen;
+	// The view they were chosen for, which says what of the meshes held the eye's place has no use for; and
+	// which of the meshes is weighed next.
+	EarthView view;
+	bool has_view;
+	uint32_t weigh_at;
 	// What has arrived and waits for memory.
 	EarthLoaded arrived;
 	bool arrival_waits;
@@ -100,6 +108,10 @@ typedef struct {
 	uint32_t sets_taken;
 	uint32_t dropped;
 	uint32_t evicted;
+	// Of those given up, how many the eye's place had no use for; and of the tiles last drawn, how many stood
+	// in for finer ones.
+	uint32_t evicted_surplus;
+	uint32_t standing_drawn;
 	uint32_t drops_logged;
 	// How many frames running a view with room for the finest tiles has asked for coarser, and the most that was.
 	uint32_t coarse_frames;
@@ -160,10 +172,16 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 // enough to stand on is held.
 bool earth_draw_ground(const EarthDraw *earth, const double direction[3], float *height, float *highest);
 
-// How high the ground stands at a place by the meshes the last frame drew, where those are fine enough to
-// have their heights as a grid (earth.h): a roof or a tree's crown is ground as high as it stands. Earth radii
-// above the sphere. False where no such mesh is drawn.
-bool earth_draw_height(const EarthDraw *earth, const double direction[3], float *height);
+// The meshes held that have their heights as a grid (earth.h) and reach within `reach` of a place, a unit
+// vector from the Earth's centre, Earth radii: which of them, the finest grids first, as many as there is room
+// for. Held, not only drawn: what is behind the camera is as much ground as what is before it. Good until
+// the next earth_draw_prepare.
+uint32_t earth_draw_near(const EarthDraw *earth, const double direction[3], float reach, uint16_t *found,
+	uint32_t room);
+// How high the finest of those meshes that has the place stands there: a roof or a tree's crown is ground as
+// high as it stands. Earth radii above the sphere. False where none of them has it.
+bool earth_draw_top(const EarthDraw *earth, const uint16_t *found, uint32_t count, const double direction[3],
+	float *height);
 // How many of the meshes held have their heights as a grid, each 5 KB from malloc.
 uint32_t earth_draw_grids(const EarthDraw *earth);
 

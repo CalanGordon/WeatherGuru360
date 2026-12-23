@@ -27,6 +27,7 @@
 #include "../src/files.h"
 #include "../src/forecast.h"
 #include "../src/guard.h"
+#include "../src/roadbed.h"
 #include "../src/gzip.h"
 #include "../src/image.h"
 #include "../src/json.h"
@@ -2067,15 +2068,22 @@ static void check_earth_view(void)
 	for (uint32_t i = 0; i < 3; i++)
 		hold(&tree, under[i], EARTH_HELD);
 	earth_select(&tree, &view, 0, &chosen);
-	check("earth: and still while one of them is missing, so no tile is drawn over a part of itself",
-		chosen.drawn_count == 1 && chosen.drawn[0] == 0 && chosen.want_count == 1 &&
-		chosen.wants[0] == tile_named(&tree, under[3]));
+	bool three = chosen.drawn_count == 4 && chosen.standing_count == 1 && chosen.drawn[3] == 0 &&
+		chosen.standing[3] == 1 && chosen.marks[3] == EARTH_MARK_KINDS * 16 + 1 && chosen.whole &&
+		chosen.want_count == 1 && chosen.wants[0] == tile_named(&tree, under[3]);
+	for (uint32_t i = 0; i < 3 && three; i++)
+		three = is_drawn(&tree, &chosen, under[i]) && !chosen.standing[i] &&
+			chosen.marks[i] == EARTH_MARK_KINDS * 16 + 2;
+	check("earth: with one of the four missing the three held are drawn, and the coarse tile after them stands in "
+		"for the fourth, its mark under theirs so it shows through none of them", three);
 	hold(&tree, under[3], EARTH_HELD);
 	earth_select(&tree, &view, 0, &chosen);
-	bool four = chosen.drawn_count == 4 && chosen.whole && chosen.want_count == 0 && chosen.finest == 1;
+	bool four = chosen.drawn_count == 4 && chosen.whole && chosen.want_count == 0 && chosen.finest == 1 &&
+		chosen.standing_count == 0 && chosen.passed_count == 1 && chosen.passed[0] == 0;
 	for (uint32_t i = 0; i < 4; i++)
-		four = four && is_drawn(&tree, &chosen, under[i]);
-	check("earth: once all four are held they are drawn in its place, and nothing finer is asked for", four);
+		four = four && is_drawn(&tree, &chosen, under[i]) && chosen.marks[i] == 0;
+	check("earth: once all four are held they are drawn in its place with no mark, nothing finer is asked for, "
+		"and the coarse tile is one the view went through", four);
 
 	hold(&tree, "/v1/t/0_0_0.glb", EARTH_WAITING);
 	view = view_down(100000.0);
@@ -2085,8 +2093,9 @@ static void check_earth_view(void)
 		chosen.wants[0] == 0);
 	hold(&tree, under[2], EARTH_WAITING);
 	earth_select(&tree, &view, 0, &chosen);
-	check("earth: but not three of them, which would leave a hole, and they ask for nothing themselves",
-		chosen.drawn_count == 0 && !chosen.whole && chosen.want_count == 1 && chosen.wants[0] == 0);
+	check("earth: three of them stand in as far as they go, the view isn't whole, and they ask for nothing",
+		chosen.drawn_count == 3 && chosen.standing_count == 0 && !chosen.whole && chosen.want_count == 1 &&
+		chosen.wants[0] == 0);
 	const uint32_t root_retry = 100;
 	tree.nodes[0].state = EARTH_FAILED;
 	tree.nodes[0].retry_frame = root_retry;
@@ -2111,6 +2120,52 @@ static void check_earth_view(void)
 		no_corner = no_corner && chosen.wants[i] != tile_named(&tree, "/v1/t/2_0_0.glb") &&
 			chosen.wants[i] != tile_named(&tree, "/v1/t/2_3_3.glb");
 	check("earth: and none of the square's far corners", no_corner);
+
+	// The same view with one quarter's tile not held, and one of the sixteen held: that one is drawn, its
+	// quarter's tile stands in for the rest of the quarter, and the square's tile for the quarter not held.
+	hold(&tree, under[3], EARTH_WAITING);
+	hold(&tree, "/v1/t/2_1_1.glb", EARTH_HELD);
+	earth_select(&tree, &view, 0, &chosen);
+	uint32_t at_fine = EARTH_NONE;
+	uint32_t at_quarter = EARTH_NONE;
+	for (uint32_t i = 0; i < chosen.drawn_count; i++) {
+		if (chosen.drawn[i] == tile_named(&tree, "/v1/t/2_1_1.glb"))
+			at_fine = i;
+		if (chosen.drawn[i] == tile_named(&tree, under[0]))
+			at_quarter = i;
+	}
+	const uint32_t last = chosen.drawn_count - 1;
+	check("earth: a fine tile is drawn before the tile standing in over it, and that before the one over both, "
+		"each with a mark one under the last", chosen.drawn_count == 5 && chosen.standing_count == 4 &&
+		chosen.whole && at_fine < at_quarter && at_quarter < last && chosen.drawn[last] == 0 &&
+		!chosen.standing[at_fine] && chosen.marks[at_fine] == EARTH_MARK_KINDS * 16 + 3 &&
+		chosen.standing[at_quarter] && chosen.marks[at_quarter] == EARTH_MARK_KINDS * 16 + 2 &&
+		chosen.standing[last] && chosen.marks[last] == EARTH_MARK_KINDS * 16 + 1);
+	const EarthNode *const missing = &tree.nodes[tile_named(&tree, under[3])];
+	bool worst_first = chosen.want_count > 0 && chosen.wants[0] >= missing->first_child &&
+		chosen.wants[0] < missing->first_child + missing->child_count;
+	for (uint32_t i = 0; i < chosen.want_count; i++)
+		worst_first = worst_first && chosen.wants[i] != tile_named(&tree, under[3]);
+	check("earth: what shows the worst is asked for first, the finest tiles of the quarter with only the square's "
+		"tile over it, and the quarter's own, a level between, is passed over", worst_first);
+	hold(&tree, under[3], EARTH_HELD);
+	hold(&tree, "/v1/t/2_1_1.glb", EARTH_WAITING);
+
+	// A tile far from the eye may be wrong by more, up to twice; and which meshes the eye's place has no use for.
+	EarthView relaxed = view_down(20000.0);
+	relaxed.relax_from = 0.001f;
+	check("earth: a tile may be wrong by twice as much from twice as far as a view says, and no more than that",
+		earth_allowed(&view, 1.0f) == 16.0f && earth_allowed(&relaxed, 0.0005f) == 16.0f &&
+		fabsf(earth_allowed(&relaxed, 0.0015f) - 24.0f) < 0.01f && earth_allowed(&relaxed, 0.01f) == 32.0f);
+	const EarthView from_20 = view_down(20000.0);
+	const EarthView from_100 = view_down(100000.0);
+	EarthView from_behind = view_down(20000.0);
+	from_behind.eye[2] = -3.0;
+	const EarthNode *const fine = &tree.nodes[tile_named(&tree, "/v1/t/2_1_1.glb")];
+	check("earth: from 20 km up the square's tile is of use and from 100 km its finest are finer than any view "
+		"wants, as is any tile the Earth hides", earth_surplus(&tree.nodes[0], &from_20) < 1.0f &&
+		earth_surplus(fine, &from_20) < 2.0f && earth_surplus(fine, &from_100) > 4.0f &&
+		earth_surplus(fine, &from_behind) > 1000.0f);
 
 	view = view_down(20000.0);
 	view.forward[2] = 1.0f;
@@ -3065,6 +3120,25 @@ static void check_car(void)
 			stops > 0 && furthest > 29.0 && furthest < 30.3 && near(car.height, 100.0f, 0.05f));
 	}
 
+	// The same wall met at a slant: the car turns along it and goes on.
+	{
+		ground.kind = GROUND_WALL;
+		ground.line_m = 30.0;
+		car_place(&car, &model, up, 0.9f, ground.radius_m, car_test_ground, &ground);
+		const CarControls go = { 0.5f, 0.0f };
+		double furthest = 0.0;
+		for (uint32_t i = 0; i < 20 * 60; i++) {
+			car_drive(&car, &model, frame, &go, car_test_ground, &ground);
+			const double north = car_test_north(&ground, car.towards);
+			furthest = north > furthest ? north : furthest;
+		}
+		printf("car: met at a slant the wall turned it to %.2f rad, %.0f m on, %.1f m of them sliding, its middle "
+			"%.2f m north at the furthest\n", (double)car.heading, car.driven, car.slid, furthest);
+		check("car: a wall met at a slant doesn't stop it: it slides along, turns to go beside the wall and stays "
+			"this side of it", car.driven > 150.0 && car.slid > 1.0 && car.slid < car.driven &&
+			fabsf(car.heading - APP_PI / 2.0f) < 0.3f && furthest < 30.0 && furthest > 26.0);
+	}
+
 	// A slope of one in ten from 20 m on: the car climbs it, nose up.
 	{
 		ground.kind = GROUND_SLOPE;
@@ -3854,6 +3928,118 @@ static void check_guard(void)
 		coming_said && stood_said && strstr(line, "the Guide open") && coming < GUARD_LINE_MAX - 1);
 }
 
+// The skin the roadbed's checks are made of, about latitude 0, longitude 0, where east is x and north is y: a
+// road that climbs 5 cm a metre eastward, a kerb 15 cm high 25 m north, a parked car, a tree 6 m across, a house
+// 20 m square, and nothing known further west than 35 m.
+static bool roadbed_test_top(void *context, const double towards[3], float *metres)
+{
+	uint32_t *const asked = context;
+	(*asked)++;
+	const double east = towards[0] * EARTH_RADIUS_M;
+	const double north = towards[1] * EARTH_RADIUS_M;
+	if (east < -35.0)
+		return false;
+	double height = 50.0 + 0.05 * east + (north > 25.0 ? 0.15 : 0.0);
+	if (east > 3.0 && east < 5.0 && north > -2.0 && north < 2.5)
+		height += 1.5;
+	if ((east + 10.0) * (east + 10.0) + (north - 5.0) * (north - 5.0) < 9.0)
+		height += 7.0;
+	if (east > 10.0 && east < 30.0 && north > -30.0 && north < -10.0)
+		height += 12.0;
+	*metres = (float)height;
+	return true;
+}
+
+static void roadbed_test_place(double east, double north, double towards[3])
+{
+	towards[0] = east / EARTH_RADIUS_M;
+	towards[1] = north / EARTH_RADIUS_M;
+	towards[2] = sqrt(1.0 - towards[0] * towards[0] - towards[1] * towards[1]);
+}
+
+static float roadbed_test_road(const Roadbed *bed, double east, double north)
+{
+	double towards[3];
+	float metres = -1.0f;
+	roadbed_test_place(east, north, towards);
+	return roadbed_road(bed, towards, &metres) ? metres : -1.0f;
+}
+
+static float roadbed_test_skin(const Roadbed *bed, double east, double north)
+{
+	double towards[3];
+	float metres = -1.0f;
+	roadbed_test_place(east, north, towards);
+	return roadbed_top(bed, towards, &metres) ? metres : -1.0f;
+}
+
+// The ground a car drives on where the ground is a photographed mesh (src/roadbed.h).
+static void check_roadbed(void)
+{
+	static Roadbed bed;
+	static Roadbed pieces;
+	uint32_t asked = 0;
+	const double middle[3] = { 0.0, 0.0, 1.0 };
+	roadbed_clear(&bed);
+	double towards[3];
+	float metres = 0.0f;
+	roadbed_test_place(0.0, 0.0, towards);
+	check("roadbed: before a map is made nothing is known, and no place is near one",
+		!roadbed_road(&bed, towards, &metres) && !roadbed_top(&bed, towards, &metres) &&
+		roadbed_away(&bed, towards) > 1e6f && !roadbed_making(&bed, towards));
+	roadbed_make(&bed, middle, EARTH_RADIUS_M, roadbed_test_top, &asked);
+	printf("roadbed: a map asked for %u heights and knows %u cells; over the parked car the road is %.2f m and the "
+		"skin %.2f, over the tree %.2f and %.2f, on the house %.2f and %.2f\n", (unsigned)asked, (unsigned)bed.known,
+		(double)roadbed_test_road(&bed, 4.0, 0.0), (double)roadbed_test_skin(&bed, 4.0, 0.0),
+		(double)roadbed_test_road(&bed, -10.0, 5.0), (double)roadbed_test_skin(&bed, -10.0, 5.0),
+		(double)roadbed_test_road(&bed, 20.0, -20.0), (double)roadbed_test_skin(&bed, 20.0, -20.0));
+	check("roadbed: a map is made of a height asked for each cell, and is in use once whole",
+		asked == ROADBED_CELLS * ROADBED_CELLS && bed.ready && !bed.making && bed.made == 1 &&
+		bed.known == ROADBED_CELLS * (ROADBED_CELLS - 5));
+	check("roadbed: a parked car is in the skin and not in the road, which goes on under it as it slopes",
+		near(roadbed_test_skin(&bed, 4.0, 0.0), 51.7f, 0.05f) && near(roadbed_test_road(&bed, 4.0, 0.0), 50.2f, 0.1f));
+	check("roadbed: nor is a tree 6 m across, though the skin has it 7 m high",
+		near(roadbed_test_skin(&bed, -10.0, 5.0), 56.5f, 0.1f) && near(roadbed_test_road(&bed, -10.0, 5.0), 49.5f, 0.15f));
+	check("roadbed: a house stays, to its walls: its roof is the road in its middle and a metre and a half inside "
+		"the wall, and the street is 2 m outside it",
+		near(roadbed_test_road(&bed, 20.0, -20.0), 63.0f, 0.1f) &&
+		near(roadbed_test_road(&bed, 11.5, -20.0), 62.575f, 0.1f) &&
+		near(roadbed_test_road(&bed, 8.0, -20.0), 50.4f, 0.1f));
+	check("roadbed: the road keeps its slope, 1 m in 20, and its kerb",
+		near(roadbed_test_road(&bed, 0.0, 15.0) - roadbed_test_road(&bed, -20.0, 15.0), 1.0f, 0.05f) &&
+		near(roadbed_test_road(&bed, 0.0, 28.0) - roadbed_test_road(&bed, 0.0, 22.0), 0.15f, 0.05f));
+	roadbed_test_place(-37.0, 0.0, towards);
+	const bool unknown = !roadbed_road(&bed, towards, &metres) && !roadbed_top(&bed, towards, &metres);
+	roadbed_test_place(45.0, 0.0, towards);
+	check("roadbed: where nobody knows the skin, and past the map's edge, there is no road, and a place's distance "
+		"from the map's middle is known", unknown && !roadbed_road(&bed, towards, &metres) &&
+		near(roadbed_away(&bed, towards), 45.0f, 0.01f));
+
+	// Made a few rows a frame, about a place 6 m east: the first map stays in use until the second is whole, and
+	// the second has the same road.
+	asked = 0;
+	roadbed_clear(&pieces);
+	roadbed_make(&pieces, middle, EARTH_RADIUS_M, roadbed_test_top, &asked);
+	roadbed_test_place(6.0, 0.0, towards);
+	roadbed_begin(&pieces, towards, EARTH_RADIUS_M);
+	double making[3] = { 0.0, 0.0, 0.0 };
+	uint32_t turns = 0;
+	uint32_t wholes = 0;
+	bool old_in_use = roadbed_making(&pieces, making) && near((float)(making[0] * EARTH_RADIUS_M), 6.0f, 0.01f);
+	while (pieces.making && turns < 100) {
+		old_in_use = old_in_use && near(roadbed_away(&pieces, towards), 6.0f, 0.01f);
+		wholes += roadbed_work(&pieces, 10, roadbed_test_top, &asked);
+		turns++;
+	}
+	check("roadbed: made ten rows a frame a map takes eleven frames, the map before it in use until then",
+		turns == ROADBED_CELLS / 10 + 3 && wholes == 1 && old_in_use && pieces.made == 2 &&
+		near(roadbed_away(&pieces, towards), 0.0f, 0.01f));
+	check("roadbed: and has the road the first had, at the same places",
+		near(roadbed_test_road(&pieces, 4.0, 0.0), roadbed_test_road(&bed, 4.0, 0.0), 0.05f) &&
+		near(roadbed_test_road(&pieces, 20.0, -20.0), 63.0f, 0.1f) &&
+		near(roadbed_test_road(&pieces, -10.0, 5.0), 49.5f, 0.15f));
+}
+
 int main(void)
 {
 	check_axes();
@@ -3885,6 +4071,7 @@ int main(void)
 	check_car();
 	check_street();
 	check_guard();
+	check_roadbed();
 	app_log_checks();
 	return failed ? 1 : 0;
 }

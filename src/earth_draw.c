@@ -36,6 +36,8 @@ enum {
 	IDLE_FRAMES = 300,
 	UNITS_SPARE = 1536,
 	HELD_SPARE = 32,
+	// How many of the meshes held are weighed a frame (weigh): all of them every sixteen frames.
+	WEIGHED_A_FRAME = EARTH_HELD_MAX / 16,
 	// How long a mesh waits for memory before it is dropped, and how long before a file that failed, or a mesh
 	// dropped, is asked for again; a file the server no longer has is never asked for again.
 	ARRIVAL_WAIT_FRAMES = 30,
@@ -64,6 +66,12 @@ static const float ERROR_MOST = 128.0f;
 // is too coarse to stand the camera on.
 static const float PIN_RADIUS = 0.05f;
 static const float STAND_RADIUS = 0.001f;
+// A mesh this many times finer than any view from the eye's place could want is of no use from there.
+static const float SURPLUS_SURE = 2.0f;
+// A tile may be wrong by more from this many times the camera's height over its ground away, and from no
+// nearer than the second, Earth radii (earth.h, EarthView's relax_from).
+static const float RELAX_CLEARS = 16.0f;
+static const float RELAX_LEAST = (float)(400.0 / EARTH_RADIUS_M);
 // What a mesh has for its tile once the tree has forgotten the tile, until the mesh's memory is free.
 static const uint32_t FORGOTTEN = 0xFFFFFFFEu;
 
@@ -238,9 +246,29 @@ static void bury(EarthDraw *earth)
 	}
 }
 
-// Gives up the meshes drawn longest ago, none drawn within `idle` frames, until so many units and so many places
-// are free or on their way to being. False if that many can't be had.
-static bool make_room(EarthDraw *earth, uint32_t units, uint32_t places, uint32_t idle)
+// How readily a mesh is given up for another's room. Never one a frame drew or went through within KEEP_FRAMES,
+// nor a whole region's. First those no view from where the eye is could use, whichever way it looked: finer than
+// their distance asks for, or behind the Earth. Then those not drawn for a while, the longest first: they are
+// what a view that turns round would draw, so they stay while there is room. Last, anything not in the frame.
+enum {
+	GO_SURPLUS,
+	GO_IDLE,
+	GO_ANY,
+};
+
+static bool can_go(const EarthDraw *earth, const EarthHeld *held, uint32_t how)
+{
+	if (held->node == EARTH_NONE || held->dying || held->pinned)
+		return false;
+	const uint32_t idle = earth->frame - held->last_frame;
+	if (idle < KEEP_FRAMES)
+		return false;
+	return how == GO_ANY || (how == GO_IDLE && idle >= IDLE_FRAMES) || held->surplus >= SURPLUS_SURE;
+}
+
+// Gives up meshes, the readiest to go first and none less ready than `how`, until so many units and so many
+// places are free or on their way to being. False if that many can't be had.
+static bool make_room(EarthDraw *earth, uint32_t units, uint32_t places, uint32_t how)
 {
 	uint32_t units_coming = earth->units - earth->units_taken;
 	uint32_t places_coming = EARTH_HELD_MAX - earth->held_count;
@@ -251,29 +279,35 @@ static bool make_room(EarthDraw *earth, uint32_t units, uint32_t places, uint32_
 		}
 	}
 	while (units_coming < units || places_coming < places) {
-		EarthHeld *oldest = NULL;
+		EarthHeld *goes = NULL;
+		bool surplus = false;
 		for (uint32_t i = 0; i < EARTH_HELD_MAX; i++) {
 			EarthHeld *const held = &earth->held[i];
-			if (held->node == EARTH_NONE || held->dying || held->pinned || earth->frame - held->last_frame < idle)
+			if (!can_go(earth, held, how))
 				continue;
-			if (!oldest || held->last_frame < oldest->last_frame)
-				oldest = held;
+			const bool spare = held->surplus >= SURPLUS_SURE;
+			if (!goes || (spare && !surplus) || (spare == surplus &&
+				(spare ? held->surplus > goes->surplus : held->last_frame < goes->last_frame))) {
+				goes = held;
+				surplus = spare;
+			}
 		}
-		if (!oldest)
+		if (!goes)
 			return false;
-		units_coming += oldest->unit_count;
+		units_coming += goes->unit_count;
 		places_coming++;
-		give_up(earth, oldest);
+		give_up(earth, goes);
 		earth->evicted++;
+		earth->evicted_surplus += surplus;
 	}
 	return true;
 }
 
-// Gives up the meshes in the first run of so many units, all in one block, that are free or of meshes last drawn
-// `idle` frames ago or longer, so the run is free once the frames queued are through with them. A mesh needs
-// its memory in one piece, and a pool that has been full for a while has its free units scattered: making room
-// by the total alone left meshes waiting for a piece that never came. False if there is no such run.
-static bool free_run(EarthDraw *earth, uint32_t count, uint32_t idle)
+// Gives up the meshes in the first run of so many units, all in one block, that are free or of meshes as ready
+// to go as `how`, so the run is free once the frames queued are through with them. A mesh needs its memory in
+// one piece, and a pool that has been full for a while has its free units scattered: making room by the total
+// alone left meshes waiting for a piece that never came. False if there is no such run.
+static bool free_run(EarthDraw *earth, uint32_t count, uint32_t how)
 {
 	for (uint32_t chunk = 0; chunk < earth->chunk_count; chunk++) {
 		uint32_t run = 0;
@@ -282,7 +316,7 @@ static bool free_run(EarthDraw *earth, uint32_t count, uint32_t idle)
 			bool goes = owner == 0;
 			if (!goes) {
 				const EarthHeld *const held = &earth->held[owner - 1];
-				goes = held->dying || (!held->pinned && earth->frame - held->last_frame >= idle);
+				goes = held->dying || can_go(earth, held, how);
 			}
 			run = goes ? run + 1 : 0;
 			if (run < count)
@@ -291,6 +325,7 @@ static bool free_run(EarthDraw *earth, uint32_t count, uint32_t idle)
 				const uint32_t in_it = earth->unit_owner[unit];
 				if (in_it == 0 || earth->held[in_it - 1].dying)
 					continue;
+				earth->evicted_surplus += earth->held[in_it - 1].surplus >= SURPLUS_SURE;
 				give_up(earth, &earth->held[in_it - 1]);
 				earth->evicted++;
 			}
@@ -298,6 +333,24 @@ static bool free_run(EarthDraw *earth, uint32_t count, uint32_t idle)
 		}
 	}
 	return false;
+}
+
+// Works out anew, for a few of the meshes held each frame, how much finer each is than the eye's place has any
+// use for; and says of those it has a use for that their tile sets are to stay, though the view may not have
+// gone under them: a view that turns round then finds them as it left them.
+static void weigh(EarthDraw *earth)
+{
+	if (!earth->has_view)
+		return;
+	for (uint32_t i = 0; i < WEIGHED_A_FRAME; i++) {
+		EarthHeld *const held = &earth->held[earth->weigh_at];
+		earth->weigh_at = (earth->weigh_at + 1) % EARTH_HELD_MAX;
+		if (held->node == EARTH_NONE || held->dying || held->node >= earth->tree.count)
+			continue;
+		held->surplus = earth_surplus(&earth->tree.nodes[held->node], &earth->view);
+		if (held->surplus < SURPLUS_SURE)
+			earth_tree_keep(&earth->tree, held->node, earth->frame);
+	}
 }
 
 // Starts the tree again from the first tile set: every mesh goes, and what is on its way for the old tree is
@@ -551,8 +604,8 @@ static bool take_arrival(EarthDraw *earth)
 		// frames until their memory is free: first those not drawn for a while, then any not in the frame.
 		if (placing == NO_ROOM && earth->arrival_frames < ARRIVAL_WAIT_FRAMES) {
 			const bool asked = earth->arrival_frames % (FRAMES_BEFORE_REUSE + 2) != 0;
-			if (asked || (make_room(earth, 0, 1, KEEP_FRAMES) &&
-				(free_run(earth, units, IDLE_FRAMES) || free_run(earth, units, KEEP_FRAMES)))) {
+			if (asked || (make_room(earth, 0, 1, GO_ANY) && (free_run(earth, units, GO_SURPLUS) ||
+				free_run(earth, units, GO_IDLE) || free_run(earth, units, GO_ANY)))) {
 				earth->arrival_frames++;
 				return false;
 			}
@@ -603,8 +656,10 @@ void earth_draw_prepare(EarthDraw *earth, const Camera *camera, uint32_t frame, 
 		if ((seconds_now() - start) * 1000.0 > (double)TAKE_BUDGET_MS)
 			break;
 	}
-	// Some memory and some places are kept spare of what hasn't been drawn for a while.
-	(void)make_room(earth, UNITS_SPARE, HELD_SPARE, IDLE_FRAMES);
+	// Some memory and some places are kept spare: of what the eye's place has no use for, then of what hasn't
+	// been drawn for a while.
+	weigh(earth);
+	(void)make_room(earth, UNITS_SPARE, HELD_SPARE, GO_IDLE);
 
 	const EarthView view = {
 		.eye = { camera->eye_exact[0], camera->eye_exact[1], camera->eye_exact[2] },
@@ -615,9 +670,19 @@ void earth_draw_prepare(EarthDraw *earth, const Camera *camera, uint32_t frame, 
 		.tan_half_y = camera->tan_half_fov_y,
 		.pixels = height_pixels / (2.0f * camera->tan_half_fov_y),
 		.most_error = earth->most_error,
+		.relax_from = fmaxf(camera->clear * RELAX_CLEARS, RELAX_LEAST),
 	};
 	EarthChosen *const chosen = &earth->chosen;
 	earth_select(&earth->tree, &view, frame, chosen);
+	earth->view = view;
+	earth->has_view = true;
+	// The tiles the view went through to finer ones are kept as those drawn are: they stand in the moment
+	// the view turns to where the finer ones aren't.
+	for (uint32_t i = 0; i < chosen->passed_count; i++) {
+		const uint32_t held = earth->tree.nodes[chosen->passed[i]].held;
+		if (held < EARTH_HELD_MAX)
+			earth->held[held].last_frame = frame;
+	}
 	// What the frame's own tiles take of the memory: the rest is of tiles drawn before, kept while there is room.
 	uint32_t drawn_units = 0;
 	for (uint32_t i = 0; i < chosen->drawn_count; i++) {
@@ -693,6 +758,12 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 	xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH, camera->ground_projection.m, 4);
 
 	const EarthChosen *const chosen = &earth->chosen;
+	// With a tile standing in, every tile writes its mark to the frame's stencil where it is seen, and one
+	// standing in is drawn only where the stencil is no more than its own mark: not through the finer tiles
+	// over its own ground (earth.h, EarthChosen).
+	const bool marked = chosen->standing_count > 0;
+	uint32_t state_of = 0xFFFFFFFFu;
+	earth->standing_drawn = 0;
 	uint32_t finest = 0;
 	for (uint32_t i = 0; i < chosen->drawn_count; i++) {
 		const EarthNode *const node = &earth->tree.nodes[chosen->drawn[i]];
@@ -701,6 +772,27 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 		const EarthHeld *const held = &earth->held[node->held];
 		if (held->dying || held->node != chosen->drawn[i])
 			continue;
+		const uint32_t state_wanted = (uint32_t)chosen->marks[i] | (uint32_t)chosen->standing[i] << 8;
+		if (marked && state_wanted != state_of) {
+			const XsdkDepthStencil setting = {
+				.depth_test = true,
+				.depth_write = true,
+				.depth_compare = XSDK_COMPARE_LESS_EQUAL,
+				.stencil_test = true,
+				.stencil_compare = chosen->standing[i] ? XSDK_COMPARE_GREATER_EQUAL : XSDK_COMPARE_ALWAYS,
+				.stencil_fail = XSDK_STENCIL_KEEP,
+				.stencil_depth_fail = XSDK_STENCIL_KEEP,
+				.stencil_pass = XSDK_STENCIL_REPLACE,
+				.stencil_reference = chosen->marks[i],
+				.stencil_read_mask = 0xFF,
+				.stencil_write_mask = 0xFF,
+			};
+			XsdkDepthStencilState state;
+			xsdk_gpu_depth_stencil_state(&state, &setting);
+			xsdk_gpu_set_depth_stencil(&state);
+			state_of = state_wanted;
+		}
+		earth->standing_drawn += chosen->standing[i];
 		// The mesh's middle from the camera, in doubles: close to the ground a float of either is a metre out.
 		// And where that middle is in the grain: its place in repeats, less the whole ones, in doubles too.
 		const double repeats = EARTH_RADIUS_M / EARTH_GRAIN_REPEAT_M;
@@ -754,35 +846,50 @@ bool earth_draw_ground(const EarthDraw *earth, const double direction[3], float 
 }
 
 
-bool earth_draw_height(const EarthDraw *earth, const double direction[3], float *height)
+uint32_t earth_draw_near(const EarthDraw *earth, const double direction[3], float reach, uint16_t *found,
+	uint32_t room)
 {
-	if (!earth->ready)
-		return false;
-	// Of the meshes the frame draws, which cover the ground once: those whose grids hold the place. Meshes side
-	// by side both reach a little past their shared edge, and there the higher is the ground.
-	const EarthChosen *const chosen = &earth->chosen;
-	bool found = false;
-	for (uint32_t i = 0; i < chosen->drawn_count; i++) {
-		const EarthNode *const node = &earth->tree.nodes[chosen->drawn[i]];
-		if (node->state != EARTH_HELD || node->held >= EARTH_HELD_MAX)
+	uint32_t count = 0;
+	if (!earth->ready || room == 0)
+		return 0;
+	for (uint32_t i = 0; i < EARTH_HELD_MAX; i++) {
+		const EarthHeld *const held = &earth->held[i];
+		if (held->node == EARTH_NONE || held->dying || !held->grid || held->grid->span <= 0.0f)
 			continue;
-		const EarthHeld *const held = &earth->held[node->held];
-		if (held->dying || held->node != chosen->drawn[i] || !held->grid)
-			continue;
-		// Its middle is nowhere near: no need to ask its grid.
+		// How far the place is from the mesh's middle, along the ground.
 		const double *const origin = held->origin;
 		const double along = direction[0] * origin[0] + direction[1] * origin[1] + direction[2] * origin[2];
 		const double away_squared =
 			origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2] - along * along;
-		if (along <= 0.0 || away_squared > (double)held->reach * (double)held->reach)
+		const double within = (double)held->reach + (double)reach;
+		if (along <= 0.0 || away_squared > within * within)
 			continue;
-		float here = 0.0f;
-		if (!earth_grid_height(held->grid, direction, &here))
-			continue;
-		*height = found && *height > here ? *height : here;
-		found = true;
+		// Among those found, by how fine its grid is; the coarsest falls off a list that is full.
+		const float fine = held->grid->cells_per[0];
+		uint32_t at = count;
+		if (count == room) {
+			if (earth->held[found[count - 1]].grid->cells_per[0] >= fine)
+				continue;
+			at = count - 1;
+		} else {
+			count++;
+		}
+		for (; at > 0 && earth->held[found[at - 1]].grid->cells_per[0] < fine; at--)
+			found[at] = found[at - 1];
+		found[at] = (uint16_t)i;
 	}
-	return found;
+	return count;
+}
+
+bool earth_draw_top(const EarthDraw *earth, const uint16_t *found, uint32_t count, const double direction[3],
+	float *height)
+{
+	for (uint32_t i = 0; i < count; i++) {
+		const EarthHeld *const held = &earth->held[found[i]];
+		if (held->node != EARTH_NONE && !held->dying && held->grid && earth_grid_height(held->grid, direction, height))
+			return true;
+	}
+	return false;
 }
 
 uint32_t earth_draw_grids(const EarthDraw *earth)
