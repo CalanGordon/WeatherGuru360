@@ -1701,7 +1701,9 @@ static StreetDrawn draw_street_frame(const std::vector<StreetShown> &shown, cons
 {
 	const double pi = 3.14159265358979323846;
 	const double radius_m = 6378137.0;
-	const StreetPhoto &first = shown[0].photo;
+	// The photograph the view is from: the first, or the next spot's once the camera has arrived there.
+	const size_t spot = view.arrived >= 1.0f && shown.size() > 4 ? 4 : 0;
+	const StreetPhoto &first = shown[spot].photo;
 	// The camera looks, from `altitude` back, at a place on the ground's sphere lifted to the eye's height:
 	// that place is found so that the eye is where the view asks.
 	const double heading = (double)view.heading * pi / 180.0;
@@ -1717,7 +1719,7 @@ static StreetDrawn draw_street_frame(const std::vector<StreetShown> &shown, cons
 	camera.heading = (float)heading;
 	camera.tilt = (float)tilt;
 	camera.altitude = (float)(altitude_m / radius_m);
-	const double eye_m = (double)ground_m + (double)shown[0].mesh.camera_m + (double)view.up_m;
+	const double eye_m = (double)ground_m + (double)shown[spot].mesh.camera_m + (double)view.up_m;
 	camera.ground = (float)((eye_m - altitude_m * cos(tilt)) / radius_m);
 	camera.under = (float)((double)ground_m / radius_m);
 	camera_update(&camera, (float)WIDTH / (float)HEIGHT);
@@ -1737,6 +1739,7 @@ static StreetDrawn draw_street_frame(const std::vector<StreetShown> &shown, cons
 				glsl::mix(vec3(0.62f, 0.72f, 0.86f), vec3(0.25f, 0.42f, 0.74f), glsl::clamp(lift * 1.4f, 0.0f, 1.0f));
 		}
 	}
+	const double first_at[3] = { cos(first.lat) * sin(first.lon), sin(first.lat), cos(first.lat) * cos(first.lon) };
 	// The four photographs of the first one's spot under, and the next spot's over them as far as it is in.
 	for (size_t i = 0; i < 4 && i < shown.size(); i++)
 		draw_street(shown[i], camera, 1.0f, i == 0 ? 200 : 100, STREET_DEPTH_UNDER, 1.0f, colour, depth, owner);
@@ -1754,13 +1757,13 @@ static StreetDrawn draw_street_frame(const std::vector<StreetShown> &shown, cons
 		const double east[3] = { cos(first.lon), 0.0, -sin(first.lon) };
 		const double north[3] = { -sin(first.lat) * sin(first.lon), cos(first.lat), -sin(first.lat) * cos(first.lon) };
 		glsl::sampler2D photo;
-		photo.levels = &shown[0].picture;
+		photo.levels = &shown[spot].picture;
 		size_t covered = 0;
 		for (uint32_t y = 0; y < HEIGHT; y++) {
 			for (uint32_t x = 0; x < WIDTH; x++) {
 				const size_t at = (size_t)y * WIDTH + x;
 				covered += owner[at] != 0;
-				if (owner[at] != 200)
+				if (owner[at] != (spot == 0 ? 200 : 50))
 					continue;
 				const double cx = ((double)x + 0.5) / (double)WIDTH * 2.0 - 1.0;
 				const double cy = 1.0 - ((double)y + 0.5) / (double)HEIGHT * 2.0;
@@ -2504,13 +2507,13 @@ int main(int argc, char **argv)
 			{ "the way the car drove, from the spot itself", 0.0f, 0.0f, 0.0f, 32.5f, 80.0f, 0.0f },
 			{ "a third of the way to the next spot, its photograph a third in", -2.0f, 0.0f, 0.0f, 32.5f, 80.0f, 0.33f },
 			{ "two thirds of the way, two thirds in", -4.0f, 0.0f, 0.0f, 32.5f, 80.0f, 0.67f },
-			{ "at the next spot, its photograph all there is", -6.1f, 0.0f, 0.0f, 32.5f, 80.0f, 1.0f },
+			{ "at the next spot, its photograph all there is", 0.0f, 0.0f, 0.0f, 32.5f, 80.0f, 1.0f },
 		};
 		for (size_t i = 0; i < sizeof street_views / sizeof street_views[0]; i++) {
 			char path[512];
 			snprintf(path, sizeof path, "%s/preview_%u.jpg", folder, (unsigned)(before + i));
 			const StreetDrawn drawn = draw_street_frame(shown, street_views[i], ground_m, path);
-			if (i < 2) {
+			if (i < 2 || street_views[i].arrived >= 1.0f) {
 				const bool same = drawn.compared > (uint32_t)(WIDTH * HEIGHT / 5) && drawn.off < 0.02;
 				printf("%s: preview: from a photograph's own camera, street.vert and street.frag show the photograph as "
 					"its lens saw it: %s\n", same ? "PASS" : "FAIL", street_views[i].name);

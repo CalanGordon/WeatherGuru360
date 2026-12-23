@@ -98,8 +98,8 @@ The street photographs and their meshes are Mapillary's (https://www.mapillary.c
 under the Creative Commons Attribution-ShareAlike licence (CC BY-SA 4.0,
 https://creativecommons.org/licenses/by-sa/4.0/), and fetched while the app runs with the user's own Mapillary
 token; none is kept on the console's disk. The app names Mapillary, the licence and the photograph's
-contributor on screen while a photograph shows. Four photographs with their meshes, and the server's answer
+contributor on screen while a photograph shows. Five photographs with their meshes, and the server's answer
 that lists them with its addresses taken out, are in `tests/street/` and `tests/street_sample.json`, for the
-build's checks and previews: Mapillary images 1068009682756880, 1377839174489819, 1542896784301765 and
-2185371035361404 (https://www.mapillary.com/app/?pKey=1068009682756880 and likewise), by the contributor
-eliasgander, 2020, CC BY-SA 4.0, unchanged but for the size Mapillary serves them at, 1,024 pixels.
+build's checks and previews: Mapillary images 1068009682756880, 1377839174489819, 1542896784301765,
+2185371035361404 and 1685678609168815 (https://www.mapillary.com/app/?pKey=1068009682756880 and likewise), by
+the contributor eliasgander, 2020, CC BY-SA 4.0, unchanged but for the size Mapillary serves them at, 1,024 pixels.

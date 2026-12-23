@@ -23,7 +23,7 @@ place, up its hills and off its roofs, stopped by its walls and whatever else st
 | Right stick | tip the view up toward the horizon and turn it; click it to look straight down again, north up |
 | Triggers | right goes down toward the ground, left back out to space |
 | A | put a car on the ground where the camera looks, and get in; A again gets out, and the car stays there |
-| In the car | left stick steers, right trigger goes, left trigger brakes and then backs; right stick looks about the car, and a click of it stands the camera further back; a click of the left stick puts the street photographs away or brings them back |
+| In the car | left stick steers, right trigger goes, left trigger brakes and then backs; right stick looks about the car, and a click of it stands the camera further back; a click of the left stick puts the street photographs away or brings them back. On the street photographs: right trigger goes on, the left stick held left or right takes the next turn, left trigger stops and then turns back |
 | B | hide or show the clouds |
 | LB and RB | go through the forecast's fields painted over the globe: temperature, humidity, rain, and none |
 | Start | play the forecast's 48 hours, from now, again and again; Start or the D-pad stops it |
@@ -76,11 +76,13 @@ silent, and the app gives the requests up and asks again.
 ### The street, from photographs
 
 With a Mapillary token on the console too, the car drives through the street itself wherever somebody has
-photographed it for Mapillary (https://www.mapillary.com): each street-level photograph is laid on the 3D
-mesh Mapillary made of what it saw, so walls, ground and parked cars stand where they are and shift as the
-car moves. The photographs about the car arrive a few seconds after it gets there, ten at a time; where
-there are none, or when the left stick is clicked, the ground is Google's again. A free Mapillary account
-gives the token.
+photographed it for Mapillary (https://www.mapillary.com). There it is on rails: the view is from where
+each photograph was taken, with the car on the road ahead; the right trigger glides on to the next
+photograph, which fades in over the last on the 3D mesh Mapillary made of what it saw, so walls and ground
+shift as the car moves; holding the left stick left or right takes the next street that leaves that way,
+if somebody photographed it; and the left trigger, at a stand, turns back. Where the photographs end, where
+there are none, or when the left stick is clicked, the car is on Google's ground again and drives freely.
+A free Mapillary account gives the token.
 
 1. Sign in at https://www.mapillary.com/dashboard/developers, register an application and copy its client
    token (the one that starts with `MLY`), not the client secret.

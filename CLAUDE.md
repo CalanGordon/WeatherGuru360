@@ -60,7 +60,7 @@ or rain, and the borders between countries with the names of countries, towns, a
 graphics are the point of it. And a car to drive over it, anywhere.
 
 **With a Mapillary token on the console** (`mapillary.token` beside the `.xex`, which
-`mac/push-mapillary-token.sh` copies there from the Keychain) the car drives through the street itself
+`mac/push-mapillary-token.sh` copies there from the Keychain) the car drives through the street, on rails,
 where anybody has photographed it: Mapillary's street-level photographs, each laid on the mesh Mapillary
 made of what it saw, in place of the ground while the car is among them.
 
@@ -168,19 +168,28 @@ meshes. Without the token it is as described above, and both ways are kept worki
   photographs themselves (structure from motion). The server's answer for a place (JSON), a mesh's file (a
   protocol buffer of vertices in the camera's own frame, x right, y down, z ahead, and triangles), the sums
   that put a mesh on the app's sphere from the photograph's rotation (an angle about an axis, east-north-up
-  into the camera's frame), and which photographs a place shows: those of one visit, the nearest first.
-  `src/street_loader.c` asks for the photographs within 45 m of the car on a thread, again each 15 m driven,
-  and fetches each one's mesh and picture, the picture packed as DXT1; the user's Mapillary token goes in a
-  header. `src/street_draw.c` holds ten photographs on the GPU and draws them with `src/shaders/street.vert`
+  into the camera's frame), and the way along a street: which photograph is next ahead of one, to its left,
+  to its right or behind it (`street_next`), which were taken by one rig at one spot (`street_mates`), and
+  which a car joins the street at (`street_enter`).
+  `src/street_loader.c` asks for the photographs within 40 m of the car on a thread, again each 10 m gone,
+  hands the app their list, and fetches the mesh and the picture of each one the app names, the first first,
+  the picture packed as DXT1; the user's Mapillary token goes in a
+  header. `src/street_draw.c` holds sixteen photographs on the GPU and draws them with `src/shaders/street.vert`
   and `street.frag`: each pixel of a mesh shows the photograph where its camera's lens saw that place, so the
-  picture lies on the walls and the ground it is of and they shift as the view moves. Photographs taken at
-  one spot are a group, and a nearer group hides a further one by the stencil, a bit a group, as where two
-  show the same wall the nearer's picture of it is the better. `src/globe.c` draws them in place of the ground
-  while the car is driven and one was taken within 22 m of it, with the air's own sky where they show none
-  and no cloud; none of Google's tiles are drawn then, nor their logos, and they come back 32 m from the last
-  photograph or when the left stick is clicked. The car then drives on level ground about each photograph, at
-  the lowest of the app's heights about where it was taken (`street_ground` in `src/main.c`), and nothing
-  stops it. **What Mapillary's terms ask**: the photographs are their contributors', CC BY-SA, so Mapillary,
+  picture lies on the walls and the ground it is of and they shift as the view moves. **The car is on rails
+  along them** (`street_frame` and `rail_stand` in `src/main.c`): the view is from where a photograph's own
+  camera stood, where the frame is the photograph itself, with the car on the road 6.5 m ahead; the right
+  trigger glides the camera to the next photograph, which fades in over the one left, each on its own mesh
+  and in its own twentieth of the frame's depth so that the car is in front of both; the left stick held
+  over takes the first street that leaves that way, the left trigger at a stand turns back, and the right
+  stick looks round. Every camera is taken to have stood 2.2 m over a level road. The car joins from
+  within 18 m of a photograph that looked its way and has another ahead; where the photographs end, or when
+  the left stick is clicked, it stands on the ground again and is driven freely as before. The first build
+  drew the photographs about a freely driven car instead, each on its mesh in the world, and from behind a
+  car they were smears, tilts and holes: a photograph is only true from near where it was taken.
+  `src/globe.c` draws them in place of the ground while the car is on them, with the air's own sky where
+  they show none and no cloud; none of Google's tiles are drawn then, nor their logos.
+  **What Mapillary's terms ask**: the photographs are their contributors', CC BY-SA, so Mapillary,
   the licence and the nearest photograph's contributor are named on screen wherever they show, X or no X;
   nothing of them is kept on disk; and the token, and a photograph's address, which is signed, are never
   logged.
@@ -225,9 +234,9 @@ meshes. Without the token it is as described above, and both ways are kept worki
   and `car.frag` in frames of its own, on level ground under an empty sky, and fails the build if a vertex
   is anywhere but where the car's place and its axes have it, a wheel's as it has rolled and is steered, if
   the car isn't red by day, or if its lamps aren't lit by night. The street it draws through `street.vert`
-  and `street.frag`, from four of Mapillary's photographs of one spot and their meshes (`tests/street/`),
+  and `street.frag`, from four of Mapillary's photographs of one spot and one of the next (`tests/street/`),
   and fails the build unless, seen from a photograph's own camera, the frame is the photograph as its lens
-  saw it, whatever the mesh's shape. The shaders it takes, `cloud.frag`,
+  saw it, whatever the mesh's shape, and so again at the end of a glide to the next. The shaders it takes, `cloud.frag`,
   `globe.frag`, `atmo.frag`, `over.frag`, `tile.vert`, `city.vert`, `city.frag`, `line.vert`, `line.frag`,
   `car.vert`, `car.frag`, `street.vert` and `street.frag`,
   keep to what GLSL and C++
