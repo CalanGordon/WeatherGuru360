@@ -262,9 +262,9 @@ jobs:
           set -euo pipefail
           cc -std=gnu17 -O2 -w -Ithird_party/stb -c src/stb_impl.c -o "$RUNNER_TEMP/stb_impl.o"
           cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tests/host_test.c src/app_log.c \
-            src/atlas.c src/camera.c src/city.c src/clouds.c src/earth.c src/files.c src/forecast.c src/gzip.c \
-            src/image.c src/json.c src/mesh.c src/sun.c src/terrain.c src/tiles.c "$RUNNER_TEMP/stb_impl.o" \
-            -lm -pthread -o "$RUNNER_TEMP/host_test"
+            src/atlas.c src/camera.c src/car.c src/city.c src/clouds.c src/earth.c src/files.c src/forecast.c \
+            src/gzip.c src/image.c src/json.c src/mesh.c src/sun.c src/terrain.c src/tiles.c \
+            "$RUNNER_TEMP/stb_impl.o" -lm -pthread -o "$RUNNER_TEMP/host_test"
           "$RUNNER_TEMP/host_test"
 
       - name: Look for the heights of the land the previews show
@@ -288,13 +288,14 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/preview"
           mkdir -p "$work" "$RUNNER_TEMP/previews"
-          for name in atmo city cloud globe line over; do
+          for name in atmo car city cloud globe line over; do
             sed 1d "src/shaders/$name.frag" > "$work/$name.frag.h"
           done
+          sed 1d src/shaders/car.vert > "$work/car.vert.h"
           sed 1d src/shaders/city.vert > "$work/city.vert.h"
           sed 1d src/shaders/tile.vert > "$work/tile.vert.h"
           sed 1d src/shaders/line.vert > "$work/line.vert.h"
-          for name in app_log atlas camera city clouds gzip image sun terrain tiles; do
+          for name in app_log atlas camera car city clouds gzip image sun terrain tiles; do
             cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb -c "src/$name.c" -o "$work/$name.o"
           done
           # The names of places are drawn in the font xsdk draws text in: from its source where the toolchain

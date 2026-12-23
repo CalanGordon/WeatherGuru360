@@ -82,3 +82,14 @@ While it runs, the app fetches:
 `tests/osm_sample.pbf.gz` is one of those tiles as OpenFreeMap sent it on 22 December 2026, the middle of Vienna
 (zoom 14, column 8937, row 5681), which the build checks the buildings' code against: © OpenStreetMap contributors,
 under the Open Database License, in the OpenMapTiles schema.
+
+The car is Khronos's sample model "Car Concept", from https://github.com/KhronosGroup/glTF-Sample-Assets
+(`Models/CarConcept`, at the commit `.github/workflows/build.yml` names). The model says of itself: "Asset is
+CC BY 4.0 International, created by Eric Chadwick of Darmstadt Graphics Group GmbH, 2024"
+(https://creativecommons.org/licenses/by/4.0/). The
+build fetches it and `tools/car.c` makes of it the one file the app has built in; none of it is in the
+repository. It is changed: its engine, its pedals and what is under its hood are left out; each material is
+one colour with how glossy and how much a metal it is, and the model's picture of how much light reaches each
+place a number at each vertex; its other pictures aren't used, nor the Khronos logo on its plates and its
+wheel, which that licence doesn't cover; and the app lights it with a shader of its own. The app names the
+car, its maker and the licence on screen while there is a car.

@@ -33,6 +33,7 @@
 extern "C" {
 #include "../src/atlas.h"
 #include "../src/camera.h"
+#include "../src/car.h"
 #include "../src/city.h"
 #include "../src/clouds.h"
 #include "../src/gzip.h"
@@ -365,6 +366,12 @@ namespace line_vert {
 }
 namespace line_frag {
 #include "line.frag.h"
+}
+namespace car_vert {
+#include "car.vert.h"
+}
+namespace car_frag {
+#include "car.frag.h"
 }
 namespace city_frag {
 #include "city.frag.h"
@@ -1255,6 +1262,374 @@ static uint32_t draw_names(const Atlas &atlas, const Camera &camera, std::vector
 	return count;
 }
 
+// The car (src/car.h), drawn as the console draws it: car.vert for every vertex, with the constants src/car.c
+// makes for the app, and car.frag for every pixel, the shadow first, then what is solid, then the glass.
+struct CarCorner {
+	vec4 clip;
+	vec3 normal;
+	vec3 from_eye;
+	vec4 colour;
+	vec4 look;
+};
+
+static CarCorner between(const CarCorner &a, const CarCorner &b, float t)
+{
+	CarCorner c;
+	c.clip = a.clip + (b.clip - a.clip) * t;
+	c.normal = a.normal + (b.normal - a.normal) * t;
+	c.from_eye = a.from_eye + (b.from_eye - a.from_eye) * t;
+	c.colour = a.colour + (b.colour - a.colour) * t;
+	c.look = a.look + (b.look - a.look) * t;
+	return c;
+}
+
+// What came of drawing the car: how far, in pixels, the worst of its vertices in the frame is from where the
+// car's place and its axes have it, worked out another way; how many were in the frame; the pixels the solid
+// car covers, the sum of their colours, and the brightest of them.
+struct CarDrawn {
+	double worst_pixels;
+	uint32_t in_frame;
+	uint32_t pixels;
+	double red;
+	double green;
+	double blue;
+	float brightest;
+};
+
+// Draws the triangle's part in rows row_from to row_to with car.frag, where it is no further than what `depth`
+// holds. What is solid takes the pixel and its depth; the shadow and the glass are laid over what is there, as
+// the console's blend has it: their colour is multiplied by their cover already.
+static void fill_car(const CarCorner corner[3], uint32_t row_from, uint32_t row_to, bool solid,
+	std::vector<vec3> &colour, std::vector<float> &depth, std::vector<uint8_t> &car)
+{
+	float x[3];
+	float y[3];
+	float z[3];
+	float over_w[3];
+	for (int i = 0; i < 3; i++) {
+		over_w[i] = 1.0f / corner[i].clip.w;
+		x[i] = (corner[i].clip.x * over_w[i] * 0.5f + 0.5f) * (float)WIDTH;
+		y[i] = (0.5f - corner[i].clip.y * over_w[i] * 0.5f) * (float)HEIGHT;
+		z[i] = corner[i].clip.z * over_w[i];
+	}
+	const float area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+	if (std::fabs(area) < 1e-6f)
+		return;
+	const float left = std::fmin(x[0], std::fmin(x[1], x[2]));
+	const float right = std::fmax(x[0], std::fmax(x[1], x[2]));
+	const float top = std::fmin(y[0], std::fmin(y[1], y[2]));
+	const float bottom = std::fmax(y[0], std::fmax(y[1], y[2]));
+	if (right < 0.0f || left >= (float)WIDTH || bottom < (float)row_from || top >= (float)row_to)
+		return;
+	const uint32_t x_from = (uint32_t)std::fmax(std::floor(left), 0.0f);
+	const uint32_t x_to = (uint32_t)std::fmin(std::ceil(right) + 1.0f, (float)WIDTH);
+	const uint32_t y_from = (uint32_t)std::fmax(std::floor(top), (float)row_from);
+	const uint32_t y_to = (uint32_t)std::fmin(std::ceil(bottom) + 1.0f, (float)row_to);
+	using namespace glsl::car_frag;
+	for (uint32_t row = y_from; row < y_to; row++) {
+		for (uint32_t column = x_from; column < x_to; column++) {
+			const float px = (float)column + 0.5f;
+			const float py = (float)row + 0.5f;
+			const float b0 = ((x[1] - px) * (y[2] - py) - (x[2] - px) * (y[1] - py)) / area;
+			const float b1 = ((x[2] - px) * (y[0] - py) - (x[0] - px) * (y[2] - py)) / area;
+			const float b2 = 1.0f - b0 - b1;
+			if (b0 < 0.0f || b1 < 0.0f || b2 < 0.0f)
+				continue;
+			const size_t at = (size_t)row * WIDTH + column;
+			const float far = b0 * z[0] + b1 * z[1] + b2 * z[2];
+			if (far > depth[at])
+				continue;
+			const float q0 = b0 * over_w[0];
+			const float q1 = b1 * over_w[1];
+			const float q2 = b2 * over_w[2];
+			const float q = 1.0f / (q0 + q1 + q2);
+			v_normal = (corner[0].normal * q0 + corner[1].normal * q1 + corner[2].normal * q2) * q;
+			v_from_eye = (corner[0].from_eye * q0 + corner[1].from_eye * q1 + corner[2].from_eye * q2) * q;
+			v_colour = (corner[0].colour * q0 + corner[1].colour * q1 + corner[2].colour * q2) * q;
+			v_look = (corner[0].look * q0 + corner[1].look * q1 + corner[2].look * q2) * q;
+			glsl::car_frag::main();
+			const vec3 drawn = vec3(o_color.r, o_color.g, o_color.b);
+			if (solid) {
+				depth[at] = far;
+				colour[at] = drawn;
+				car[at] = 1;
+			} else {
+				colour[at] = drawn + colour[at] * (1.0f - o_color.a);
+			}
+		}
+	}
+}
+
+// A vertex's five words as the console unpacks them for car.vert: four signed 16-bit numbers as -1 to 1, four
+// signed bytes as -1 to 1, and two words of four bytes as 0 to 1, each component after the first in the bits
+// above it.
+static CarCorner car_corner(const uint32_t words[CAR_VERTEX_WORDS])
+{
+	using namespace glsl::car_vert;
+	a_place = vec4((float)(int16_t)(words[0] & 0xFFFFu) / 32767.0f, (float)(int16_t)(words[0] >> 16) / 32767.0f,
+		(float)(int16_t)(words[1] & 0xFFFFu) / 32767.0f, (float)(int16_t)(words[1] >> 16) / 32767.0f);
+	a_normal = vec4((float)(int8_t)(words[2] & 0xFFu) / 127.0f, (float)(int8_t)((words[2] >> 8) & 0xFFu) / 127.0f,
+		(float)(int8_t)((words[2] >> 16) & 0xFFu) / 127.0f, (float)(int8_t)(words[2] >> 24) / 127.0f);
+	a_colour = vec4((float)(words[3] & 0xFFu) / 255.0f, (float)((words[3] >> 8) & 0xFFu) / 255.0f,
+		(float)((words[3] >> 16) & 0xFFu) / 255.0f, (float)(words[3] >> 24) / 255.0f);
+	a_look = vec4((float)(words[4] & 0xFFu) / 255.0f, (float)((words[4] >> 8) & 0xFFu) / 255.0f,
+		(float)((words[4] >> 16) & 0xFFu) / 255.0f, (float)(words[4] >> 24) / 255.0f);
+	glsl::car_vert::main();
+	CarCorner corner;
+	corner.clip = glsl::gl_Position;
+	corner.normal = v_normal;
+	corner.from_eye = v_from_eye;
+	corner.colour = v_colour;
+	corner.look = v_look;
+	return corner;
+}
+
+// Draws triangles of corners, each cut at the near plane, a band of rows to a thread.
+static void fill_car_triangles(const std::vector<CarCorner> &corners, const std::vector<uint32_t> &indices,
+	const float light[CAR_PIXEL_CONSTANTS], bool solid, std::vector<vec3> &colour, std::vector<float> &depth,
+	std::vector<uint8_t> &car)
+{
+	const int32_t bands = 24;
+#pragma omp parallel for schedule(dynamic, 1)
+	for (int32_t band = 0; band < bands; band++) {
+		static_assert(sizeof glsl::car_frag::pc == sizeof(float) * CAR_PIXEL_CONSTANTS, "car.frag's constants");
+		memcpy(&glsl::car_frag::pc, light, sizeof glsl::car_frag::pc);
+		const uint32_t row_from = (uint32_t)band * HEIGHT / (uint32_t)bands;
+		const uint32_t row_to = ((uint32_t)band + 1) * HEIGHT / (uint32_t)bands;
+		for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+			const CarCorner *const triangle[3] = {
+				&corners[indices[i]], &corners[indices[i + 1]], &corners[indices[i + 2]] };
+			CarCorner kept[4];
+			int count = 0;
+			for (int k = 0; k < 3; k++) {
+				const CarCorner &a = *triangle[k];
+				const CarCorner &b = *triangle[(k + 1) % 3];
+				if (a.clip.z >= 0.0f)
+					kept[count++] = a;
+				if ((a.clip.z >= 0.0f) != (b.clip.z >= 0.0f))
+					kept[count++] = between(a, b, a.clip.z / (a.clip.z - b.clip.z));
+			}
+			for (int k = 1; k + 1 < count; k++) {
+				const CarCorner fan[3] = { kept[0], kept[k], kept[k + 1] };
+				fill_car(fan, row_from, row_to, solid, colour, depth, car);
+			}
+		}
+	}
+}
+
+// Where a vertex of the car is from the camera, worked out apart from src/car.c's constants, in doubles: its
+// place in its group's own axes, a wheel's turned about its axle by how far it has rolled and then steered
+// about its upright, then along the car's axes from the car's place on its ground.
+static void car_from_eye(const Car &car, const CarModel &model, uint32_t group, const float place_m[3],
+	const double eye[3], double from_eye[3])
+{
+	double in_car[3] = { (double)place_m[0], (double)place_m[1], (double)place_m[2] };
+	if (group >= CAR_GROUP_WHEEL) {
+		const uint32_t wheel = group - CAR_GROUP_WHEEL;
+		const double spin = car.rolled / (double)model.wheel_radius;
+		const double steer = wheel < 2 ? (double)car.steer : 0.0;
+		// Rolling forwards, the top of the wheel goes forwards.
+		const double up = in_car[1] * cos(spin) - in_car[2] * sin(spin);
+		const double ahead = in_car[1] * sin(spin) + in_car[2] * cos(spin);
+		// Steered to the left, the front of the wheel goes left.
+		in_car[0] = (double)place_m[0] * cos(steer) + ahead * sin(steer) + (double)model.wheels[wheel][0];
+		in_car[1] = up + (double)model.wheels[wheel][1];
+		in_car[2] = ahead * cos(steer) - (double)place_m[0] * sin(steer) + (double)model.wheels[wheel][2];
+	}
+	float left[3];
+	float up[3];
+	float ahead[3];
+	car_axes(&car, left, up, ahead);
+	const double lift = 1.0 + (double)car.height / car.radius_m;
+	for (int axis = 0; axis < 3; axis++)
+		from_eye[axis] = car.towards[axis] * lift - eye[axis] + ((double)left[axis] * in_car[0] +
+			(double)up[axis] * in_car[1] + (double)ahead[axis] * in_car[2]) / car.radius_m;
+}
+
+static CarDrawn draw_car(const Car &car, const CarModel &model, const Camera &camera, Vec3 sun,
+	std::vector<vec3> &colour, std::vector<float> &depth)
+{
+	CarDrawn drawn = { 0.0, 0, 0, 0.0, 0.0, 0.0, 0.0f };
+	const float to_sun[3] = { sun.x, sun.y, sun.z };
+	std::vector<uint8_t> covered(colour.size(), 0);
+	const float *const m = camera.ground_projection.m;
+	const auto set_group = [&](uint32_t group) {
+		using namespace glsl::car_vert;
+		float constants[CAR_VERTEX_CONSTANTS];
+		car_group_constants(&car, &model, group, camera.eye_exact, constants);
+		static_assert(sizeof pc == sizeof camera.ground_projection.m + sizeof constants, "car.vert's constants");
+		memcpy(&pc, camera.ground_projection.m, sizeof camera.ground_projection.m);
+		memcpy((char *)&pc + sizeof camera.ground_projection.m, constants, sizeof constants);
+	};
+
+	// The shadow, with the body's constants.
+	{
+		static uint32_t words[CAR_SHADOW_VERTICES][CAR_VERTEX_WORDS];
+		static uint16_t shadow_indices[CAR_SHADOW_INDICES];
+		car_shadow(&model, words, shadow_indices);
+		set_group(CAR_GROUP_BODY);
+		std::vector<CarCorner> corners(CAR_SHADOW_VERTICES);
+		for (uint32_t i = 0; i < CAR_SHADOW_VERTICES; i++)
+			corners[i] = car_corner(words[i]);
+		const std::vector<uint32_t> indices(shadow_indices, shadow_indices + CAR_SHADOW_INDICES);
+		float light[CAR_PIXEL_CONSTANTS];
+		car_pixel_constants(&car, to_sun, true, light);
+		fill_car_triangles(corners, indices, light, false, colour, depth, covered);
+	}
+
+	float light[CAR_PIXEL_CONSTANTS];
+	car_pixel_constants(&car, to_sun, false, light);
+	for (int glass = 0; glass < 2; glass++) {
+		for (uint32_t p = 0; p < model.part_count; p++) {
+			const CarPart &part = model.parts[p];
+			if ((int)part.glass != glass)
+				continue;
+			set_group(part.group);
+			std::vector<CarCorner> corners(part.vertex_count);
+			for (uint32_t i = 0; i < part.vertex_count; i++) {
+				uint32_t words[CAR_VERTEX_WORDS];
+				for (uint32_t word = 0; word < CAR_VERTEX_WORDS; word++)
+					words[word] = car_model_word(&model, part.first_vertex + i, word);
+				corners[i] = car_corner(words);
+
+				float place_m[3];
+				float normal[3];
+				car_vertex_place(words, place_m, normal);
+				double from_eye[3];
+				car_from_eye(car, model, part.group, place_m, camera.eye_exact, from_eye);
+				const double clip_x = m[0] * from_eye[0] + m[4] * from_eye[1] + m[8] * from_eye[2] + m[12];
+				const double clip_y = m[1] * from_eye[0] + m[5] * from_eye[1] + m[9] * from_eye[2] + m[13];
+				const double clip_w = m[3] * from_eye[0] + m[7] * from_eye[1] + m[11] * from_eye[2] + m[15];
+				if (clip_w <= 0.0 || std::fabs(clip_x) > clip_w || std::fabs(clip_y) > clip_w)
+					continue;
+				const vec4 &clip = corners[i].clip;
+				const double across = ((double)clip.x / (double)clip.w - clip_x / clip_w) * 0.5 * (double)WIDTH;
+				const double down = ((double)clip.y / (double)clip.w - clip_y / clip_w) * 0.5 * (double)HEIGHT;
+				const double off = sqrt(across * across + down * down);
+				if (!(off <= drawn.worst_pixels))
+					drawn.worst_pixels = off == off ? off : 1e9;
+				drawn.in_frame++;
+			}
+			std::vector<uint32_t> indices(part.index_count);
+			for (uint32_t i = 0; i < part.index_count; i++)
+				indices[i] = car_model_index(&model, part.first_index + i);
+			fill_car_triangles(corners, indices, light, glass == 0, colour, depth, covered);
+		}
+		// What the solid car looks like, before the glass is over it.
+		for (size_t at = 0; glass == 0 && at < covered.size(); at++) {
+			if (!covered[at])
+				continue;
+			drawn.pixels++;
+			drawn.red += (double)colour[at].r;
+			drawn.green += (double)colour[at].g;
+			drawn.blue += (double)colour[at].b;
+			drawn.brightest = std::fmax(drawn.brightest, std::fmax(colour[at].r, std::fmax(colour[at].g, colour[at].b)));
+		}
+	}
+	return drawn;
+}
+
+// A view of the car by itself: where the camera is about it, the car's own state, and the moment.
+struct CarView {
+	const char *name;
+	// How far the camera is turned from behind the car, degrees clockwise seen from above; how far it looks
+	// from straight down; and from how many metres.
+	float about;
+	float tilt;
+	float metres;
+	// How far the front wheels are steered, radians, and how far the car has rolled, metres.
+	float steer;
+	float rolled;
+	// How far its nose and its left side are up, radians.
+	float pitch;
+	float roll;
+	float hours;
+	bool braking;
+	// Whether the sun is up, so that the paint shows as it is; and whether it is night, with the lamps lit.
+	bool by_day;
+	bool lamps;
+};
+
+// The ground the car's frames stand it on: level, so many metres up.
+static const float CAR_GROUND_M = 120.0f;
+
+static bool car_level_ground(void *, const double *, float *metres)
+{
+	*metres = CAR_GROUND_M;
+	return true;
+}
+
+// A frame of the car on level ground under an empty sky, both the colours car.frag has the car mirror, so
+// the picture shows the surroundings the shader takes there to be.
+static CarDrawn draw_car_frame(const CarModel &model, const CarView &view, const char *path)
+{
+	const double pi = 3.14159265358979323846;
+	const double lat = -33.9 * pi / 180.0;
+	const double lon = 18.4 * pi / 180.0;
+	const double radius_m = 6378137.0;
+	Car car = {};
+	const double towards[3] = { cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon) };
+	const float heading = 40.0f * APP_DEGREES;
+	car_place(&car, &model, towards, heading, radius_m, car_level_ground, nullptr);
+	car.steer = view.steer;
+	car.rolled = (double)view.rolled;
+	car.pitch = view.pitch;
+	car.roll = view.roll;
+	car.braking = view.braking;
+
+	Camera camera = {};
+	camera.lat = lat;
+	camera.lon = lon;
+	camera.heading = heading + view.about * APP_DEGREES;
+	camera.tilt = view.tilt * APP_DEGREES;
+	camera.altitude = (float)((double)view.metres / radius_m);
+	camera.ground = (float)(((double)CAR_GROUND_M + 0.7) / radius_m);
+	camera.under = (float)((double)CAR_GROUND_M / radius_m);
+	camera_update(&camera, (float)WIDTH / (float)HEIGHT);
+	const time_t utc = (time_t)(1797940800.0 + (double)view.hours * 3600.0);
+	const Vec3 sun = sun_direction(utc);
+	const float to_sun[3] = { sun.x, sun.y, sun.z };
+	float light[CAR_PIXEL_CONSTANTS];
+	car_pixel_constants(&car, to_sun, false, light);
+
+	std::vector<vec3> colour((size_t)WIDTH * HEIGHT);
+	std::vector<float> depth((size_t)WIDTH * HEIGHT, 2.0f);
+	const vec3 up = vec3((float)towards[0], (float)towards[1], (float)towards[2]);
+	const vec3 high = vec3(light[8], light[9], light[10]);
+	const vec3 low = vec3(light[12], light[13], light[14]);
+	const vec3 ground = vec3(light[16], light[17], light[18]);
+	for (uint32_t y = 0; y < HEIGHT; y++) {
+		for (uint32_t x = 0; x < WIDTH; x++) {
+			const float cx = ((float)x + 0.5f) / (float)WIDTH * 2.0f - 1.0f;
+			const float cy = 1.0f - ((float)y + 0.5f) / (float)HEIGHT * 2.0f;
+			const vec3 ray = glsl::normalize(to_glsl(camera.forward) +
+				to_glsl(camera.right) * (camera.tan_half_fov_x * cx) + to_glsl(camera.up) * (camera.tan_half_fov_y * cy));
+			const float lift = glsl::dot(ray, up);
+			colour[(size_t)y * WIDTH + x] = lift < 0.0f ? ground : glsl::mix(low, high, glsl::clamp(lift, 0.0f, 1.0f));
+		}
+	}
+	const CarDrawn drawn = draw_car(car, model, camera, sun, colour, depth);
+
+	std::vector<uint8_t> frame((size_t)WIDTH * HEIGHT * 3);
+	for (size_t at = 0; at < colour.size(); at++) {
+		frame[at * 3 + 0] = (uint8_t)(glsl::clamp(colour[at].r, 0.0f, 1.0f) * 255.0f + 0.5f);
+		frame[at * 3 + 1] = (uint8_t)(glsl::clamp(colour[at].g, 0.0f, 1.0f) * 255.0f + 0.5f);
+		frame[at * 3 + 2] = (uint8_t)(glsl::clamp(colour[at].b, 0.0f, 1.0f) * 255.0f + 0.5f);
+	}
+	FILE *const file = fopen(path, "wb");
+	if (!file || !stbi_write_jpg_to_func(write_bytes, file, (int)WIDTH, (int)HEIGHT, 3, frame.data(), 90)) {
+		fprintf(stderr, "preview: couldn't write %s\n", path);
+		exit(1);
+	}
+	fclose(file);
+	const double pixels = drawn.pixels > 0 ? (double)drawn.pixels : 1.0;
+	printf("%s: %s: the car covers %.1f%% of the frame, its colour %.2f %.2f %.2f on average and %.2f at the "
+		"brightest, %u of its vertices in the frame, the worst %.3f pixels from its place\n", path, view.name,
+		(double)drawn.pixels / (double)colour.size() * 100.0, drawn.red / pixels, drawn.green / pixels,
+		drawn.blue / pixels, (double)drawn.brightest, (unsigned)drawn.in_frame, drawn.worst_pixels);
+	return drawn;
+}
+
 // Draws a view into a file. With `land`, a view of the land has the ground as the app draws it, standing at the
 // land's heights, the camera on it, and `ground` says what came of that; `on_land` is then the buildings
 // it shows, made on that land.
@@ -1714,6 +2089,8 @@ int main(int argc, char **argv)
 		}
 		city_mesh_free(&on_land.mesh);
 	}
+	// How many frames are drawn before the car's.
+	size_t frames_so_far = 0;
 	// The borders and the names over the globe (src/atlas.h), from the file the build makes of Natural Earth's:
 	// line.vert and line.frag as the console runs them. A test too: line.vert, with the constants the app gives
 	// it, puts every ribbon on its line, its width across, on a map's sphere and on the one under Google's tiles.
@@ -1732,6 +2109,7 @@ int main(int argc, char **argv)
 				true, true },
 		};
 		const size_t before = sizeof views / sizeof views[0] + sizeof city_views / sizeof city_views[0] + lands.size();
+		frames_so_far = before + sizeof border_views / sizeof border_views[0];
 		for (size_t i = 0; i < sizeof border_views / sizeof border_views[0]; i++) {
 			char path[512];
 			snprintf(path, sizeof path, "%s/preview_%u.jpg", folder, (unsigned)(i + before));
@@ -1752,6 +2130,51 @@ int main(int argc, char **argv)
 				(unsigned)drawn.pixels, drawn.worst_pixels, drawn.worst_width, (unsigned)squashed.ribbons,
 				squashed.worst_pixels, squashed.worst_width);
 			failed = failed || !placed;
+		}
+	}
+	// The car (src/car.h), from the file the build makes of Khronos's model (tools/car.c), through car.vert and
+	// car.frag as the console runs them, on level ground under an empty sky. A test too: car.vert, with the
+	// constants the app gives it, puts every vertex where the car's place and its axes have it, a wheel's as it
+	// has rolled and is steered; by day the car is the red its paint is; and by night its lamps are lit.
+	{
+		const char *const car_folder = getenv("APP_ATLAS");
+		const std::string car_path = std::string(car_folder ? car_folder : ".") + "/car.bin";
+		const std::vector<uint8_t> car_file = read_file(car_path.c_str());
+		CarModel model;
+		if (car_file.empty() || !car_model_open(&model, car_file.data(), car_file.size())) {
+			fprintf(stderr, "preview: %s isn't the car the build makes (tools/car.c)\n", car_path.c_str());
+			return 1;
+		}
+		const CarView car_views[] = {
+			{ "from behind, as it is driven, by day", 0.0f, 76.0f, 9.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.5f, false, true, false },
+			{ "its front and its left, the wheels steered, by day", 150.0f, 74.0f, 7.0f, 0.4f, 0.6f, 0.0f, 0.0f, 1.5f,
+				false, true, false },
+			{ "its right side at dusk, nose up on a slope", -90.0f, 78.0f, 8.0f, 0.0f, 1.3f, 0.12f, 0.0f, 5.6f, false,
+				false, false },
+			{ "from above, by day", 60.0f, 25.0f, 10.0f, -0.3f, 2.0f, 0.0f, 0.05f, -1.0f, false, true, false },
+			{ "its front by night, the lamps lit", 180.0f, 76.0f, 8.0f, 0.0f, 0.0f, 0.0f, 0.0f, 10.0f, false, false, true },
+			{ "its rear by night, braking", 20.0f, 72.0f, 7.0f, 0.2f, 0.4f, 0.0f, 0.0f, 10.0f, true, false, true },
+		};
+		for (size_t i = 0; i < sizeof car_views / sizeof car_views[0]; i++) {
+			char path[512];
+			snprintf(path, sizeof path, "%s/preview_%u.jpg", folder, (unsigned)(frames_so_far + i));
+			const CarView &view = car_views[i];
+			const CarDrawn drawn = draw_car_frame(model, view, path);
+			const double cover = (double)drawn.pixels / ((double)WIDTH * (double)HEIGHT);
+			const bool placed = drawn.in_frame > 20000 && drawn.worst_pixels < 0.5 && cover > 0.02 && cover < 0.7;
+			printf("%s: preview: car.vert puts the car's vertices where its place and its axes have them, a wheel's "
+				"as it has rolled and is steered: %s\n", placed ? "PASS" : "FAIL", view.name);
+			failed = failed || !placed;
+			if (view.by_day) {
+				const bool red = drawn.red > drawn.green * 1.1 && drawn.red > drawn.blue * 1.1;
+				printf("%s: preview: by day the car is the red its paint is: %s\n", red ? "PASS" : "FAIL", view.name);
+				failed = failed || !red;
+			}
+			if (view.lamps) {
+				const bool lit = drawn.brightest > 0.9f;
+				printf("%s: preview: by night the car's lamps are lit: %s\n", lit ? "PASS" : "FAIL", view.name);
+				failed = failed || !lit;
+			}
 		}
 	}
 	free(tile);

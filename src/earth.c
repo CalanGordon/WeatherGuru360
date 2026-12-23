@@ -870,3 +870,187 @@ uint32_t earth_mesh_index(const EarthPart *part, uint32_t i)
 		return le_u32(at);
 	return part->index_bytes == 2 ? (uint32_t)at[0] | (uint32_t)at[1] << 8 : at[0];
 }
+
+// A vertex of a part in a grid's own measures: east and north of the mesh's middle, and its height above the
+// sphere, all Earth radii.
+static void grid_vertex(const EarthGrid *grid, const double origin[3], const float *vertex, float at[3])
+{
+	double east = 0.0;
+	double north = 0.0;
+	double radius_squared = 0.0;
+	for (uint32_t k = 0; k < 3; k++) {
+		east += (double)vertex[k] * grid->east[k];
+		north += (double)vertex[k] * grid->north[k];
+		radius_squared += (origin[k] + (double)vertex[k]) * (origin[k] + (double)vertex[k]);
+	}
+	at[0] = (float)east;
+	at[1] = (float)north;
+	at[2] = (float)(sqrt(radius_squared) - 1.0);
+}
+
+void earth_grid_make(EarthGrid *grid, const double origin[3], const EarthGridPart *parts, uint32_t part_count)
+{
+	memset(grid, 0, sizeof *grid);
+	grid->radius = sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
+	if (grid->radius <= 0.0)
+		return;
+	const double up[3] = { origin[0] / grid->radius, origin[1] / grid->radius, origin[2] / grid->radius };
+	// East is across the pole's axis and the way up, north across those two: as the camera has them.
+	const double level = sqrt(up[0] * up[0] + up[2] * up[2]);
+	grid->east[0] = level > 1e-9 ? up[2] / level : 1.0;
+	grid->east[2] = level > 1e-9 ? -up[0] / level : 0.0;
+	grid->north[0] = up[1] * grid->east[2] - up[2] * grid->east[1];
+	grid->north[1] = up[2] * grid->east[0] - up[0] * grid->east[2];
+	grid->north[2] = up[0] * grid->east[1] - up[1] * grid->east[0];
+
+	// What the mesh spans along the ground.
+	float low[2] = { 1e30f, 1e30f };
+	float high[2] = { -1e30f, -1e30f };
+	uint32_t count = 0;
+	for (uint32_t p = 0; p < part_count; p++) {
+		for (uint32_t i = 0; i < parts[p].vertex_count; i++, count++) {
+			float at[3];
+			grid_vertex(grid, origin, parts[p].vertices + (size_t)i * EARTH_VERTEX_FLOATS, at);
+			for (uint32_t axis = 0; axis < 2; axis++) {
+				low[axis] = at[axis] < low[axis] ? at[axis] : low[axis];
+				high[axis] = at[axis] > high[axis] ? at[axis] : high[axis];
+			}
+		}
+	}
+	if (count == 0 || high[0] <= low[0] || high[1] <= low[1])
+		return;
+	for (uint32_t axis = 0; axis < 2; axis++) {
+		grid->first[axis] = low[axis];
+		grid->cells_per[axis] = (float)EARTH_GRID_CELLS / (high[axis] - low[axis]);
+	}
+
+	// Each cell's height: the highest vertex in it, and the highest of the triangles that lie over its middle.
+	static const float none = -1e30f;
+	float heights[EARTH_GRID_CELLS * EARTH_GRID_CELLS];
+	for (uint32_t i = 0; i < EARTH_GRID_CELLS * EARTH_GRID_CELLS; i++)
+		heights[i] = none;
+	for (uint32_t p = 0; p < part_count; p++) {
+		const EarthGridPart *const part = &parts[p];
+		for (uint32_t i = 0; i + 2 < part->index_count; i += 3) {
+			float x[3];
+			float y[3];
+			float h[3];
+			float least[2] = { 1e30f, 1e30f };
+			float most[2] = { -1e30f, -1e30f };
+			bool whole = true;
+			for (uint32_t corner = 0; corner < 3 && whole; corner++) {
+				const uint32_t index = part->indices[i + corner];
+				whole = index < part->vertex_count;
+				if (!whole)
+					break;
+				float at[3];
+				grid_vertex(grid, origin, part->vertices + (size_t)index * EARTH_VERTEX_FLOATS, at);
+				x[corner] = (at[0] - grid->first[0]) * grid->cells_per[0];
+				y[corner] = (at[1] - grid->first[1]) * grid->cells_per[1];
+				h[corner] = at[2];
+				least[0] = x[corner] < least[0] ? x[corner] : least[0];
+				least[1] = y[corner] < least[1] ? y[corner] : least[1];
+				most[0] = x[corner] > most[0] ? x[corner] : most[0];
+				most[1] = y[corner] > most[1] ? y[corner] : most[1];
+				int32_t cell_x = (int32_t)x[corner];
+				int32_t cell_y = (int32_t)y[corner];
+				cell_x = cell_x < 0 ? 0 : cell_x >= EARTH_GRID_CELLS ? EARTH_GRID_CELLS - 1 : cell_x;
+				cell_y = cell_y < 0 ? 0 : cell_y >= EARTH_GRID_CELLS ? EARTH_GRID_CELLS - 1 : cell_y;
+				float *const cell = &heights[cell_y * EARTH_GRID_CELLS + cell_x];
+				*cell = h[corner] > *cell ? h[corner] : *cell;
+			}
+			if (!whole)
+				continue;
+			// Twice the triangle's area on the ground: a wall has none, and is in the grid by its corners.
+			const float area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+			if (fabsf(area) < 1e-6f)
+				continue;
+			// The cells whose middles the triangle's box holds.
+			int32_t first_x = (int32_t)ceilf(least[0] - 0.5f);
+			int32_t first_y = (int32_t)ceilf(least[1] - 0.5f);
+			int32_t last_x = (int32_t)floorf(most[0] - 0.5f);
+			int32_t last_y = (int32_t)floorf(most[1] - 0.5f);
+			first_x = first_x < 0 ? 0 : first_x;
+			first_y = first_y < 0 ? 0 : first_y;
+			last_x = last_x >= EARTH_GRID_CELLS ? EARTH_GRID_CELLS - 1 : last_x;
+			last_y = last_y >= EARTH_GRID_CELLS ? EARTH_GRID_CELLS - 1 : last_y;
+			for (int32_t cell_y = first_y; cell_y <= last_y; cell_y++) {
+				for (int32_t cell_x = first_x; cell_x <= last_x; cell_x++) {
+					const float px = (float)cell_x + 0.5f;
+					const float py = (float)cell_y + 0.5f;
+					const float w0 = ((x[1] - px) * (y[2] - py) - (x[2] - px) * (y[1] - py)) / area;
+					const float w1 = ((x[2] - px) * (y[0] - py) - (x[0] - px) * (y[2] - py)) / area;
+					const float w2 = 1.0f - w0 - w1;
+					if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f)
+						continue;
+					const float over = w0 * h[0] + w1 * h[1] + w2 * h[2];
+					float *const cell = &heights[cell_y * EARTH_GRID_CELLS + cell_x];
+					*cell = over > *cell ? over : *cell;
+				}
+			}
+		}
+	}
+	float lowest = 1e30f;
+	float highest = -1e30f;
+	for (uint32_t i = 0; i < EARTH_GRID_CELLS * EARTH_GRID_CELLS; i++) {
+		if (heights[i] == none)
+			continue;
+		lowest = heights[i] < lowest ? heights[i] : lowest;
+		highest = heights[i] > highest ? heights[i] : highest;
+	}
+	if (highest < lowest)
+		return;
+	grid->low = lowest;
+	// Level ground has a span too, so that a share of it is a number.
+	grid->span = highest - lowest > 1e-12f ? highest - lowest : 1e-12f;
+	for (uint32_t i = 0; i < EARTH_GRID_CELLS * EARTH_GRID_CELLS; i++)
+		grid->heights[i] = heights[i] == none ? EARTH_GRID_NONE
+			: (uint16_t)(1.0f + (heights[i] - lowest) / grid->span * 65534.0f + 0.5f);
+}
+
+bool earth_grid_height(const EarthGrid *grid, const double direction[3], float *height)
+{
+	if (grid->span <= 0.0f)
+		return false;
+	// The place as far out as the mesh's middle is, east and north of it.
+	const double east = (direction[0] * grid->east[0] + direction[1] * grid->east[1] + direction[2] * grid->east[2]) *
+		grid->radius;
+	const double north =
+		(direction[0] * grid->north[0] + direction[1] * grid->north[1] + direction[2] * grid->north[2]) * grid->radius;
+	// The other side of the Earth has the same east and north of the middle: up is east across north.
+	const double up[3] = { grid->east[1] * grid->north[2] - grid->east[2] * grid->north[1],
+		grid->east[2] * grid->north[0] - grid->east[0] * grid->north[2],
+		grid->east[0] * grid->north[1] - grid->east[1] * grid->north[0] };
+	if (direction[0] * up[0] + direction[1] * up[1] + direction[2] * up[2] < 0.5)
+		return false;
+	// In cells, from the first cell's middle.
+	const float x = ((float)east - grid->first[0]) * grid->cells_per[0] - 0.5f;
+	const float y = ((float)north - grid->first[1]) * grid->cells_per[1] - 0.5f;
+	if (x < -0.5f || y < -0.5f || x > (float)EARTH_GRID_CELLS - 0.5f || y > (float)EARTH_GRID_CELLS - 0.5f)
+		return false;
+	const float clamped_x = x < 0.0f ? 0.0f : x > (float)(EARTH_GRID_CELLS - 1) ? (float)(EARTH_GRID_CELLS - 1) : x;
+	const float clamped_y = y < 0.0f ? 0.0f : y > (float)(EARTH_GRID_CELLS - 1) ? (float)(EARTH_GRID_CELLS - 1) : y;
+	const uint32_t left = (uint32_t)clamped_x;
+	const uint32_t top = (uint32_t)clamped_y;
+	const uint32_t right = left + 1 < EARTH_GRID_CELLS ? left + 1 : left;
+	const uint32_t bottom = top + 1 < EARTH_GRID_CELLS ? top + 1 : top;
+	const float across = clamped_x - (float)left;
+	const float down = clamped_y - (float)top;
+	const uint32_t cells[4] = { top * EARTH_GRID_CELLS + left, top * EARTH_GRID_CELLS + right,
+		bottom * EARTH_GRID_CELLS + left, bottom * EARTH_GRID_CELLS + right };
+	const float weights[4] = { (1.0f - across) * (1.0f - down), across * (1.0f - down), (1.0f - across) * down,
+		across * down };
+	// Between the cells about the place that have a height: one with none counts for nothing.
+	float sum = 0.0f;
+	float weight = 0.0f;
+	for (uint32_t i = 0; i < 4; i++) {
+		if (grid->heights[cells[i]] == EARTH_GRID_NONE)
+			continue;
+		sum += weights[i] * (float)(grid->heights[cells[i]] - 1);
+		weight += weights[i];
+	}
+	if (weight < 0.05f)
+		return false;
+	*height = grid->low + grid->span * (sum / weight / 65534.0f);
+	return true;
+}

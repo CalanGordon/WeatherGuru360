@@ -203,6 +203,47 @@ void earth_mesh_origin(const EarthMesh *mesh, double origin[3]);
 void earth_mesh_vertices(const EarthMesh *mesh, uint32_t part, float *vertices, EarthSpan *span);
 uint32_t earth_mesh_index(const EarthPart *part, uint32_t i);
 
+// A mesh's heights as a grid over the ground it covers, for whoever stands or drives on it: the mesh itself is
+// on the GPU, and too many triangles to ask one by one. A cell has the height of the highest of the mesh over
+// its middle, so a roof and a tree's crown are ground as high as they stand, and a wall is a step.
+enum {
+	EARTH_GRID_CELLS = 48,
+	// A cell no triangle of the mesh is over.
+	EARTH_GRID_NONE = 0,
+};
+
+typedef struct {
+	// East and north along the ground at the mesh's middle, unit vectors, and how far that middle is from the
+	// Earth's centre, Earth radii.
+	double east[3];
+	double north[3];
+	double radius;
+	// The grid's first corner, east and north of the mesh's middle, Earth radii, and how many cells an Earth
+	// radius is each way.
+	float first[2];
+	float cells_per[2];
+	// The lowest cell's height above the sphere and how much higher the highest is, Earth radii; a cell's
+	// height is a share of that, 1 to 65,535.
+	float low;
+	float span;
+	uint16_t heights[EARTH_GRID_CELLS * EARTH_GRID_CELLS];
+} EarthGrid;
+
+// A part of a mesh as the GPU takes it: vertices of EARTH_VERTEX_FLOATS floats, from the mesh's middle, and its
+// triangles' indices.
+typedef struct {
+	const float *vertices;
+	uint32_t vertex_count;
+	const uint16_t *indices;
+	uint32_t index_count;
+} EarthGridPart;
+
+// Makes the grid of a mesh whose middle is at `origin`, in the app's axes and Earth radii.
+void earth_grid_make(EarthGrid *grid, const double origin[3], const EarthGridPart *parts, uint32_t part_count);
+// How high the mesh stands at a place, a unit vector from the Earth's centre, in Earth radii above the sphere,
+// between the cells about the place. False where the grid has nothing.
+bool earth_grid_height(const EarthGrid *grid, const double direction[3], float *height);
+
 // The latitude a map means, from the one the app's sphere has a place at: the stretch along the poles' axis moves
 // each place by up to a tenth of a degree.
 double earth_latitude(double sphere_latitude);

@@ -9,21 +9,23 @@
 static const float PULL = 7.0f;
 static const float PULL_BACK = 4.0f;
 static const float BRAKE = 16.0f;
-static const float DRAG = 0.12f;
+static const float DRAG = 0.03f;
 static const float ROLLING = 0.8f;
 // How far the front wheels turn when it stands, the speed at which they turn half as far, and how fast they
 // turn.
 static const float STEER_MOST = 0.55f;
 static const float STEER_HALF_SPEED = 9.0f;
 static const float STEER_RATE = 2.2f;
-// Ground this much higher than the car stands, under its leading end, is in its way: a kerb isn't, a parked
-// car and a wall are. It comes back off what it hits with this share of its speed.
+// Ground that rises this much in the last metre before the car's leading end is in its way: a kerb and a
+// steep street aren't, a parked car and a wall are. It comes back off what it hits with this share of its
+// speed.
 static const float STEP_MOST = 0.55f;
+static const float STEP_WITHIN = 1.0f;
 static const float BOUNCE = 0.2f;
 // The ground gone this far from under it, it falls; else it follows the ground, and tips to it, at these rates.
 static const float DROP = 0.35f;
 static const float GRAVITY = 9.81f;
-static const float FOLLOW_RATE = 14.0f;
+static const float FOLLOW_RATE = 30.0f;
 static const float TIP_RATE = 9.0f;
 static const float TIP_MOST = 0.6f;
 // A frame that took longer than this moves the car no further than one that took this long.
@@ -332,15 +334,19 @@ void car_drive(Car *car, const CarModel *model, float seconds, const CarControls
 	if (step != 0.0f) {
 		Car moved = *car;
 		car_towards(car, 0.0f, step, moved.towards);
-		// What stands in its way: ground much higher than the car's, under the middle or a corner of its
-		// leading end.
+		// What stands in its way: ground that steps up just before the middle or a corner of its leading end.
 		const float lead = step > 0.0f ? model->high[2] : model->low[2];
 		bool blocked = false;
 		for (int side = -1; side <= 1; side++) {
 			double probe[3];
+			double before[3];
 			float there = 0.0f;
+			float short_of = 0.0f;
 			car_towards(&moved, (float)side * model->high[0] * 0.9f, lead, probe);
-			blocked = blocked || (ground(context, probe, &there) && there - car->height > STEP_MOST);
+			car_towards(&moved, (float)side * model->high[0] * 0.9f, lead - (step > 0.0f ? STEP_WITHIN : -STEP_WITHIN),
+				before);
+			blocked = blocked || (ground(context, probe, &there) && ground(context, before, &short_of) &&
+				there - short_of > STEP_MOST);
 		}
 		car->blocked = blocked;
 		if (blocked) {
@@ -395,7 +401,9 @@ void car_group_constants(const Car *car, const CarModel *model, uint32_t group, 
 		for (int k = 0; k < 3; k++)
 			constants[4 + k * 4 + axis] = (left[axis] * own[k][0] + up[axis] * own[k][1] + ahead[axis] * own[k][2]) * reach;
 	}
-	constants[3] = constants[7] = constants[11] = constants[15] = 0.0f;
+	// 1 over the reach: the axes, each as long as the reach, are a unit long by it for the normal.
+	constants[3] = 1.0f / reach;
+	constants[7] = constants[11] = constants[15] = 0.0f;
 }
 
 static float smooth(float low, float high, float x)

@@ -300,6 +300,10 @@ static bool open_session(CURL *curl)
 	return true;
 }
 
+// A mesh that reaches no further than this from its middle, in Earth radii, 500 m, has its heights kept as a
+// grid: a cell is then 20 m at the most, and of the finest meshes a metre or two.
+static const float GRID_REACH_MOST = 0.00008f;
+
 static void free_parts(EarthLoaded *loaded)
 {
 	for (uint32_t i = 0; i < loaded->part_count; i++) {
@@ -308,6 +312,8 @@ static void free_parts(EarthLoaded *loaded)
 		free(loaded->parts[i].blocks);
 	}
 	loaded->part_count = 0;
+	free(loaded->grid);
+	loaded->grid = NULL;
 }
 
 // Makes a tile's file into what the GPU takes. False, with the reason, if it can't.
@@ -369,6 +375,16 @@ static bool make_mesh(const uint8_t *bytes, size_t size_bytes, EarthLoaded *load
 	loaded->reach = span.reach;
 	loaded->mean_radius = (float)(span.radius_sum / span.count);
 	loaded->highest = span.highest;
+	// A mesh of a street or a few has its heights kept as a grid, for the camera and the car to stand on.
+	if (loaded->reach < GRID_REACH_MOST) {
+		EarthGridPart parts[EARTH_PARTS_MAX];
+		for (uint32_t i = 0; i < loaded->part_count; i++)
+			parts[i] = (EarthGridPart){ loaded->parts[i].vertices, loaded->parts[i].vertex_count,
+				loaded->parts[i].indices, loaded->parts[i].index_count };
+		loaded->grid = malloc(sizeof *loaded->grid);
+		if (loaded->grid)
+			earth_grid_make(loaded->grid, loaded->origin, parts, loaded->part_count);
+	}
 	return true;
 }
 

@@ -56,7 +56,7 @@ in satellite tiles that sharpen as the camera comes down, to 10 m a pixel, stand
 heights, mountains and valleys, with the buildings of the place and the trees of its woods and parks
 standing on it from a few kilometres up, and over it the forecast for the next 48 hours: temperature, humidity
 or rain, and the borders between countries with the names of countries, towns, airports and mountains. The
-graphics are the point of it.
+graphics are the point of it. And a car to drive over it, anywhere.
 
 **With a Cesium ion access token on the console** (`ion.token` beside the `.xex`, which `mac/push-ion-token.sh`
 copies there from the Keychain) the ground, the buildings and the trees are instead Google's Photorealistic 3D
@@ -126,6 +126,10 @@ meshes. Without the token it is as described above, and both ways are kept worki
   ground is drawn from the camera, the photograph as it is by day, under the clouds' shadows, and dimmed to
   moonlight by night, and from closer than the photographs are sharp, under 300 m, with a grain over them
   from the noise the clouds have, which is no detail of the place, only a texture for the eye to rest on.
+  A mesh that reaches under 500 m from its middle also has its heights kept as a grid of 48 by 48 cells
+  (`EarthGrid` in `src/earth.h`), each the highest of the mesh over the cell, made on the loader's thread and
+  kept with the mesh: the mesh itself is on the GPU and too many triangles to ask, and the car and its
+  camera stand on those grids.
   `src/globe.c` draws them in place of its own ground once they cover the view, with the
   clouds and the air over them, and the logos Cesium and Google ask for; `src/main.c` writes whose the
   pictures in view are. **What their terms ask** (Cesium ion's Community plan and Google's Map Tiles API
@@ -138,6 +142,21 @@ meshes. Without the token it is as described above, and both ways are kept worki
   own text; and the token is one person's, for their own
   use, with 1,000 sessions a month. The token, Google's key and the session are never logged, nor any address
   that holds one.
+- `src/car.c`: the car, with no xsdk call in it: A puts one on the ground where the camera looks, and the pad
+  then drives it. The model is Khronos's "Car Concept" (Eric Chadwick, Darmstadt Graphics Group GmbH, CC BY
+  4.0), which `tools/car.c` makes into `car.bin` on GitHub's machine, built into the `.xex` (`src/car.h` has its
+  format): 208,000 triangles in a body and four wheels, each material a colour with how glossy and how much a
+  metal it is, the model's picture of how much light reaches a place a number at each vertex, the engine and
+  the Khronos logos left out. The car stands on whatever a callback says the ground is, at its four wheels,
+  tips to it, falls where it ends, and is stopped by a step up of half a metre within the last metre before
+  its nose, which a wall is and a steep street isn't. `src/car_draw.c` holds the model in GPU memory and draws
+  it with `src/shaders/car.vert` and `car.frag`, from the car's middle as the ground is drawn from the
+  camera: a shadow under it, then what is solid, then the glass, paint and metal mirroring a sky and a ground
+  of the hour's colours, lamps lit by night. `src/globe.c` draws it after the ground, which hides what of it
+  is behind a house, from within 800 m. `src/main.c` has the controls, the camera behind the car, which comes
+  nearer and steeper where a wall would stand between, and the ground the car asks for: with Google's tiles
+  the heights of the meshes on screen (`earth_draw_height`), so roofs, trees and parked cars are ground as
+  high as they stand; else the land's own heights. The car's credit shows while there is a car.
 - `src/atlas.c`: the borders and the names, with no xsdk call in it: the file `tools/atlas.c` makes of Natural
   Earth's GeoJSON on GitHub's machine, built into the `.xex` (`src/atlas.h` has its format); each piece of a
   border as a ribbon of four vertices that hold both its ends, which `src/shaders/line.vert` widens across the
@@ -175,8 +194,12 @@ meshes. Without the token it is as described above, and both ways are kept worki
   patch through `tile.vert` with its relief, from the tiles of heights the build fetches for those frames
   (`preview --wants` says which), and it fails the build if `tile.vert` puts a vertex anywhere but where the
   land has it. The borders it draws through `line.vert` and `line.frag` with the names over them, and fails
-  the build if a ribbon is anywhere but on its line, on either sphere. The shaders it takes, `cloud.frag`,
-  `globe.frag`, `atmo.frag`, `over.frag`, `tile.vert`, `city.vert`, `city.frag`, `line.vert` and `line.frag`,
+  the build if a ribbon is anywhere but on its line, on either sphere. The car it draws through `car.vert`
+  and `car.frag` in frames of its own, on level ground under an empty sky, and fails the build if a vertex
+  is anywhere but where the car's place and its axes have it, a wheel's as it has rolled and is steered, if
+  the car isn't red by day, or if its lamps aren't lit by night. The shaders it takes, `cloud.frag`,
+  `globe.frag`, `atmo.frag`, `over.frag`, `tile.vert`, `city.vert`, `city.frag`, `line.vert`, `line.frag`,
+  `car.vert` and `car.frag`,
   keep to what GLSL and C++
   both take:
   of swizzles only `.xy`, `.zw`, `.xyz` and `.rgb`, read and never stored to.
@@ -196,6 +219,11 @@ The template's toolchain release holds neither glslang nor an HTTPS library, and
   `build.yml`'s `env`, fetched from GitHub and kept in the Actions cache, made into one file by
   `tools/atlas.c`, compiled and run there, in `/opt/xsdk/cache/atlas`, which `CMakeLists.txt` takes as
   `APP_ATLAS`. Nothing of Natural Earth's is in the repository.
+- **The car**, `car.bin`: Khronos's sample model "Car Concept" at the commit in `build.yml`'s `env`
+  (`CAR_MODEL_SHA`), its glTF, its 9 MB of vertices and four of its pictures fetched from GitHub and kept in
+  the Actions cache, made into one file by `tools/car.c`, compiled and run there, beside `atlas.bin`. The
+  tool fails the build if what comes out isn't a car. Nothing of the model is in the repository, and its
+  pictures of the Khronos logo, which its licence leaves out, are never fetched.
 - **The heights of the land the previews show**, a few megabytes of Terrain Tiles fetched from Amazon as the
   app fetches them, and kept in the Actions cache from one build to the next.
 
@@ -331,6 +359,7 @@ Commit first; only commits ship.
 | `mac/log.sh [ip]` | prints `default.log` from the console |
 | `mac/shots.sh [ip]` | fetches the screenshots the last run took into `shots/`, which git ignores |
 | `mac/previews.sh` | fetches the frames the latest build drew with the app's shaders into `previews/`, which git ignores |
+| `mac/build-log.sh [text]` | prints the newest build's log, or its lines that hold the text: what the build's tools and checks said |
 | `mac/toolchain.sh [--force]` | starts and follows the Toolchain workflow (template repository only) |
 | `mac/setup-keychain.sh` | once: stores the console's FTP password in the Keychain |
 | `mac/setup-ion-token.sh` | once: stores a Cesium ion access token in the Keychain |
@@ -353,7 +382,7 @@ emulator in the loop, and Xenia has no display controller and gets much else wro
 - **Screenshots are how you see the picture.** The app writes a frame as `shot_<n>.jpg` beside the `.xex` when Y is
   pressed, and by itself a few seconds after it starts, after the clouds arrive, the first time the ground is
   sharp from under 300 km and from under 25 km, the first time each field of the forecast shows, and the
-  first time a place's buildings all stand;
+  first time a place's buildings all stand, and the first time the car has been driven for a few seconds;
   `mac/shots.sh` fetches them into `shots/`. Look at them before asking the user what the screen showed.
 - **The build's previews are how you see a shader's look before the console does.** `mac/previews.sh` fetches
   the frames `tests/preview.cc` drew. They stand in for the GPU with plain arithmetic, so they show what the

@@ -48,6 +48,10 @@ typedef struct {
 	double origin[3];
 	float mean_radius;
 	float highest;
+	// How far from its middle its vertices reach, and its heights as a grid, from malloc, or NULL for a mesh too
+	// coarse to drive on.
+	float reach;
+	EarthGrid *grid;
 	uint32_t part_count;
 	uint32_t triangles;
 	// Whose its pictures are: a bit for each of the names it gave.
@@ -152,6 +156,13 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 // the average height of its vertices and the greatest, in Earth radii above the sphere. False where no mesh fine
 // enough to stand on is held.
 bool earth_draw_ground(const EarthDraw *earth, const double direction[3], float *height, float *highest);
+
+// How high the ground stands at a place by the meshes the last frame drew, where those are fine enough to
+// have their heights as a grid (earth.h): a roof or a tree's crown is ground as high as it stands. Earth radii
+// above the sphere. False where no such mesh is drawn.
+bool earth_draw_height(const EarthDraw *earth, const double direction[3], float *height);
+// How many of the meshes held have their heights as a grid, each 5 KB from malloc.
+uint32_t earth_draw_grids(const EarthDraw *earth);
 
 // Whose the pictures of the tiles last drawn are, the names most of them gave first, as Google asks for them to
 // be shown with its tiles. As many as fit.

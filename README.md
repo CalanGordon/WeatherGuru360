@@ -13,12 +13,17 @@ forecast: the air's temperature, its humidity or the rain, from NOAA's GFS model
 hours, or played through them. And over all of it lie the borders between countries and the names of countries,
 capitals, towns, airports and mountains, more of them the closer the camera comes.
 
+And there is a car. A puts it on the ground wherever the camera looks, with the camera behind it, and it
+drives over the land as the land stands: with Google's tiles (below) along the photographed streets of the
+place, up its hills and off its roofs, stopped by its walls and whatever else stands in the way.
+
 | Control | What it does |
 |---|---|
 | Left stick | fly over the globe |
 | Right stick | tip the view up toward the horizon and turn it; click it to look straight down again, north up |
 | Triggers | right goes down toward the ground, left back out to space |
-| A | set the globe turning slowly, or stop it again; it starts still |
+| A | put a car on the ground where the camera looks, and get in; A again gets out, and the car stays there |
+| In the car | left stick steers, right trigger goes, left trigger brakes and then backs; right stick looks about the car, and a click of it stands the camera further back |
 | B | hide or show the clouds |
 | LB and RB | go through the forecast's fields painted over the globe: temperature, humidity, rain, and none |
 | Start | play the forecast's 48 hours, from now, again and again; Start or the D-pad stops it |
@@ -36,7 +41,8 @@ NASA's GIBS; the tiles are EOX's Sentinel-2
 cloudless of 2016; the clouds are NOAA nowCOAST's mosaic of the geostationary satellites' infrared pictures; the
 forecast is NOAA's GFS, a new run a day, through PacIOOS; the land's heights are Mapzen's Terrain Tiles, kept by
 Amazon; the buildings, the woods and the parks are OpenStreetMap's, through
-OpenFreeMap's tiles; the borders and the names are Natural Earth's, built into the app; the time is asked of
+OpenFreeMap's tiles; the borders and the names are Natural Earth's, built into the app; the car is Khronos's
+"Car Concept" by Eric Chadwick of Darmstadt Graphics Group, built into the app too; the time is asked of
 Open-Meteo (`assets/README.md`).
 
 The tiles it fetches are kept in `Hdd1:\Apps\WeatherGuru360\cache\`, so a place seen once comes back at once, and
@@ -69,7 +75,9 @@ silent, and the app gives the requests up and asks again.
 
 Made from [x360-app-template](https://github.com/CalanGordon/x360-app-template), and what follows is the template's
 own account of how it is built and shipped, which holds here too. This app adds two things to the template's build,
-each built once on GitHub and kept in its cache: glslang for its shaders, and libcurl on Mbed TLS for HTTPS
+each built once on GitHub and kept in its cache: glslang for its shaders, and libcurl on Mbed TLS for HTTPS,
+and two files made there of other people's work and built into the app, Natural Earth's borders and names and
+Khronos's car
 (`CLAUDE.md`, "What this app adds to the build").
 
 ## How it is built: x360-app-template

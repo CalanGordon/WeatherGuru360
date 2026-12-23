@@ -67,6 +67,9 @@ typedef struct {
 	uint32_t part_count;
 	EarthLoadedPart parts[EARTH_PARTS_MAX];
 	uint32_t triangles;
+	// The mesh's heights as a grid, from malloc, if it is fine enough to stand on and there was memory: whoever
+	// takes the mesh may take the grid for its own, and leave NULL here.
+	EarthGrid *grid;
 	// Whose the mesh says its pictures are.
 	char copyright[EARTH_COPYRIGHT_MAX];
 } EarthLoaded;

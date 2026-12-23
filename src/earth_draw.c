@@ -181,6 +181,8 @@ void earth_draw_destroy(EarthDraw *earth)
 		earth_tree_free(&earth->tree);
 	if (earth->root.nodes)
 		earth_tree_free(&earth->root);
+	for (uint32_t i = 0; earth->held && i < EARTH_HELD_MAX; i++)
+		free(earth->held[i].grid);
 	free(earth->held);
 	free(earth->unit_owner);
 	free(earth->remap);
@@ -227,6 +229,7 @@ static void bury(EarthDraw *earth)
 		memset(earth->unit_owner + held->first_unit, 0, held->unit_count * sizeof *earth->unit_owner);
 		earth->units_taken -= held->unit_count;
 		earth->held_count--;
+		free(held->grid);
 		memset(held, 0, sizeof *held);
 		held->node = EARTH_NONE;
 	}
@@ -446,6 +449,10 @@ static Placing place_mesh(EarthDraw *earth, uint32_t node, uint32_t *units_wante
 	memcpy(held->origin, loaded->origin, sizeof held->origin);
 	held->mean_radius = loaded->mean_radius;
 	held->highest = loaded->highest;
+	held->reach = loaded->reach;
+	// The mesh's heights are its own from here.
+	held->grid = earth->arrived.grid;
+	earth->arrived.grid = NULL;
 	held->part_count = loaded->part_count;
 	held->triangles = loaded->triangles;
 	uint32_t unit = first;
@@ -741,6 +748,46 @@ bool earth_draw_ground(const EarthDraw *earth, const double direction[3], float 
 	*height = held->mean_radius - 1.0f;
 	*highest = held->highest - 1.0f;
 	return true;
+}
+
+
+bool earth_draw_height(const EarthDraw *earth, const double direction[3], float *height)
+{
+	if (!earth->ready)
+		return false;
+	// Of the meshes the frame draws, which cover the ground once: those whose grids hold the place. Meshes side
+	// by side both reach a little past their shared edge, and there the higher is the ground.
+	const EarthChosen *const chosen = &earth->chosen;
+	bool found = false;
+	for (uint32_t i = 0; i < chosen->drawn_count; i++) {
+		const EarthNode *const node = &earth->tree.nodes[chosen->drawn[i]];
+		if (node->state != EARTH_HELD || node->held >= EARTH_HELD_MAX)
+			continue;
+		const EarthHeld *const held = &earth->held[node->held];
+		if (held->dying || held->node != chosen->drawn[i] || !held->grid)
+			continue;
+		// Its middle is nowhere near: no need to ask its grid.
+		const double *const origin = held->origin;
+		const double along = direction[0] * origin[0] + direction[1] * origin[1] + direction[2] * origin[2];
+		const double away_squared =
+			origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2] - along * along;
+		if (along <= 0.0 || away_squared > (double)held->reach * (double)held->reach)
+			continue;
+		float here = 0.0f;
+		if (!earth_grid_height(held->grid, direction, &here))
+			continue;
+		*height = found && *height > here ? *height : here;
+		found = true;
+	}
+	return found;
+}
+
+uint32_t earth_draw_grids(const EarthDraw *earth)
+{
+	uint32_t count = 0;
+	for (uint32_t i = 0; earth->held && i < EARTH_HELD_MAX; i++)
+		count += earth->held[i].node != EARTH_NONE && earth->held[i].grid != NULL;
+	return count;
 }
 
 void earth_draw_owners(const EarthDraw *earth, char *text, size_t room)

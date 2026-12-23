@@ -10,6 +10,7 @@
 
 #include "atlas.h"
 #include "camera.h"
+#include "car_draw.h"
 #include "city_draw.h"
 #include "clouds.h"
 #include "earth_draw.h"
@@ -140,6 +141,8 @@ typedef struct {
 	bool with_earth;
 	bool earth_drawn;
 	EarthDraw earth;
+	// The car, which the app places and drives (src/car.h): its model on the GPU.
+	CarDraw car;
 	XsdkTexture logos[EARTH_LOGOS];
 	uint32_t logo_width[EARTH_LOGOS];
 	uint32_t logo_height[EARTH_LOGOS];
@@ -162,6 +165,8 @@ typedef struct {
 	// Where the field's colours are drawn as a bar, in pixels from the frame's top left: x, y, width and height.
 	// No bar with no width.
 	float legend[4];
+	// The car to draw where it stands, or NULL for none.
+	const Car *car;
 	// How much of the borders shows, 0 to 1: the app's to turn off.
 	float borders;
 	// How much of the clouds shows, 0 to 1: the app's to turn off.

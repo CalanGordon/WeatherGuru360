@@ -20,6 +20,7 @@
 #include "../src/app_log.h"
 #include "../src/atlas.h"
 #include "../src/camera.h"
+#include "../src/car.h"
 #include "../src/city.h"
 #include "../src/clouds.h"
 #include "../src/earth.h"
@@ -2772,6 +2773,394 @@ static void check_dxt(void)
 	image_free(&large);
 }
 
+// A mesh's heights as a grid (earth.h): a square of level ground 96 m across and 40 m up, with a roof 16 m
+// across 20 m over its middle.
+static void check_earth_grid(void)
+{
+	enum { ACROSS = 25, GROUND = ACROSS * ACROSS, CELLS = (ACROSS - 1) * (ACROSS - 1) };
+	static float vertices[(GROUND + 4) * EARTH_VERTEX_FLOATS];
+	static uint16_t indices[CELLS * 6 + 6];
+	const double lat = 0.7;
+	const double lon = -1.9;
+	const double up[3] = { cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon) };
+	const double level = sqrt(up[0] * up[0] + up[2] * up[2]);
+	const double east[3] = { up[2] / level, 0.0, -up[0] / level };
+	const double north[3] = { up[1] * east[2] - up[2] * east[1], up[2] * east[0] - up[0] * east[2],
+		up[0] * east[1] - up[1] * east[0] };
+	const double metre = 1.0 / EARTH_RADIUS_M;
+	const double origin[3] = { up[0] * (1.0 + 40.0 * metre), up[1] * (1.0 + 40.0 * metre),
+		up[2] * (1.0 + 40.0 * metre) };
+	for (uint32_t i = 0; i < GROUND + 4; i++) {
+		// The ground's corners 4 m apart, then the roof's four.
+		const double east_m = i < GROUND ? ((double)(i % ACROSS) - 12.0) * 4.0 : (i - GROUND) % 2 ? 8.0 : -8.0;
+		const double north_m = i < GROUND ? ((double)(i / ACROSS) - 12.0) * 4.0 : (i - GROUND) / 2 ? 8.0 : -8.0;
+		const double up_m = i < GROUND ? 0.0 : 20.0;
+		for (int axis = 0; axis < 3; axis++)
+			vertices[i * EARTH_VERTEX_FLOATS + axis] =
+				(float)((east[axis] * east_m + north[axis] * north_m + up[axis] * up_m) * metre);
+	}
+	uint32_t count = 0;
+	for (uint32_t row = 0; row + 1 < ACROSS; row++) {
+		for (uint32_t column = 0; column + 1 < ACROSS; column++) {
+			const uint16_t corner = (uint16_t)(row * ACROSS + column);
+			const uint16_t cell[6] = { corner, (uint16_t)(corner + 1), (uint16_t)(corner + ACROSS), (uint16_t)(corner + 1),
+				(uint16_t)(corner + ACROSS + 1), (uint16_t)(corner + ACROSS) };
+			memcpy(indices + count, cell, sizeof cell);
+			count += 6;
+		}
+	}
+	const uint16_t roof[6] = { GROUND, GROUND + 1, GROUND + 2, GROUND + 1, GROUND + 3, GROUND + 2 };
+	memcpy(indices + count, roof, sizeof roof);
+	count += 6;
+	const EarthGridPart part = { vertices, GROUND + 4, indices, count };
+	static EarthGrid grid;
+	earth_grid_make(&grid, origin, &part, 1);
+
+	// So many metres east and north of the middle: the height there, or under 0 where the grid has none.
+	const double asked[][2] = { { 30.0, -20.0 }, { -41.0, 44.0 }, { 0.0, 0.0 }, { 4.0, -5.0 }, { 13.0, 0.0 },
+		{ 60.0, 0.0 }, { 0.0, -70.0 } };
+	float found[sizeof asked / sizeof asked[0]];
+	for (uint32_t i = 0; i < sizeof asked / sizeof asked[0]; i++) {
+		double direction[3];
+		double length = 0.0;
+		for (int axis = 0; axis < 3; axis++) {
+			direction[axis] = up[axis] + (east[axis] * asked[i][0] + north[axis] * asked[i][1]) * metre;
+			length += direction[axis] * direction[axis];
+		}
+		length = sqrt(length);
+		for (int axis = 0; axis < 3; axis++)
+			direction[axis] /= length;
+		float height = 0.0f;
+		found[i] = earth_grid_height(&grid, direction, &height) ? height * (float)EARTH_RADIUS_M : -1.0f;
+	}
+	printf("earth: a grid of a mesh's heights has %.2f and %.2f m on its street, %.2f and %.2f on its roof and %.2f "
+		"beside the roof\n", (double)found[0], (double)found[1], (double)found[2], (double)found[3], (double)found[4]);
+	check("earth: a mesh's heights as a grid give the street's height on the street and the roof's on the roof",
+		near(found[0], 40.0f, 0.3f) && near(found[1], 40.0f, 0.3f) && near(found[2], 60.0f, 0.3f) &&
+			near(found[3], 60.0f, 0.3f) && near(found[4], 40.0f, 0.3f));
+	const double under[3] = { -up[0], -up[1], -up[2] };
+	float height = 0.0f;
+	check("earth: the grid has no height for a place outside its mesh, nor for the other side of the Earth",
+		found[5] < 0.0f && found[6] < 0.0f && !earth_grid_height(&grid, under, &height));
+	// A mesh with nothing in it gives a grid with nothing in it.
+	static EarthGrid empty;
+	const EarthGridPart nothing = { vertices, 0, indices, 0 };
+	earth_grid_make(&empty, origin, &nothing, 1);
+	check("earth: a mesh of no triangles makes a grid with no heights", !earth_grid_height(&empty, up, &height));
+}
+
+// The ground the car's checks drive on: level and 100 m up, and north of a line a wall, a slope or a drop.
+enum { GROUND_LEVEL, GROUND_WALL, GROUND_SLOPE, GROUND_DROP };
+
+typedef struct {
+	double start[3];
+	double north[3];
+	double radius_m;
+	int kind;
+	// How many metres north of the start the line is.
+	double line_m;
+} CarTestGround;
+
+static double car_test_north(const CarTestGround *ground, const double towards[3])
+{
+	double north_m = 0.0;
+	for (int axis = 0; axis < 3; axis++)
+		north_m += (towards[axis] - ground->start[axis]) * ground->north[axis];
+	return north_m * ground->radius_m;
+}
+
+static bool car_test_ground(void *context, const double towards[3], float *metres)
+{
+	const CarTestGround *const ground = context;
+	const double past = car_test_north(ground, towards) - ground->line_m;
+	*metres = 100.0f;
+	if (ground->kind == GROUND_WALL && past > 0.0)
+		*metres = 103.0f;
+	if (ground->kind == GROUND_SLOPE && past > 0.0)
+		*metres = 100.0f + (float)(past * 0.1);
+	if (ground->kind == GROUND_DROP && past > 0.0)
+		*metres = 95.0f;
+	return true;
+}
+
+// The car (src/car.h): the model the build made of Khronos's (tools/car.c), and its driving. The build says
+// where the file is; without that there is nothing to check and the check fails saying so.
+static void check_car(void)
+{
+	const char *const folder = getenv("APP_ATLAS");
+	char path[512];
+	(void)snprintf(path, sizeof path, "%s/car.bin", folder ? folder : ".");
+	size_t size_bytes = 0;
+	uint8_t *const file = read_file(path, &size_bytes);
+	static CarModel model;
+	const bool opened = file && car_model_open(&model, file, size_bytes);
+	check("car: the file the build made of the car's model is read", opened);
+	if (!opened) {
+		free(file);
+		return;
+	}
+	uint32_t triangles = 0;
+	uint32_t group_parts[CAR_GROUPS] = { 0 };
+	uint32_t outside = 0;
+	uint32_t odd_normals = 0;
+	for (uint32_t p = 0; p < model.part_count; p++) {
+		const CarPart *const part = &model.parts[p];
+		triangles += part->index_count / 3;
+		group_parts[part->group]++;
+		for (uint32_t i = 0; i < part->vertex_count; i++) {
+			uint32_t words[CAR_VERTEX_WORDS];
+			for (uint32_t word = 0; word < CAR_VERTEX_WORDS; word++)
+				words[word] = car_model_word(&model, part->first_vertex + i, word);
+			float place[3];
+			float normal[3];
+			car_vertex_place(words, place, normal);
+			// A wheel's vertices are from its middle, and no further from its axle than a wheel reaches.
+			if (part->group == CAR_GROUP_BODY)
+				outside += place[0] < model.low[0] - 0.01f || place[0] > model.high[0] + 0.01f ||
+					place[1] < model.low[1] - 0.01f || place[1] > model.high[1] + 0.01f ||
+					place[2] < model.low[2] - 0.01f || place[2] > model.high[2] + 0.01f;
+			else
+				outside += hypotf(place[1], place[2]) > model.wheel_radius + 0.01f;
+			const float length = sqrtf(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+			odd_normals += !near(length, 1.0f, 0.05f);
+		}
+	}
+	float (*const wheels)[3] = model.wheels;
+	bool stands = true;
+	for (uint32_t wheel = 0; wheel < CAR_WHEELS; wheel++)
+		stands = stands && near(wheels[wheel][1], model.wheel_radius, 0.05f) && group_parts[CAR_GROUP_WHEEL + wheel] > 0;
+	printf("car: %u triangles and %u vertices in %u parts, %.2f m long and %.2f wide, on wheels of %.3f m; %u "
+		"vertices outside its box and %u normals not a unit long\n", (unsigned)triangles, (unsigned)model.vertex_count,
+		(unsigned)model.part_count, (double)(model.high[2] - model.low[2]), (double)(model.high[0] - model.low[0]),
+		(double)model.wheel_radius, (unsigned)outside, (unsigned)odd_normals);
+	check("car: the model is a car: a body on four wheels that touch the ground, the front left to the left and ahead",
+		triangles > 50000 && group_parts[CAR_GROUP_BODY] > 0 && stands && wheels[0][0] > 0.5f && wheels[1][0] < -0.5f &&
+			wheels[0][2] > wheels[2][2] + 2.0f && near(model.low[1], 0.1f, 0.2f));
+	check("car: every vertex is inside what the file says the car and its wheels fill, its normal a unit long",
+		outside == 0 && odd_normals * 100 < model.vertex_count);
+	{
+		CarModel other;
+		uint8_t *const copy = malloc(size_bytes);
+		bool refused = copy && !car_model_open(&other, file, size_bytes - 1000) && !car_model_open(&other, file, 16);
+		if (copy) {
+			memcpy(copy, file, size_bytes);
+			copy[0] = 'X';
+			refused = refused && !car_model_open(&other, copy, size_bytes);
+			// An index past its part's vertices would have the GPU read what isn't the car's.
+			memcpy(copy, file, size_bytes);
+			const size_t first_index = (size_t)(model.indices - file);
+			copy[first_index] = 0xFF;
+			copy[first_index + 1] = 0xFF;
+			refused = refused && !car_model_open(&other, copy, size_bytes);
+		}
+		check("car: a file cut short, one that isn't the car's and one with an index past its vertices are refused",
+			refused);
+		free(copy);
+	}
+
+	// The shadow's sheet: dark under the car, gone at its edge.
+	{
+		static uint32_t words[CAR_SHADOW_VERTICES][CAR_VERTEX_WORDS];
+		static uint16_t indices[CAR_SHADOW_INDICES];
+		car_shadow(&model, words, indices);
+		bool whole = true;
+		for (uint32_t i = 0; i < CAR_SHADOW_INDICES; i++)
+			whole = whole && indices[i] < CAR_SHADOW_VERTICES;
+		const uint32_t middle = (CAR_SHADOW_ALONG / 2) * CAR_SHADOW_ACROSS + CAR_SHADOW_ACROSS / 2;
+		float place[3];
+		float normal[3];
+		car_vertex_place(words[middle], place, normal);
+		check("car: the shadow is a sheet just over the ground, dark under the car's middle and gone at its edge",
+			whole && words[middle][4] >> 24 > 100 && words[0][4] >> 24 == 0 &&
+				words[CAR_SHADOW_VERTICES - 1][4] >> 24 == 0 && place[1] > 0.0f && place[1] < 0.1f && normal[1] > 0.9f);
+	}
+
+	const double lat = 0.6;
+	const double lon = 0.3;
+	CarTestGround ground = { .radius_m = EARTH_RADIUS_M, .kind = GROUND_LEVEL };
+	const double up[3] = { cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon) };
+	const double level = sqrt(up[0] * up[0] + up[2] * up[2]);
+	const double east[3] = { up[2] / level, 0.0, -up[0] / level };
+	const double north[3] = { up[1] * east[2] - up[2] * east[1], up[2] * east[0] - up[0] * east[2],
+		up[0] * east[1] - up[1] * east[0] };
+	memcpy(ground.start, up, sizeof up);
+	memcpy(ground.north, north, sizeof north);
+	const float frame = 1.0f / 60.0f;
+	Car car;
+
+	// Where the app's axes have ahead and left of a car that faces north.
+	{
+		car_place(&car, &model, up, 0.0f, ground.radius_m, car_test_ground, &ground);
+		double ahead[3];
+		double left[3];
+		car_towards(&car, 0.0f, 10.0f, ahead);
+		car_towards(&car, 5.0f, 0.0f, left);
+		double east_m = 0.0;
+		for (int axis = 0; axis < 3; axis++)
+			east_m += (left[axis] - up[axis]) * east[axis] * ground.radius_m;
+		check("car: ahead of a car that faces north is north, and its left is west",
+			fabs(car_test_north(&ground, ahead) - 10.0) < 0.01 && fabs(east_m + 5.0) < 0.01 &&
+				fabs(car_test_north(&ground, left)) < 0.01 && car.placed && near(car.height, 100.0f, 0.001f));
+	}
+
+	// On level ground: the pedal, the wheel and the brake.
+	{
+		car_place(&car, &model, up, 0.0f, ground.radius_m, car_test_ground, &ground);
+		const CarControls go = { 1.0f, 0.0f };
+		for (uint32_t i = 0; i < 20 * 60; i++)
+			car_drive(&car, &model, frame, &go, car_test_ground, &ground);
+		const double gone = car_test_north(&ground, car.towards);
+		printf("car: 20 s of the pedal took it %.0f m, to %.0f km/h\n", car.driven, (double)car.speed * 3.6);
+		check("car: with the pedal down it gathers speed, no more than its most, and goes straight on as far as it rolls",
+			car.speed > 25.0f && car.speed <= CAR_SPEED_MOST && car.driven > 300.0 && fabs(gone - car.driven) < 1.0 &&
+				near(car.heading, 0.0f, 1e-4f) && near(car.height, 100.0f, 0.01f) && near(car.pitch, 0.0f, 1e-3f) &&
+				fabs(car.rolled - car.driven) < 1e-6);
+		const CarControls brake = { -1.0f, 0.0f };
+		car_drive(&car, &model, frame, &brake, car_test_ground, &ground);
+		const bool lights = car.braking;
+		uint32_t frames = 1;
+		while (car.speed > 0.0f && frames < 20 * 60) {
+			car_drive(&car, &model, frame, &brake, car_test_ground, &ground);
+			frames++;
+		}
+		const float stopped_after = (float)frames * frame;
+		for (uint32_t i = 0; i < 6 * 60; i++)
+			car_drive(&car, &model, frame, &brake, car_test_ground, &ground);
+		check("car: the brake stops it in a few seconds, its lights on, and held on it goes backwards, slowly",
+			lights && stopped_after < 4.0f && car.speed < -3.0f && car.speed >= -CAR_SPEED_BACK_MOST && !car.braking);
+
+		car_place(&car, &model, up, 0.0f, ground.radius_m, car_test_ground, &ground);
+		const CarControls left = { 0.5f, -1.0f };
+		for (uint32_t i = 0; i < 2 * 60; i++)
+			car_drive(&car, &model, frame, &left, car_test_ground, &ground);
+		const float turned_left = car.heading;
+		const float steered_left = car.steer;
+		car_place(&car, &model, up, 0.0f, ground.radius_m, car_test_ground, &ground);
+		const CarControls right = { 0.5f, 1.0f };
+		for (uint32_t i = 0; i < 2 * 60; i++)
+			car_drive(&car, &model, frame, &right, car_test_ground, &ground);
+		check("car: the wheel to the left turns it against the clock, and to the right with it, as much",
+			turned_left < -0.3f && steered_left > 0.05f && near(car.heading, -turned_left, 1e-3f) && car.steer < -0.05f);
+	}
+
+	// A wall three metres high, 30 m on: the car stops at it.
+	{
+		ground.kind = GROUND_WALL;
+		ground.line_m = 30.0;
+		car_place(&car, &model, up, 0.0f, ground.radius_m, car_test_ground, &ground);
+		const CarControls go = { 1.0f, 0.0f };
+		double furthest = 0.0;
+		uint32_t stops = 0;
+		for (uint32_t i = 0; i < 15 * 60; i++) {
+			const bool was = car.blocked;
+			car_drive(&car, &model, frame, &go, car_test_ground, &ground);
+			stops += car.blocked && !was;
+			const double nose = car_test_north(&ground, car.towards) + (double)model.high[2];
+			furthest = nose > furthest ? nose : furthest;
+		}
+		printf("car: a wall 30 m on stopped it %u times, its nose %.2f m on at the furthest\n", (unsigned)stops, furthest);
+		check("car: a wall stops it, its nose at the wall and no further, and it stays on its own ground",
+			stops > 0 && furthest > 29.0 && furthest < 30.3 && near(car.height, 100.0f, 0.05f));
+	}
+
+	// A slope of one in ten from 20 m on: the car climbs it, nose up.
+	{
+		ground.kind = GROUND_SLOPE;
+		ground.line_m = 20.0;
+		car_place(&car, &model, up, 0.0f, ground.radius_m, car_test_ground, &ground);
+		const CarControls go = { 0.6f, 0.0f };
+		for (uint32_t i = 0; i < 8 * 60; i++)
+			car_drive(&car, &model, frame, &go, car_test_ground, &ground);
+		float under = 0.0f;
+		car_test_ground(&ground, car.towards, &under);
+		printf("car: 8 s up a slope of one in ten it is %.1f m up it, %.2f m over its ground, its nose up %.3f\n",
+			(double)under - 100.0, (double)(car.height - under), (double)car.pitch);
+		check("car: it climbs a slope, on the ground all the way and its nose up as the slope is",
+			under > 103.0f && near(car.height, under, 0.15f) && near(car.pitch, atanf(0.1f), 0.02f) && !car.blocked);
+	}
+
+	// A drop of five metres from 20 m on: the car falls to the ground below.
+	{
+		ground.kind = GROUND_DROP;
+		ground.line_m = 20.0;
+		car_place(&car, &model, up, 0.0f, ground.radius_m, car_test_ground, &ground);
+		const CarControls go = { 0.6f, 0.0f };
+		uint32_t in_the_air = 0;
+		for (uint32_t i = 0; i < 8 * 60; i++) {
+			car_drive(&car, &model, frame, &go, car_test_ground, &ground);
+			in_the_air += car.falling > 0.0f && car.height > 95.2f && car.height < 99.8f;
+		}
+		printf("car: over a drop of 5 m it was %u frames in the air\n", (unsigned)in_the_air);
+		check("car: over a drop it falls, for some frames and not at once, to the ground below",
+			in_the_air > 10 && in_the_air < 120 && near(car.height, 95.0f, 0.05f) && car.falling == 0.0f &&
+				car_test_north(&ground, car.towards) > 30.0);
+	}
+
+	// What the GPU is given: the axes of the body and of a wheel, and the light.
+	{
+		ground.kind = GROUND_LEVEL;
+		car_place(&car, &model, up, 0.7f, ground.radius_m, car_test_ground, &ground);
+		const double eye[3] = { up[0] * 1.00002, up[1] * 1.00002, up[2] * 1.00002 };
+		float body[CAR_VERTEX_CONSTANTS];
+		car_group_constants(&car, &model, CAR_GROUP_BODY, eye, body);
+		const float reach = (float)(CAR_REACH_M / ground.radius_m);
+		bool square = true;
+		for (int a = 0; a < 3; a++) {
+			for (int b = 0; b < 3; b++) {
+				const float *const one = body + 4 + a * 4;
+				const float *const other = body + 4 + b * 4;
+				const float dot = (one[0] * other[0] + one[1] * other[1] + one[2] * other[2]) / (reach * reach);
+				square = square && near(dot, a == b ? 1.0f : 0.0f, 1e-4f);
+			}
+		}
+		// The body's middle is on the car's ground, which is 100 m up, and the eye 127.6 m up.
+		const double below = (body[0] * up[0] + body[1] * up[1] + body[2] * up[2]) * ground.radius_m;
+		check("car: the body's axes for the GPU are square, each as long as the car's reach, from its middle on its ground",
+			square && near(body[3] * reach, 1.0f, 1e-4f) && fabs(below - (100.0 - 0.00002 * ground.radius_m)) < 0.01);
+
+		float left[3];
+		float over[3];
+		float ahead[3];
+		car_axes(&car, left, over, ahead);
+		// A quarter turn of the wheels forwards, and the front ones steered to the left.
+		car.rolled = (double)model.wheel_radius * 3.14159265358979 / 2.0;
+		car.steer = 0.3f;
+		float front[CAR_VERTEX_CONSTANTS];
+		float rear[CAR_VERTEX_CONSTANTS];
+		car_group_constants(&car, &model, CAR_GROUP_WHEEL, eye, front);
+		car_group_constants(&car, &model, CAR_GROUP_WHEEL + 2, eye, rear);
+		// The rear wheel's own up now points ahead; the front wheel's axle is turned back on the left.
+		const float rear_up_ahead = (rear[8] * ahead[0] + rear[9] * ahead[1] + rear[10] * ahead[2]) / reach;
+		const float rear_ahead_up = (rear[12] * over[0] + rear[13] * over[1] + rear[14] * over[2]) / reach;
+		const float front_axle_ahead = (front[4] * ahead[0] + front[5] * ahead[1] + front[6] * ahead[2]) / reach;
+		const float front_axle_left = (front[4] * left[0] + front[5] * left[1] + front[6] * left[2]) / reach;
+		// And the wheel's middle is where the model has it: so far to the left of the body's and ahead of it.
+		float apart[3];
+		for (int axis = 0; axis < 3; axis++)
+			apart[axis] = (front[axis] - body[axis]) * (float)ground.radius_m;
+		const float apart_left = apart[0] * left[0] + apart[1] * left[1] + apart[2] * left[2];
+		const float apart_ahead = apart[0] * ahead[0] + apart[1] * ahead[1] + apart[2] * ahead[2];
+		check("car: a wheel's axes turn as it rolls, a front wheel's as it is steered too, about its own middle",
+			near(rear_up_ahead, 1.0f, 1e-3f) && near(rear_ahead_up, -1.0f, 1e-3f) &&
+				near(front_axle_ahead, -sinf(0.3f), 1e-3f) && near(front_axle_left, cosf(0.3f), 1e-3f) &&
+				near(apart_left, model.wheels[0][0], 0.01f) && near(apart_ahead, model.wheels[0][2], 0.01f));
+
+		const float noon[3] = { (float)up[0], (float)up[1], (float)up[2] };
+		const float midnight[3] = { -(float)up[0], -(float)up[1], -(float)up[2] };
+		float day[CAR_PIXEL_CONSTANTS];
+		float night[CAR_PIXEL_CONSTANTS];
+		float shadow[CAR_PIXEL_CONSTANTS];
+		car_pixel_constants(&car, noon, false, day);
+		car_pixel_constants(&car, noon, true, shadow);
+		car.braking = true;
+		car_pixel_constants(&car, midnight, false, night);
+		check("car: by day the sun lights it, by night its lamps do, the rear ones bright under the brake",
+			day[20] > 0.9f && night[20] < 0.01f && night[11] > day[11] + 0.5f && night[15] == 1.0f && day[15] == 0.0f &&
+				day[19] == 0.0f && shadow[19] == 1.0f && day[8] > night[8] * 5.0f);
+	}
+	free(file);
+}
+
 int main(void)
 {
 	check_axes();
@@ -2799,6 +3188,8 @@ int main(void)
 	check_earth_mesh();
 	check_dxt();
 	check_atlas();
+	check_earth_grid();
+	check_car();
 	app_log_checks();
 	return failed ? 1 : 0;
 }

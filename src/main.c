@@ -19,6 +19,7 @@
 
 #include "app_log.h"
 #include "camera.h"
+#include "car.h"
 #include "earth.h"
 #include "earth_loader.h"
 #include "forecast.h"
@@ -105,9 +106,22 @@ static const float LEVEL_SECONDS = 0.35f;
 static const float LEVEL_DONE = 0.002f;
 // How long the speeds take to follow the sticks, so starts and stops are smooth.
 static const float FOLLOW_SECONDS = 0.18f;
-// The globe's own slow turn when nobody is flying, and how long after the last touch it starts again.
-static const float TURN_RATE = 0.035f;
-static const float TURN_AFTER_SECONDS = 6.0f;
+// The camera behind the car: how far back it stands, near and far, in metres; how high over the car's ground
+// the point it looks at is; how far from straight down it looks, at first and at the least; how far the
+// right stick turns it about the car; how fast it comes round behind the car and closes on it, a second;
+// and how far over the ground under it it keeps.
+static const float CHASE_NEAR_M = 9.0f;
+static const float CHASE_FAR_M = 24.0f;
+static const float CHASE_LOOK_M = 1.1f;
+static const float CHASE_TILT = 76.0f * APP_DEGREES;
+static const float CHASE_TILT_LEAST = 30.0f * APP_DEGREES;
+static const float CHASE_TILT_STEP = 6.0f * APP_DEGREES;
+static const float CHASE_LOOK_MOST = 2.8f;
+static const float CHASE_TURN_RATE = 3.5f;
+static const float CHASE_CLOSE_RATE = 2.2f;
+static const float CHASE_CLEAR_M = 1.6f;
+// The first picture of the car is taken once it has been driven for this long.
+static const float SHOT_AFTER_CAR_SECONDS = 6.0f;
 // The D-pad moves the clock an hour a second at first, and faster the longer it's held.
 static const float CLOCK_RATE = 3600.0f;
 static const float CLOCK_SPEED_UP = 1.5f;
@@ -168,8 +182,22 @@ typedef struct {
 	float zoom;
 	// The view is on its way back to straight down with north up.
 	bool levelling;
-	bool turning;
-	float idle_seconds;
+	// The car: where it stands and how it goes; whether the pad drives it, the camera behind it; how far the
+	// right stick has the camera turned about it and tipped, and whether it stands further back.
+	Car car;
+	bool driving;
+	float chase_turn;
+	float chase_tilt;
+	bool chase_far;
+	// Counts of the car: times placed, seconds and the fastest driven, times something stopped it, and of the
+	// heights asked for it and its camera, how many Google's meshes gave from their grids.
+	uint32_t cars_placed;
+	float car_seconds;
+	float car_fastest;
+	uint32_t car_stopped;
+	uint32_t car_asked;
+	uint32_t car_on_meshes;
+	bool shot_car;
 	// Seconds the D-pad has moved the clock from now, and how long it has been held.
 	double clock_offset;
 	float clock_held_seconds;
@@ -317,31 +345,154 @@ static void steer_forecast(App *app, uint16_t pressed, uint16_t buttons, float s
 	app->field_full_seconds = full ? app->field_full_seconds + seconds : 0.0f;
 }
 
-// Moves the camera and the clock by what the pad says, over `seconds`.
-static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float seconds)
+// How high the ground stands at a place, for the car: by Google's meshes where they are what is drawn, a fine
+// one by the grid of its heights and a coarser by its average; else by the land's own heights.
+static bool car_ground(void *context, const double towards[3], float *metres)
 {
-	const uint16_t pressed = buttons & (uint16_t)~app->buttons_before;
-	app->buttons_before = buttons;
-	if (pressed & INPUT_GAMEPAD_A)
-		app->turning = !app->turning;
-	if (pressed & INPUT_GAMEPAD_B)
-		app->clouds_on = !app->clouds_on;
-	const float clouds_step = seconds / FIELD_FADE_SECONDS;
-	app->clouds_amount = app->clouds_on ? fminf(app->clouds_amount + clouds_step, 1.0f)
-		: fmaxf(app->clouds_amount - clouds_step, 0.0f);
-	if (pressed & INPUT_GAMEPAD_DPAD_DOWN)
-		app->atlas_on = !app->atlas_on;
-	if (pressed & INPUT_GAMEPAD_X)
-		app->hud = !app->hud;
-	steer_forecast(app, pressed, buttons, seconds);
+	App *const app = context;
+	app->car_asked++;
+	if (app->earth_view) {
+		float height = 0.0f;
+		float highest = 0.0f;
+		if (earth_draw_height(&app->globe.earth, towards, &height)) {
+			app->car_on_meshes++;
+			*metres = height * (float)EARTH_RADIUS_M;
+			return true;
+		}
+		if (earth_draw_ground(&app->globe.earth, towards, &height, &highest)) {
+			*metres = height * (float)EARTH_RADIUS_M;
+			return true;
+		}
+	}
+	const double lat = asin(fmin(fmax(towards[1], -1.0), 1.0));
+	*metres = terrain_loader_height(app->earth_view ? earth_latitude(lat) : lat, atan2(towards[0], towards[2]));
+	return true;
+}
 
+// How many metres an Earth radius of the sphere drawn is: Google's Earth is as wide as the equator, and the
+// app's own as the land's heights have it.
+static double sphere_radius_m(const App *app)
+{
+	return app->earth_view ? EARTH_RADIUS_M : (double)TERRAIN_EARTH_RADIUS_M;
+}
+
+// A puts the car on the ground where the camera looks, facing the way the camera does, and the driver in it;
+// A again lets the camera fly, and leaves the car where it stands.
+static void toggle_car(App *app)
+{
+	if (app->driving) {
+		app->driving = false;
+		return;
+	}
+	if (!app->globe.car.ready)
+		return;
+	const Camera *const camera = &app->camera;
+	const double cos_lat = cos(camera->lat);
+	const double towards[3] = { cos_lat * sin(camera->lon), sin(camera->lat), cos_lat * cos(camera->lon) };
+	car_place(&app->car, &app->globe.car.model, towards, camera->heading, sphere_radius_m(app), car_ground, app);
+	app->driving = true;
+	app->fly_across = app->fly_ahead = app->turn = app->tip = app->zoom = 0.0f;
+	app->levelling = false;
+	app->chase_turn = 0.0f;
+	app->chase_tilt = CHASE_TILT;
+	app->chase_far = false;
+	app->cars_placed++;
+	app_log("app: a car was placed, from %.2f km up", (double)camera->height * EARTH_RADIUS_KM);
+}
+
+// Driving: the triggers are the pedal and the brake, the left stick the wheel. The right stick looks about the
+// car, and comes back behind it when let go; up and down tip the view, which stays; a click stands the camera
+// further back, or nearer again.
+static void drive_car(App *app, const INPUT_GAMEPAD *pad, uint16_t pressed, float seconds)
+{
+	const CarControls controls = {
+		.pedal = ((float)pad->right_trigger - (float)pad->left_trigger) / 255.0f,
+		.wheel = stick(pad->thumb_lx),
+	};
+	const bool was_blocked = app->car.blocked;
+	const float speed_before = fabsf(app->car.speed);
+	car_drive(&app->car, &app->globe.car.model, seconds, &controls, car_ground, app);
+	app->car_stopped += app->car.blocked && !was_blocked;
+	app->car_fastest = fmaxf(app->car_fastest, speed_before);
+	app->car_seconds += seconds;
+	const float follow = 1.0f - expf(-seconds / FOLLOW_SECONDS);
+	app->chase_turn += (stick(pad->thumb_rx) * CHASE_LOOK_MOST - app->chase_turn) * follow;
+	app->chase_tilt = fminf(fmaxf(app->chase_tilt + stick(pad->thumb_ry) * LOOK_TIP_RATE * seconds, CHASE_TILT_LEAST),
+		CAMERA_TILT_MAX);
+	if (pressed & INPUT_GAMEPAD_RIGHT_THUMB)
+		app->chase_far = !app->chase_far;
+}
+
+static float turn_within(float angle)
+{
+	if (angle > APP_PI)
+		angle -= 2.0f * APP_PI;
+	if (angle < -APP_PI)
+		angle += 2.0f * APP_PI;
+	return angle;
+}
+
+// The camera behind the car: it looks at the car from as far back and as near level as is wanted, or from
+// nearer and steeper where a wall or a roof stands between, and keeps over the ground under itself.
+static void chase(App *app, float seconds)
+{
+	Camera *const camera = &app->camera;
+	const Car *const car = &app->car;
+	const float metre = (float)(1.0 / car->radius_m);
+	camera->lat = asin(fmin(fmax(car->towards[1], -1.0), 1.0));
+	camera->lon = atan2(car->towards[0], car->towards[2]);
+	camera->ground = (car->height + CHASE_LOOK_M) * metre;
+	const float behind = turn_within(turn_within(car->heading + app->chase_turn) - camera->heading);
+	camera->heading = turn_within(camera->heading + behind * fminf(seconds * CHASE_TURN_RATE, 1.0f));
+
+	// The ground under the line from the car to the camera, half way and at the camera, is to be under it.
+	static const float shares[] = { 1.0f, 0.75f, 0.55f };
+	const float wanted_m = app->chase_far ? CHASE_FAR_M : CHASE_NEAR_M;
+	Car from = *car;
+	from.heading = camera->heading;
+	float tilt = CHASE_TILT_LEAST * 0.6f;
+	float away_m = wanted_m * shares[2];
+	float under_m = car->height;
+	bool found = false;
+	for (uint32_t i = 0; i < sizeof shares / sizeof shares[0] && !found; i++) {
+		for (float tipped = app->chase_tilt; tipped > CHASE_TILT_LEAST - 0.01f && !found; tipped -= CHASE_TILT_STEP) {
+			const float distance_m = wanted_m * shares[i];
+			bool clear = true;
+			float foot_m = car->height;
+			for (uint32_t step = 1; step <= 2 && clear; step++) {
+				const float share = (float)step * 0.5f;
+				double place[3];
+				car_towards(&from, 0.0f, -distance_m * sinf(tipped) * share, place);
+				car_ground(app, place, &foot_m);
+				const float line_m = car->height + CHASE_LOOK_M + distance_m * cosf(tipped) * share;
+				clear = line_m >= foot_m + CHASE_CLEAR_M * share;
+			}
+			if (clear) {
+				found = true;
+				tilt = tipped;
+				away_m = distance_m;
+				under_m = foot_m;
+			}
+		}
+	}
+	// Up and over what is in the way quickly, and back down gently.
+	camera->tilt += (tilt - camera->tilt) * fminf(seconds * (tilt < camera->tilt ? 8.0f : 2.5f), 1.0f);
+	// From however far off the camera was: a share of the way each frame, of the distances' ratio, so it comes
+	// down from over a continent as it closes the last metres.
+	const float away = away_m * metre;
+	camera->altitude = away * powf(fmaxf(camera->altitude, away * 0.01f) / away, expf(-seconds * CHASE_CLOSE_RATE));
+	camera->under = under_m * metre;
+}
+
+// Flying: the left stick moves the place looked at along the ground, the right turns and tips the view, and
+// the triggers bring the camera down and up.
+static void fly(App *app, const INPUT_GAMEPAD *pad, uint16_t pressed, float seconds)
+{
 	const float across = stick(pad->thumb_lx);
 	const float ahead = stick(pad->thumb_ly);
 	const float turn = stick(pad->thumb_rx);
 	const float tip = stick(pad->thumb_ry);
 	const float closer = ((float)pad->right_trigger - (float)pad->left_trigger) / 255.0f;
-	const bool touched = across != 0.0f || ahead != 0.0f || turn != 0.0f || tip != 0.0f || closer != 0.0f;
-	app->idle_seconds = touched ? 0.0f : app->idle_seconds + seconds;
 
 	const float follow = 1.0f - expf(-seconds / FOLLOW_SECONDS);
 	app->fly_across += (across * FLY_RATE - app->fly_across) * follow;
@@ -378,8 +529,6 @@ static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float se
 	// A degree of longitude is shorter the nearer the pole, and the ground should pass at the same speed.
 	camera->lon += east * reach * seconds / fmaxf(cosf(camera->lat), 0.1f);
 	camera->lat += north * reach * seconds;
-	if (app->turning && app->idle_seconds > TURN_AFTER_SECONDS)
-		camera->lon += TURN_RATE * seconds;
 	camera->altitude *= expf(-app->zoom * seconds);
 	if (camera->lon > WHOLE_TURN / 2.0)
 		camera->lon -= WHOLE_TURN;
@@ -388,6 +537,30 @@ static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float se
 	camera->lat = fmin(fmax(camera->lat, -(double)CAMERA_LAT_MAX), (double)CAMERA_LAT_MAX);
 	const float lowest = app->with_earth ? CAMERA_ALTITUDE_MIN_EARTH : CAMERA_ALTITUDE_MIN;
 	camera->altitude = fminf(fmaxf(camera->altitude, lowest), CAMERA_ALTITUDE_MAX);
+}
+
+// Moves the camera and the clock by what the pad says, over `seconds`.
+static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float seconds)
+{
+	const uint16_t pressed = buttons & (uint16_t)~app->buttons_before;
+	app->buttons_before = buttons;
+	if (pressed & INPUT_GAMEPAD_A)
+		toggle_car(app);
+	if (pressed & INPUT_GAMEPAD_B)
+		app->clouds_on = !app->clouds_on;
+	const float clouds_step = seconds / FIELD_FADE_SECONDS;
+	app->clouds_amount = app->clouds_on ? fminf(app->clouds_amount + clouds_step, 1.0f)
+		: fmaxf(app->clouds_amount - clouds_step, 0.0f);
+	if (pressed & INPUT_GAMEPAD_DPAD_DOWN)
+		app->atlas_on = !app->atlas_on;
+	if (pressed & INPUT_GAMEPAD_X)
+		app->hud = !app->hud;
+	steer_forecast(app, pressed, buttons, seconds);
+
+	if (app->driving)
+		drive_car(app, pad, pressed, seconds);
+	else
+		fly(app, pad, pressed, seconds);
 
 	const bool later = buttons & INPUT_GAMEPAD_DPAD_RIGHT;
 	const bool earlier = buttons & INPUT_GAMEPAD_DPAD_LEFT;
@@ -487,8 +660,13 @@ static void draw_forecast_hud(const App *app, time_t utc, int32_t left, int32_t 
 	xsdk_text_draw((int32_t)(place[0] + place[2]) + XSDK_TEXT_CELL_WIDTH * 2, under, 1, TEXT_ARGB, forecast_unit(field));
 }
 
+// Whose the car is, as its licence asks (CC BY 4.0).
+static const char CAR_CREDIT[] =
+	"Car: \"Car Concept\" by Eric Chadwick, Darmstadt Graphics Group GmbH, CC BY 4.0, from Khronos's glTF samples.";
+
 // Whose Google's tiles in view are, and Cesium's own words: their terms ask for these wherever the tiles show,
 // with the logos at the top right, so they stay when X hides the app's own text. `bottom` is the last line's top.
+// The car's line is over them while there is a car.
 static void draw_owners(const App *app, int32_t left, int32_t bottom)
 {
 	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
@@ -505,6 +683,9 @@ static void draw_owners(const App *app, int32_t left, int32_t bottom)
 	xsdk_text_draw(left, bottom, 1, DIM_ARGB, app->atlas_on ?
 		"Clouds: NOAA nowCOAST.   Time: Open-Meteo.   Borders and names: Natural Earth." :
 		"Clouds: NOAA nowCOAST.   Time: Open-Meteo.");
+	// The car is somebody's too, and is said so wherever it shows.
+	if (app->car.placed)
+		xsdk_text_draw(left, bottom - line * 3, 1, DIM_ARGB, CAR_CREDIT);
 }
 
 // The names of the places in view (atlas.h), each over a shadow of itself so it reads over snow as over sea. None
@@ -520,15 +701,16 @@ static void draw_names(App *app)
 	const float top = floorf(height / 18.0f);
 	const float line = (float)XSDK_TEXT_CELL_HEIGHT;
 	// The lines at the top left, longer down with the forecast's; the frame rate and the logos at the top right;
-	// and the lines at the bottom, of which Google's stay when the others are hidden.
+	// and the lines at the bottom, of which Google's stay when the others are hidden, a line more with the car's.
+	const float lines_more = app->car.placed ? 1.0f : 0.0f;
 	const AtlasBox text_taken[] = {
 		{ 0.0f, 0.0f, left + NAMES_CLEAR_RIGHT, top + line * (app->field_drawn >= 0 ? 15.0f : 9.0f) },
 		{ width - left - NAMES_CLEAR_LOGOS, 0.0f, width, top + line * 4.5f },
-		{ 0.0f, height - top - line * 7.5f, width, height },
+		{ 0.0f, height - top - line * (7.5f + lines_more), width, height },
 	};
 	const AtlasBox owners_taken[] = {
 		{ width - left - NAMES_CLEAR_LOGOS, 0.0f, width, top + line * 4.5f },
-		{ 0.0f, height - top - line * 3.5f, width, height },
+		{ 0.0f, height - top - line * (3.5f + lines_more), width, height },
 	};
 	const AtlasView view = {
 		.width = width,
@@ -568,8 +750,12 @@ static void draw_hud(const App *app, time_t utc)
 	// The height in metres once it is under ten kilometres.
 	const float up_km = camera->height * EARTH_RADIUS_KM;
 	const bool low = up_km < 10.0f;
-	(void)snprintf(text, sizeof text, "%.2f\xC2\xB0%c  %.2f\xC2\xB0%c   %.0f %s up", fabsf(lat), lat < 0.0f ? 'S' : 'N',
-		fabsf(lon), lon < 0.0f ? 'W' : 'E', low ? up_km * 1000.0f : up_km, low ? "m" : "km");
+	if (app->driving)
+		(void)snprintf(text, sizeof text, "%.2f\xC2\xB0%c  %.2f\xC2\xB0%c   in the car, %.0f km/h", fabsf(lat),
+			lat < 0.0f ? 'S' : 'N', fabsf(lon), lon < 0.0f ? 'W' : 'E', (double)fabsf(app->car.speed) * 3.6);
+	else
+		(void)snprintf(text, sizeof text, "%.2f\xC2\xB0%c  %.2f\xC2\xB0%c   %.0f %s up", fabsf(lat), lat < 0.0f ? 'S' : 'N',
+			fabsf(lon), lon < 0.0f ? 'W' : 'E', low ? up_km * 1000.0f : up_km, low ? "m" : "km");
 	xsdk_text_draw(left, top + big_line + line / 2, 1, TEXT_ARGB, text);
 
 	struct tm tm;
@@ -642,14 +828,20 @@ static void draw_hud(const App *app, time_t utc)
 	xsdk_text_draw((int32_t)(app->width - text_width) - left, top, 1, DIM_ARGB, text);
 
 	const int32_t bottom = (int32_t)app->height - top - line;
-	xsdk_text_draw(left, bottom - line * 9 / 2, 1, DIM_ARGB,
-		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: turn   B: clouds   X: text");
-	xsdk_text_draw(left, bottom - line * 7 / 2, 1, DIM_ARGB,
+	// With Google's tiles the car's credit is over their lines, and the help a line higher for it.
+	const int32_t help = bottom - (globe->earth_drawn && app->car.placed ? line : 0);
+	xsdk_text_draw(left, help - line * 9 / 2, 1, DIM_ARGB,
+		app->driving ?
+		"Left stick: steer   Triggers: go and brake   Right stick: look (click: back)   A: get out   B: clouds   X: text" :
+		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: car   B: clouds   X: text");
+	xsdk_text_draw(left, help - line * 7 / 2, 1, DIM_ARGB,
 		"LB/RB: forecast   Start: play 48 hours   D-pad: clock (up: now, down: names)   Y: screenshot   Back: exit");
 	if (globe->earth_drawn) {
 		draw_owners(app, left, bottom);
 		return;
 	}
+	if (app->car.placed)
+		xsdk_text_draw(left, bottom - line * 7, 1, DIM_ARGB, CAR_CREDIT);
 	// OpenFreeMap asks for these words wherever its tiles show.
 	if (globe->city.shown > 0.0f)
 		xsdk_text_draw(left, bottom - line * 6, 1, DIM_ARGB,
@@ -898,8 +1090,20 @@ static void run(App *app)
 			app->camera.lat = app->globe.earth_drawn ? earth_sphere_latitude(app->camera.lat)
 				: earth_latitude(app->camera.lat);
 			app->earth_view = app->globe.earth_drawn;
+			// The car stays over its place too, and its metres are the new sphere's.
+			if (app->car.placed) {
+				const double lat = asin(fmin(fmax(app->car.towards[1], -1.0), 1.0));
+				const double lon = atan2(app->car.towards[0], app->car.towards[2]);
+				const double moved = app->earth_view ? earth_sphere_latitude(lat) : earth_latitude(lat);
+				app->car.towards[0] = cos(moved) * sin(lon);
+				app->car.towards[1] = sin(moved);
+				app->car.towards[2] = cos(moved) * cos(lon);
+				app->car.radius_m = sphere_radius_m(app);
+			}
 		}
 		stand_on_land(app, seconds, checking);
+		if (app->driving && !checking)
+			chase(app, seconds);
 		camera_update(&app->camera, aspect);
 		const time_t utc = shown_time(app);
 		GlobeFrame globe_frame = {
@@ -913,6 +1117,7 @@ static void run(App *app)
 			.field_amount = app->field_amount,
 			.clouds = app->clouds_amount,
 			.borders = app->atlas_on && !checking ? 1.0f : 0.0f,
+			.car = app->car.placed && !checking ? &app->car : NULL,
 		};
 		if (app->hud && !checking)
 			legend_place(app, globe_frame.legend);
@@ -958,6 +1163,13 @@ static void run(App *app)
 		// Every so often the log says how the app is doing, so a run that ends without a word still says how far it
 		// got, and how fast it drew what.
 		status_frames++;
+		if (now - status_at >= STATUS_SECONDS && app->driving)
+			app_log("app: the car is %.0f m on at %.0f km/h, its ground %.0f m up; something stopped it %u times; "
+				"of %u heights asked for it and its camera, the grids of Google's meshes gave %u, and %u meshes "
+				"held have one", app->car.driven,
+				(double)app->car.speed * 3.6, (double)app->car.height, (unsigned)app->car_stopped,
+				(unsigned)app->car_asked, (unsigned)app->car_on_meshes,
+				app->with_earth ? (unsigned)earth_draw_grids(&app->globe.earth) : 0u);
 		if (now - status_at >= STATUS_SECONDS && app->with_earth) {
 			EarthLoaderCounts loads;
 			earth_loader_counts(&loads);
@@ -1029,6 +1241,9 @@ static void run(App *app)
 		const char *why = NULL;
 		if (shot_button && !checking) {
 			why = "the Y button";
+		} else if (app->driving && !app->shot_car && app->car_seconds >= SHOT_AFTER_CAR_SECONDS) {
+			app->shot_car = true;
+			why = "the car first driven";
 		} else if (!app->shot_first && app->seconds >= SHOT_AT_SECONDS) {
 			app->shot_first = true;
 			why = "a few seconds after the start";
@@ -1146,9 +1361,6 @@ int main(void)
 	app.with_earth = with_earth;
 	app.hud = true;
 	app.atlas_on = true;
-	// The globe stays where it is put: it turns by itself only once A says so, and then after the sticks have been
-	// let go for a while.
-	app.turning = false;
 	app.clouds_at = -1.0;
 	app.clouds_on = true;
 	app.clouds_amount = 1.0f;
@@ -1199,6 +1411,22 @@ int main(void)
 		(unsigned)app.status_slow, SLOW_FRAMES_A_SECOND);
 	app_check("app: nine status lines in ten after the start had 25 frames a second or more",
 		app.status_slow * 10 <= app.status_lines);
+	const CarDraw *const car = &app.globe.car;
+	app_check("car: the model built in was read and is on the GPU", car->ready && car->triangles > 50000);
+	if (app.cars_placed > 0) {
+		app_log("app: a car was placed %u times and driven %.0f m in %.0f s, %.0f km/h at the most; something "
+			"stopped it %u times; %u frames drew it; of %u heights asked for it and its camera, the grids of "
+			"Google's meshes gave %u", (unsigned)app.cars_placed, app.car.driven, (double)app.car_seconds,
+			(double)app.car_fastest * 3.6, (unsigned)app.car_stopped, (unsigned)car->frames_drawn,
+			(unsigned)app.car_asked, (unsigned)app.car_on_meshes);
+		app_check("app: the car that was placed was drawn", car->frames_drawn > 0);
+		// Driven over Google's tiles for a while, it stood on their own heights more often than not.
+		if (app.with_earth && app.car_seconds > 10.0f)
+			app_check("app: the car drove on the heights of Google's meshes",
+				app.car_on_meshes * 2 > app.car_asked);
+	} else {
+		app_log("app: no car was placed: A puts one where the camera looks");
+	}
 	TerrainLoaderCounts land;
 	terrain_loader_counts(&land);
 	app_log("app: of the land's heights, %u tiles from the cache, %u from the network in %u KB, %u failed, %u held at "

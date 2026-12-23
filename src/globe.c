@@ -565,6 +565,7 @@ bool globe_create(Globe *globe, bool with_earth)
 		!make_cover_texture(&globe->cover, NULL) || !make_noise(globe))
 		return false;
 	make_borders(globe);
+	car_draw_create(&globe->car);
 	// Without its buildings, or without Google's tiles, the globe still shows: the reason is logged.
 	if (with_earth)
 		earth_draw_create(&globe->earth);
@@ -1198,6 +1199,27 @@ void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 	}
 }
 
+// The car shows from within this far, in Earth radii, 800 m: from further off it is a few pixels, and
+// 200,000 triangles all the same.
+static const float CAR_SHOWN_WITHIN = 0.000125f;
+
+// The car, over the ground and whatever stands on it, which hide what of it is behind them. From further off
+// than it shows as more than a few pixels it isn't drawn.
+static void draw_car(Globe *globe, const Camera *camera, Vec3 sun, const GlobeFrame *frame)
+{
+	if (!frame->car || !frame->car->placed)
+		return;
+	// The car is as far from the centre as its ground is high.
+	const double lift = 1.0 + (double)frame->car->height / frame->car->radius_m;
+	double away_squared = 0.0;
+	for (int axis = 0; axis < 3; axis++) {
+		const double away = frame->car->towards[axis] * lift - camera->eye_exact[axis];
+		away_squared += away * away;
+	}
+	if (away_squared < (double)CAR_SHOWN_WITHIN * (double)CAR_SHOWN_WITHIN)
+		car_draw(&globe->car, frame->car, camera, sun);
+}
+
 void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 {
 	const Vec3 sun = sun_direction(frame->utc);
@@ -1219,12 +1241,16 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		};
 		// From under the clouds' base the land hides whatever cloud is behind it, so it is drawn over the clouds;
 		// from over it the clouds lie over the land.
-		if (!under_clouds)
+		if (!under_clouds) {
 			earth_draw(&globe->earth, camera, sun, &look);
+			draw_car(globe, camera, sun, frame);
+		}
 		if (shown > 0.0f)
 			draw_clouds_over(globe);
-		if (under_clouds)
+		if (under_clouds) {
 			earth_draw(&globe->earth, camera, sun, &look);
+			draw_car(globe, camera, sun, frame);
+		}
 		draw_air(globe, camera, sun, frame);
 		draw_borders(globe, camera, frame);
 		draw_logos(globe, frame);
@@ -1233,12 +1259,16 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 	draw_ground(globe, camera, sun, frame);
 	// Buildings stand under the clouds' base. From under it they hide whatever cloud is behind them, so they are
 	// drawn over the clouds; from over it the clouds lie over them as over the ground.
-	if (!frame->plain && !under_clouds)
+	if (!frame->plain && !under_clouds) {
 		city_draw(&globe->city, camera, sun);
+		draw_car(globe, camera, sun, frame);
+	}
 	if (clouds_shown(globe, frame) > 0.0f)
 		draw_clouds_over(globe);
-	if (!frame->plain && under_clouds)
+	if (!frame->plain && under_clouds) {
 		city_draw(&globe->city, camera, sun);
+		draw_car(globe, camera, sun, frame);
+	}
 	if (!frame->plain)
 		draw_air(globe, camera, sun, frame);
 	if (!frame->plain)
@@ -1414,6 +1444,7 @@ void globe_advance(Globe *globe, float seconds)
 void globe_destroy(Globe *globe)
 {
 	city_draw_destroy(&globe->city);
+	car_draw_destroy(&globe->car);
 	if (globe->with_earth)
 		earth_draw_destroy(&globe->earth);
 	for (uint32_t i = 0; i < EARTH_LOGOS; i++)
