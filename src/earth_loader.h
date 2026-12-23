@@ -40,7 +40,8 @@ enum {
 };
 
 // A part of a mesh as the GPU takes it, all from malloc: vertices of EARTH_VERTEX_FLOATS floats, indices, and the
-// part's picture as DXT1 blocks, four words each, or none.
+// part's picture as DXT1 blocks, four words each, or none: `levels` levels of it, each half the one before
+// and after it (image_to_dxt1_levels).
 typedef struct {
 	float *vertices;
 	uint16_t *indices;
@@ -49,6 +50,7 @@ typedef struct {
 	uint32_t index_count;
 	uint32_t width;
 	uint32_t height;
+	uint32_t levels;
 } EarthLoadedPart;
 
 typedef struct {

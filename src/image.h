@@ -31,6 +31,17 @@ bool image_fit_blocks(Image *image, uint32_t most);
 // is: the first, the second, or one of the two between them. The picture's sides are multiples of 4, and `words`
 // has room for width * height / 4.
 void image_to_dxt1(const Image *image, uint16_t *words);
+// How many levels a picture packed so is given, itself counted: 3, the picture and two halvings of it, where
+// both its sides are powers of two and the lesser is IMAGE_LEVELS_FROM or more; else 1. The GPU keeps every
+// level in whole tiles of 128 texels a side, so a smaller picture's halvings would take more room than it
+// does, and reads a level by halving a side that is a power of two.
+enum { IMAGE_LEVELS = 3, IMAGE_LEVELS_FROM = 256 };
+uint32_t image_dxt1_levels(uint32_t width, uint32_t height);
+// The words that many levels of a picture take, one level after another.
+size_t image_dxt1_words(uint32_t width, uint32_t height, uint32_t levels);
+// The picture and its halvings as DXT1, the picture first, in image_dxt1_words words. A level seen from
+// further off than it is sharp is what keeps a picture from glittering there. False without memory.
+bool image_to_dxt1_levels(const Image *image, uint32_t levels, uint16_t *words);
 // A pixel of a DXT1 block as the GPU shows it, 0x00RRGGBB.
 uint32_t image_dxt1_pixel(const uint16_t block[4], uint32_t x, uint32_t y);
 

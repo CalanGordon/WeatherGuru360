@@ -355,9 +355,16 @@ static bool make_mesh(const uint8_t *bytes, size_t size_bytes, EarthLoaded *load
 			return false;
 		}
 		const bool fits = image_fit_blocks(&picture, PICTURE_MOST);
-		part->blocks = fits ? malloc((size_t)picture.width * picture.height / 4 * sizeof part->blocks[0]) : NULL;
+		// With its halvings where the GPU can keep them, so that it doesn't glitter from further off.
+		const uint32_t levels = fits ? image_dxt1_levels(picture.width, picture.height) : 0;
+		part->blocks = fits ?
+			malloc(image_dxt1_words(picture.width, picture.height, levels) * sizeof part->blocks[0]) : NULL;
+		if (part->blocks && !image_to_dxt1_levels(&picture, levels, part->blocks)) {
+			free(part->blocks);
+			part->blocks = NULL;
+		}
 		if (part->blocks) {
-			image_to_dxt1(&picture, part->blocks);
+			part->levels = levels;
 			part->width = picture.width;
 			part->height = picture.height;
 		}

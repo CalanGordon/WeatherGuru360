@@ -37,8 +37,9 @@ void main()
 	vec3 photo = texture(u_picture, v_uv).rgb;
 
 	// A photograph has a texel for every 10 cm of the ground or more, and from close by that is a smear. So
-	// the ground nearer than that is given a grain of two sizes, which is no detail of the place, only a
-	// texture for the eye to rest on: more of it on what is green, where leaves and grass would be.
+	// what is green there, where leaves and grass would be, is given a grain of two sizes, which is no detail
+	// of the place, only a texture for the eye to rest on. A road and a wall get an eighth of it: on their
+	// plain greys the whole of it was a mottle that looked like noise, the first build that had it showed.
 	float away = sqrt(dot(v_from_eye, v_from_eye));
 	// Past where a grain is gone, every pixel looks the noise up at the one place. Left to look it up where it
 	// lies, far ground has each pixel many texels from the next, all over the noise, which a GPU is slow at.
@@ -47,7 +48,7 @@ void main()
 	float coarse = (texture(u_grain, v_grain * step(0.001, near)).r - pc.grain_middle.x) * near;
 	float fine = (texture(u_grain, v_grain * (pc.grain.z * step(0.001, nearer))).r - pc.grain_middle.x) * nearer;
 	float leafy = clamp((photo.g - max(photo.r, photo.b)) * 6.0, 0.0, 1.0);
-	vec3 day = photo * (1.0 + (coarse + fine) * pc.grain.w * (1.0 + leafy));
+	vec3 day = photo * (1.0 + (coarse + fine) * pc.grain.w * (0.12 + 1.88 * leafy));
 
 	float daylight = smoothstep(-0.10, 0.22, height);
 	float dusk = smoothstep(-0.10, 0.02, height) * (1.0 - smoothstep(0.02, 0.30, height));

@@ -2829,6 +2829,41 @@ static void check_dxt(void)
 		image_fit_blocks(&large, 16) && large.width == 16 && large.height == 8 && large.argb[0] == 0xFF808080u);
 	image_free(&odd);
 	image_free(&large);
+
+	// A picture's smaller levels: a board of black and white squares a pixel across, 256 a side, is grey from
+	// its first halving on, which is what keeps it from glittering where a pixel of the screen covers many.
+	enum { SIDE = 256 };
+	Image board = { SIDE, SIDE, malloc(SIDE * SIDE * sizeof(uint32_t)) };
+	const uint32_t levels = image_dxt1_levels(SIDE, SIDE);
+	const size_t level_words = image_dxt1_words(SIDE, SIDE, levels);
+	uint16_t *const packed = malloc(level_words * sizeof packed[0]);
+	if (!board.argb || !packed) {
+		check("dxt1: there is memory for a picture's levels", false);
+		return;
+	}
+	for (uint32_t i = 0; i < SIDE * SIDE; i++)
+		board.argb[i] = (i % SIDE + i / SIDE) % 2 ? 0xFFFFFFFFu : 0xFF000000u;
+	check("dxt1: a picture with sides that are powers of two, 256 or more, has three levels, and no other has",
+		levels == 3 && image_dxt1_levels(512, 1024) == 3 && image_dxt1_levels(1024, 256) == 3 &&
+		image_dxt1_levels(128, 512) == 1 && image_dxt1_levels(500, 512) == 1 && image_dxt1_levels(4, 4) == 1 &&
+		image_dxt1_levels(384, 256) == 1);
+	check("dxt1: three levels take the picture's words, a quarter of them and a sixteenth",
+		level_words == SIDE * SIDE / 4 + SIDE * SIDE / 16 + SIDE * SIDE / 64 &&
+		image_dxt1_words(512, 1024, 1) == 512 * 1024 / 4);
+	const bool made = image_to_dxt1_levels(&board, levels, packed);
+	const uint16_t *const second = packed + SIDE * SIDE / 4;
+	const uint16_t *const third = second + SIDE * SIDE / 16;
+	const uint32_t black = image_dxt1_pixel(packed, 0, 0);
+	const uint32_t white = image_dxt1_pixel(packed, 1, 0);
+	bool grey = made;
+	for (uint32_t block = 0; block < SIDE / 16 * (SIDE / 16) && grey; block += 37)
+		grey = parts_apart(image_dxt1_pixel(third + block * 4, block % 4, block % 3), 0x808080) <= 12;
+	check("dxt1: a board of black and white pixels is itself at its first level and grey at the next two",
+		grey && parts_apart(black, 0x000000) <= 16 && parts_apart(white, 0xFFFFFF) <= 16 &&
+		parts_apart(image_dxt1_pixel(second, 2, 1), 0x808080) <= 12 &&
+		parts_apart(image_dxt1_pixel(second + (SIDE / 8 * SIDE / 8 - 1) * 4, 3, 3), 0x808080) <= 12);
+	free(packed);
+	image_free(&board);
 }
 
 // A mesh's heights as a grid (earth.h): a square of level ground 96 m across and 40 m up, with a roof 16 m

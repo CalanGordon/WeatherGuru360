@@ -312,6 +312,42 @@ void image_to_dxt1(const Image *image, uint16_t *words)
 	}
 }
 
+uint32_t image_dxt1_levels(uint32_t width, uint32_t height)
+{
+	const uint32_t least = width < height ? width : height;
+	const bool powers = width && height && !(width & (width - 1)) && !(height & (height - 1));
+	return powers && least >= IMAGE_LEVELS_FROM ? IMAGE_LEVELS : 1;
+}
+
+size_t image_dxt1_words(uint32_t width, uint32_t height, uint32_t levels)
+{
+	size_t words = 0;
+	for (uint32_t level = 0; level < levels; level++)
+		words += (size_t)(width >> level) * (height >> level) / 4;
+	return words;
+}
+
+bool image_to_dxt1_levels(const Image *image, uint32_t levels, uint16_t *words)
+{
+	image_to_dxt1(image, words);
+	Image from = *image;
+	bool whole = true;
+	for (uint32_t level = 1; level < levels && whole; level++) {
+		words += (size_t)from.width * from.height / 4;
+		Image half;
+		whole = image_halve(&half, &from);
+		if (whole)
+			image_to_dxt1(&half, words);
+		// The picture itself is the caller's; a halving is this function's own.
+		if (level > 1)
+			free(from.argb);
+		from = whole ? half : (Image){ 0 };
+	}
+	if (levels > 1)
+		free(from.argb);
+	return whole;
+}
+
 uint32_t image_dxt1_pixel(const uint16_t block[4], uint32_t x, uint32_t y)
 {
 	int32_t colours[4][3];

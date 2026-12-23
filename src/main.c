@@ -127,12 +127,25 @@ static const float LEVEL_SECONDS = 0.35f;
 static const float LEVEL_DONE = 0.002f;
 // How long the speeds take to follow the sticks, so starts and stops are smooth.
 static const float FOLLOW_SECONDS = 0.18f;
+// The views of a car, which a click of the right stick goes through: from above first.
+enum { CHASE_ABOVE, CHASE_NEAR, CHASE_FAR, CHASE_VIEWS };
 // The camera behind the car: how far back it stands, near and far, in metres; how high over the car's ground
 // the point it looks at is; how far from straight down it looks, at first and at the least; how far the
 // right stick turns it about the car; how fast it comes round behind the car and closes on it, a second;
 // and how far over the ground under it it keeps.
 static const float CHASE_NEAR_M = 7.0f;
 static const float CHASE_FAR_M = 20.0f;
+// From above, as an old game shows its cars: so far from the car, so far from straight down at first, at the
+// most and at the least the right stick tips it, how gently it comes round behind the car, and how far
+// ahead of the car it looks, metres and then seconds of the car's speed, and at the most.
+static const float CHASE_ABOVE_M = 48.0f;
+static const float CHASE_ABOVE_TILT = 28.0f * APP_DEGREES;
+static const float CHASE_ABOVE_TILT_MOST = 58.0f * APP_DEGREES;
+static const float CHASE_ABOVE_TILT_LEAST = 4.0f * APP_DEGREES;
+static const float CHASE_ABOVE_TURN_RATE = 1.6f;
+static const float CHASE_LEAD_M = 4.0f;
+static const float CHASE_LEAD_SECONDS = 0.5f;
+static const float CHASE_LEAD_MOST_M = 14.0f;
 static const float CHASE_LOOK_M = 1.1f;
 static const float CHASE_TILT = 78.0f * APP_DEGREES;
 static const float CHASE_TILT_LEAST = 30.0f * APP_DEGREES;
@@ -231,12 +244,14 @@ typedef struct {
 	// The view is on its way back to straight down with north up.
 	bool levelling;
 	// The car: where it stands and how it goes; whether the pad drives it, the camera behind it; how far the
-	// right stick has the camera turned about it and tipped, and whether it stands further back.
+	// right stick has the camera turned about it and tipped, which of its views it has (CHASE_*), and how
+	// far ahead of the car the view from above looks, metres.
 	Car car;
 	bool driving;
 	float chase_turn;
 	float chase_tilt;
-	bool chase_far;
+	uint32_t chase_view;
+	float chase_lead;
 	// Counts of the car: times placed, seconds and the fastest driven, times something stopped it, and of the
 	// heights asked for it and its camera, how many Google's meshes gave from their grids.
 	uint32_t cars_placed;
@@ -831,6 +846,8 @@ static void rail_leave(App *app, bool ended)
 	car_place(&app->car, &app->globe.car.model, towards, app->car.heading, sphere_radius_m(app), car_ground, app);
 	app->car.speed = speed;
 	app->car.driven = driven;
+	// The camera as the car's view on the ground has it at first.
+	app->chase_tilt = app->chase_view == CHASE_ABOVE ? CHASE_ABOVE_TILT : CHASE_TILT;
 	if (ended) {
 		app->rail_ends++;
 		if (app->rail_ends <= 8)
@@ -1176,15 +1193,16 @@ static void toggle_car(App *app)
 	app->fly_across = app->fly_ahead = app->turn = app->tip = app->zoom = 0.0f;
 	app->levelling = false;
 	app->chase_turn = 0.0f;
-	app->chase_tilt = CHASE_TILT;
-	app->chase_far = false;
+	app->chase_tilt = CHASE_ABOVE_TILT;
+	app->chase_view = CHASE_ABOVE;
+	app->chase_lead = 0.0f;
 	app->cars_placed++;
 	app_log("app: a car was placed, from %.2f km up", (double)camera->height * EARTH_RADIUS_KM);
 }
 
 // Driving: the triggers are the pedal and the brake, the left stick the wheel. The right stick looks about the
-// car, and comes back behind it when let go; up and down tip the view, which stays; a click stands the camera
-// further back, or nearer again.
+// car, and comes back behind it when let go; up and down tip the view, which stays; a click goes on to the
+// next of the car's views: from above, from close behind, from further behind.
 static void drive_car(App *app, const INPUT_GAMEPAD *pad, uint16_t pressed, float seconds)
 {
 	const CarControls controls = {
@@ -1205,13 +1223,20 @@ static void drive_car(App *app, const INPUT_GAMEPAD *pad, uint16_t pressed, floa
 	}
 	const float follow = 1.0f - expf(-seconds / FOLLOW_SECONDS);
 	app->chase_turn += (stick(pad->thumb_rx) * CHASE_LOOK_MOST - app->chase_turn) * follow;
-	app->chase_tilt = fminf(fmaxf(app->chase_tilt + stick(pad->thumb_ry) * LOOK_TIP_RATE * seconds, CHASE_TILT_LEAST),
-		CAMERA_TILT_MAX);
-	if (pressed & INPUT_GAMEPAD_RIGHT_THUMB)
-		app->chase_far = !app->chase_far;
-	// The street's photographs can be put away, for Google's own ground.
-	if (pressed & INPUT_GAMEPAD_LEFT_THUMB)
+	// A click goes on to the next view, each tipped at first as suits it.
+	if (pressed & INPUT_GAMEPAD_RIGHT_THUMB) {
+		app->chase_view = (app->chase_view + 1) % CHASE_VIEWS;
+		app->chase_tilt = app->chase_view == CHASE_ABOVE ? CHASE_ABOVE_TILT : CHASE_TILT;
+	}
+	// On the street's photographs the view is the rail's, tipped as the stick leaves it.
+	const bool above = app->chase_view == CHASE_ABOVE && !app->street_view;
+	app->chase_tilt = fminf(fmaxf(app->chase_tilt + stick(pad->thumb_ry) * LOOK_TIP_RATE * seconds,
+		above ? CHASE_ABOVE_TILT_LEAST : CHASE_TILT_LEAST), above ? CHASE_ABOVE_TILT_MOST : CAMERA_TILT_MAX);
+	// The street's photographs are a mode of their own, which this switches on and off.
+	if (pressed & INPUT_GAMEPAD_LEFT_THUMB) {
 		app->street_on = !app->street_on;
+		app_log("app: the street's photographs were switched %s", app->street_on ? "on" : "off");
+	}
 }
 
 static float turn_within(float angle)
@@ -1231,35 +1256,48 @@ static float chase_room(App *app, const Car *from, float tilt, float wanted_m)
 	const float look_m = from->height + CHASE_LOOK_M;
 	const float rise = cosf(tilt);
 	const float back = sinf(tilt);
+	// A long line is looked under in longer steps, forty of them or so.
+	const float step_m = fmaxf(CHASE_STEP_M, wanted_m / 40.0f);
 	// From past the car's own roof to a little past where the camera would stand.
-	for (float along_m = CHASE_FROM_M; along_m < wanted_m + CHASE_STEP_M; along_m += CHASE_STEP_M) {
+	for (float along_m = CHASE_FROM_M; along_m < wanted_m + step_m; along_m += step_m) {
 		const float margin_m = CHASE_CLEAR_M * fminf(along_m / CHASE_NEAR_M, 1.0f);
 		for (int side = -1; side <= 1; side++) {
 			double place[3];
 			float top_m = from->height;
 			car_towards(from, (float)side * CHASE_WIDE_M, -along_m * back, place);
 			if (camera_top(app, place, &top_m) && look_m + along_m * rise < top_m + margin_m)
-				return fmaxf(along_m - CHASE_STEP_M * 1.5f, 0.0f);
+				return fmaxf(along_m - step_m * 1.5f, 0.0f);
 		}
 	}
 	return wanted_m;
 }
 
-// The camera behind the car: it looks at the car from as far back and as near level as is wanted, or from
+// The camera on the car: it looks at the car from as far back and as near level as is wanted, or from
 // steeper and nearer where a wall, a roof or a tree stands between, and keeps over what is under itself. It
 // comes nearer at once, so nothing is ever between, and goes back out gently.
+// From above (CHASE_ABOVE) it is the view of an old game's cars: high over the car and a little behind it,
+// tipped a bit from straight down, coming round behind the car gently and looking a little ahead of it, the
+// further the faster the car goes. There it never comes nearer: it looks from steeper where a house stands
+// between, and where a crown or a bridge is right over the car it stays as it is and the car goes under.
 static void chase(App *app, float seconds)
 {
 	Camera *const camera = &app->camera;
 	const Car *const car = &app->car;
 	const float metre = (float)(1.0 / car->radius_m);
-	camera->lat = asin(fmin(fmax(car->towards[1], -1.0), 1.0));
-	camera->lon = atan2(car->towards[0], car->towards[2]);
+	const bool above = app->chase_view == CHASE_ABOVE;
+	const float lead_m = above ? fminf(CHASE_LEAD_M + fabsf(car->speed) * CHASE_LEAD_SECONDS, CHASE_LEAD_MOST_M) : 0.0f;
+	app->chase_lead += (lead_m - app->chase_lead) * fminf(seconds * 2.0f, 1.0f);
+	double looked[3];
+	car_towards(car, 0.0f, app->chase_lead, looked);
+	camera->lat = asin(fmin(fmax(looked[1], -1.0), 1.0));
+	camera->lon = atan2(looked[0], looked[2]);
 	camera->ground = (car->height + CHASE_LOOK_M) * metre;
 	const float behind = turn_within(turn_within(car->heading + app->chase_turn) - camera->heading);
-	camera->heading = turn_within(camera->heading + behind * fminf(seconds * CHASE_TURN_RATE, 1.0f));
+	const float turn_rate = above ? CHASE_ABOVE_TURN_RATE : CHASE_TURN_RATE;
+	camera->heading = turn_within(camera->heading + behind * fminf(seconds * turn_rate, 1.0f));
 
-	const float wanted_m = app->chase_far ? CHASE_FAR_M : CHASE_NEAR_M;
+	const float wanted_m = above ? CHASE_ABOVE_M : app->chase_view == CHASE_FAR ? CHASE_FAR_M : CHASE_NEAR_M;
+	const float tilt_least = above ? 0.0f : CHASE_TILT_LEAST;
 	Car from = *car;
 	from.heading = camera->heading;
 	// As near level as is wanted if most of the distance is clear from there, else the first steeper way that
@@ -1270,7 +1308,7 @@ static void chase(App *app, float seconds)
 	float most_m = -1.0f;
 	float most_tilt = app->chase_tilt;
 	bool found = false;
-	for (float tipped = app->chase_tilt; tipped > CHASE_TILT_LEAST - 0.01f && !found; tipped -= CHASE_TILT_STEP) {
+	for (float tipped = app->chase_tilt; tipped > tilt_least - 0.01f && !found; tipped -= CHASE_TILT_STEP) {
 		const float room_m = chase_room(app, &from, tipped, wanted_m);
 		if (room_m >= wanted_m * CHASE_ROOM_ENOUGH) {
 			found = true;
@@ -1282,15 +1320,15 @@ static void chase(App *app, float seconds)
 		}
 	}
 	if (!found) {
-		tilt = most_m >= CHASE_LEAST_M ? most_tilt : app->chase_tilt;
+		tilt = most_m >= CHASE_LEAST_M && !above ? most_tilt : app->chase_tilt;
 		away_m = fmaxf(most_m, CHASE_LEAST_M);
 		app->chase_shut++;
 	}
 	// Up and over what is in the way quickly, and back down gently.
 	camera->tilt += (tilt - camera->tilt) * fminf(seconds * (tilt < camera->tilt ? 8.0f : 2.5f), 1.0f);
-	// Tipped as it is this frame, no further back than is clear.
-	const float room_m = fmaxf(chase_room(app, &from, camera->tilt, wanted_m), CHASE_LEAST_M);
-	const float away = fminf(away_m, room_m) * metre;
+	// Tipped as it is this frame, no further back than is clear; from above, as far as is wanted whatever.
+	const float room_m = above ? wanted_m : fmaxf(chase_room(app, &from, camera->tilt, wanted_m), CHASE_LEAST_M);
+	const float away = (above ? wanted_m : fminf(away_m, room_m)) * metre;
 	// From however far off the camera was: a share of the way each frame, of the distances' ratio, so it comes
 	// down from over a continent as it closes the last metres.
 	camera->altitude = away * powf(fmaxf(camera->altitude, away * 0.01f) / away, expf(-seconds * CHASE_CLOSE_RATE));
@@ -1721,8 +1759,10 @@ static void draw_hud(const App *app, time_t utc)
 		(app->with_street ?
 		(app->street_view ?
 		"On the street's photographs. RT: go   Hold left/right: next turn   LT: turn back   Right stick: look round" :
-		"Left stick: steer (click: street photos)   Triggers: go, brake   Right stick: look (click: far)   A: get out") :
-		"Left stick: steer   Triggers: go and brake   Right stick: look (click: back)   A: get out   B: clouds   X: text") :
+		(app->street_on ?
+		"Left stick: steer (click: street view off)   Triggers: go, brake   Right stick: look (click: view)   A: get out" :
+		"Left stick: steer (click: street view on)   Triggers: go, brake   Right stick: look (click: view)   A: get out")) :
+		"Left stick: steer   Triggers: go and brake   Right stick: look (click: view)   A: get out   B: clouds   X: text") :
 		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: car   B: clouds   X: text");
 	xsdk_text_draw(left, help - line * 7 / 2, 1, DIM_ARGB,
 		"LB/RB: forecast   Start: play 48 hours   D-pad: clock (up: now, down: names)   Y: screenshot   Back: exit");
@@ -2005,8 +2045,9 @@ static void resume_car(App *app)
 	app->fly_across = app->fly_ahead = app->turn = app->tip = app->zoom = 0.0f;
 	app->levelling = false;
 	app->chase_turn = 0.0f;
-	app->chase_tilt = CHASE_TILT;
-	app->chase_far = false;
+	app->chase_tilt = CHASE_ABOVE_TILT;
+	app->chase_view = CHASE_ABOVE;
+	app->chase_lead = 0.0f;
 	app->cars_placed++;
 	app_log("guard: the car is back where it was");
 }
@@ -2218,11 +2259,13 @@ static void run(App *app)
 			app_log("app: the car is %.0f m on at %.0f km/h, its ground %.0f m up; something stopped it %u times and "
 				"it slid %.0f m along what was in its way; of %u heights asked for it and its camera, the map of its "
 				"road on Google's meshes gave %u: %u maps made, %u of the last one's %u cells known, from %u meshes; "
-				"the camera had no way clear in %u frames and was brought nearer at once in %u", app->car.driven,
+				"the camera, %s, had no way clear in %u frames and was brought nearer at once in %u", app->car.driven,
 				(double)app->car.speed * 3.6, (double)app->car.height, (unsigned)app->car_stopped, app->car.slid,
 				(unsigned)app->car_asked, (unsigned)app->car_on_meshes, (unsigned)app->roadbed.made,
 				(unsigned)app->roadbed.known, (unsigned)(ROADBED_CELLS * ROADBED_CELLS),
-				(unsigned)app->bed_near_count, (unsigned)app->chase_shut, (unsigned)app->chase_pulled);
+				(unsigned)app->bed_near_count,
+				app->chase_view == CHASE_ABOVE ? "over the car" : app->chase_view == CHASE_FAR ? "far behind it" :
+				"close behind it", (unsigned)app->chase_shut, (unsigned)app->chase_pulled);
 		if (app->globe.roads.drawn > app->lines_drawn_most)
 			app->lines_drawn_most = app->globe.roads.drawn;
 		if (now - status_at >= STATUS_SECONDS && app->lines_shown > 0.0f) {
@@ -2460,7 +2503,8 @@ int main(void)
 	static App app;
 	app.with_earth = with_earth;
 	app.with_street = with_street;
-	app.street_on = true;
+	// The street's photographs are a mode, off until the left stick's click asks for them.
+	app.street_on = false;
 	app.hud = true;
 	app.atlas_on = true;
 	app.clouds_at = -1.0;

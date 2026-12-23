@@ -28,6 +28,9 @@ enum {
 	MEMORY_LEFT_MB = 84,
 	VERTEX_BYTES = EARTH_VERTEX_FLOATS * 4,
 	COORDS_OFFSET_BYTES = 12,
+	// The most samples the GPU takes along a slant from a picture seen at one (xsdk:docs/HARDWARE.md,
+	// "Anisotropic filtering, milestone 33": at 4, a picture squeezed 8 to 1 is read a level down, not three).
+	PICTURE_ANISOTROPY = 4,
 	// A mesh's memory is another's only this many frames after it was last drawn: the frames queued still read it.
 	FRAMES_BEFORE_REUSE = 3,
 	// What arrives is put on the GPU a few a frame, and no more once a frame has spent its time on them.
@@ -150,11 +153,15 @@ void earth_draw_create(EarthDraw *earth)
 	if (earth->chunk_count == 0)
 		return;
 
-	// A mesh's picture stops at its edges, and has one level.
+	// A mesh's picture stops at its edges. Where it has smaller levels (image_dxt1_levels) the GPU blends
+	// the two nearest the size it shows at, and, seen at a slant, as the ground ahead of a car is, takes up
+	// to four samples along the slant from the sharper of them, so the road keeps its detail and loses
+	// its glitter.
 	const XsdkSampler sampler = {
 		.mag_filter = XSDK_FILTER_LINEAR,
 		.min_filter = XSDK_FILTER_LINEAR,
-		.mip_filter = XSDK_FILTER_POINT,
+		.mip_filter = XSDK_FILTER_LINEAR,
+		.max_anisotropy = PICTURE_ANISOTROPY,
 		.address_u = XSDK_ADDRESS_CLAMP,
 		.address_v = XSDK_ADDRESS_CLAMP,
 	};
@@ -478,7 +485,7 @@ static Placing place_mesh(EarthDraw *earth, uint32_t node, uint32_t *units_wante
 	for (uint32_t i = 0; i < loaded->part_count; i++) {
 		const EarthLoadedPart *const part = &loaded->parts[i];
 		const NTSTATUS status =
-			xsdk_texture_init(&pictures[i], XSDK_FORMAT_DXT1, part->width, part->height, 1, true);
+			xsdk_texture_init(&pictures[i], XSDK_FORMAT_DXT1, part->width, part->height, part->levels, true);
 		if (!NT_SUCCESS(status)) {
 			app_log("earth: xsdk_texture_init failed for a picture of %ux%u: 0x%08X", (unsigned)part->width,
 				(unsigned)part->height, (unsigned)status);
@@ -535,8 +542,20 @@ static Placing place_mesh(EarthDraw *earth, uint32_t node, uint32_t *units_wante
 
 		to->picture = pictures[i];
 		xsdk_texture_attach(&to->picture, unit_memory(earth, unit));
-		// A row of blocks is 8 bytes for every 4 texels across.
-		xsdk_texture_upload(&to->picture, 0, part->blocks, part->width / 4 * 8);
+		// A row of blocks is 8 bytes for every 4 texels across, and a level's blocks follow the one before's.
+		const uint16_t *blocks = part->blocks;
+		for (uint32_t level = 0; level < part->levels; level++) {
+			const uint32_t across = part->width >> level;
+			xsdk_texture_upload(&to->picture, level, blocks, across / 4 * 8);
+			blocks += (size_t)across * (part->height >> level) / 4;
+		}
+		static bool said;
+		if (part->levels > 1 && !said) {
+			said = true;
+			app_log("earth: the first picture with %u levels, %ux%u, takes %u KB on the GPU, of which %u its first level",
+				(unsigned)part->levels, (unsigned)part->width, (unsigned)part->height,
+				(unsigned)(to->picture.size_bytes / 1024), (unsigned)(to->picture.mip_offset_bytes / 1024));
+		}
 		xsdk_gpu_invalidate(to->picture.address, to->picture.size_bytes);
 		unit += units_for(to->picture.size_bytes);
 	}
