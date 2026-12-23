@@ -317,6 +317,30 @@ uint8_t earth_leafy(uint32_t argb);
 uint32_t earth_foliage(const EarthGrid *grid, const double origin[3], const EarthFoliagePart *parts,
 	uint32_t part_count);
 
+enum {
+	// A crown's vertex, for the leaves drawn about it: a mesh's vertex, then the way out of the crown there.
+	EARTH_CROWN_FLOATS = EARTH_VERTEX_FLOATS + 3,
+	// The most triangles of crowns a part's leaves are drawn of: xsdk draws 65,535 indices a call.
+	EARTH_CROWN_TRIANGLES_MAX = 21000,
+};
+// A part's crowns by themselves, from malloc: the triangles whose corners all have a level
+// (earth_foliage), and those corners again, each with the unit vector leaves stand out of the crown
+// along there: out of its side, and a little up. This is what the leaves are drawn of (leaf.vert), a
+// few times over, each further out; it is the mesh's own shape again and nothing is told apart in it
+// or kept of it.
+typedef struct {
+	float *vertices;
+	uint16_t *indices;
+	uint32_t vertex_count;
+	uint32_t index_count;
+} EarthCrown;
+// Makes a part's crowns, after earth_foliage; `up` is the unit vector from the Earth's centre to the mesh.
+// False, with nothing made, for a part that has none or with no memory. A part whose triangles are
+// wound the other way round has the same ways out.
+bool earth_crown_make(const float *vertices, uint32_t vertex_count, const uint16_t *indices, uint32_t index_count,
+	const double up[3], EarthCrown *crown);
+void earth_crown_free(EarthCrown *crown);
+
 // The latitude a map means, from the one the app's sphere has a place at: the stretch along the poles' axis moves
 // each place by up to a tenth of a degree.
 double earth_latitude(double sphere_latitude);

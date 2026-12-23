@@ -15,6 +15,8 @@ layout(set = 0, binding = 0) uniform sampler2D u_picture;
 layout(set = 0, binding = 1) uniform samplerCube u_cover;
 // The noise that gives the clouds their billows, which repeats: the ground's grain from close by.
 layout(set = 0, binding = 2) uniform sampler3D u_grain;
+// The picture again, read a level blurrier than it shows at: what the two differ by is the picture's edges.
+layout(set = 0, binding = 3) uniform sampler2D u_soft;
 layout(push_constant) uniform Push {
 	// xyz: the unit vector to the sun.
 	vec4 sun;
@@ -24,8 +26,8 @@ layout(push_constant) uniform Push {
 	// from a cloud its shadow falls. z, w: the clouds map's value where the sky is clear, and 1 over the span from
 	// there to full cloud.
 	vec4 clouds;
-	// The grain. x: 1 over the distance it is gone by, in Earth radii. y: the same for the fine grain. z: how many
-	// times finer the fine grain is. w: how strong both are.
+	// x: 1 over the distance the sharpening of the picture is gone by, in Earth radii. y: the same for the
+	// grain. z: how many times finer than its repeat the grain is. w: how strong it is.
 	vec4 grain;
 	// x: the noise's middle value, which leaves the ground as light as it was. y: 1 over the distance the sea's
 	// glint is whole from, in Earth radii; it is gone at a quarter of that.
@@ -37,24 +39,34 @@ void main()
 	vec3 normal = normalize(pc.eye.xyz + v_from_eye);
 	float height = dot(normal, pc.sun.xyz);
 	vec3 photo = texture(u_picture, v_uv).rgb;
+	vec3 soft = texture(u_soft, v_uv).rgb;
+	float away = sqrt(dot(v_from_eye, v_from_eye));
+	float near = clamp(1.0 - away * pc.grain.x, 0.0, 1.0);
+	// What the picture and its blurrier level differ by is an edge where it is much, a kerb or a line on
+	// the road, and the grit of the picture's own packing where it is little. So an edge is made more of,
+	// and what is plain is taken half the way to the blurrier level, which has half the grit: sharper and
+	// cleaner at once, with nothing taken out that was a shape.
+	vec3 edge = photo - soft;
+	float much = abs(dot(edge, vec3(0.30, 0.50, 0.20)));
+	photo = max(photo + edge * ((clamp(much * 30.0 - 0.3, 0.0, 1.0) * 1.4 - 0.5) * near), 0.0);
 
 	// A photograph has a texel for every 10 cm of the ground or more, and from close by that is a smear. So
-	// what is green there, where leaves and grass would be, is given a grain of two sizes, which is no detail
-	// of the place, only a texture for the eye to rest on. A road and a wall get an eighth of it: on their
-	// plain greys the whole of it was a mottle that looked like noise, the first build that had it showed.
-	float away = sqrt(dot(v_from_eye, v_from_eye));
-	// Past where a grain is gone, every pixel looks the noise up at the one place. Left to look it up where it
-	// lies, far ground has each pixel many texels from the next, all over the noise, which a GPU is slow at.
-	float near = clamp(1.0 - away * pc.grain.x, 0.0, 1.0);
+	// what is green there, where leaves and grass would be, is given a grain, which is no detail of the
+	// place, only a texture for the eye to rest on. A road and a wall get an eighth of it: on their plain
+	// greys the whole of it was a mottle that looked like noise, the first build that had it showed.
+	// Past where the grain is gone, every pixel looks the noise up at the one place. Left to look it up
+	// where it lies, far ground has each pixel many texels from the next, all over the noise, which a GPU
+	// is slow at.
 	float nearer = clamp(1.0 - away * pc.grain.y, 0.0, 1.0);
-	float coarse = (texture(u_grain, v_grain * step(0.001, near)).r - pc.grain_middle.x) * near;
 	float fine = (texture(u_grain, v_grain * (pc.grain.z * step(0.001, nearer))).r - pc.grain_middle.x) * nearer;
 	float leafy = clamp((photo.g - max(photo.r, photo.b)) * 6.0, 0.0, 1.0);
-	// A tree's crown, which is green and stands over the ground, has more of the fine grain, as leaves in
-	// light and shade, and is lighter at its top than under it, as a crown is.
+	// A tree's crown, which is green and stands over the ground, has more of the grain and is darker, as the
+	// inside of a tree is: its leaves are drawn about it, lighter (leaf.frag).
 	float tree = v_leaf * leafy;
-	vec3 day = photo * (1.0 + (coarse + fine) * pc.grain.w * (0.12 + 1.88 * leafy) +
-		tree * (fine * 0.7 + v_leaf * 0.3 - 0.08));
+	vec3 day = photo * (1.0 + fine * pc.grain.w * (0.12 + 1.88 * leafy) +
+		tree * (fine * 0.7 + v_leaf * 0.1 - 0.20));
+	// What is bright has a little glow about it, from the blurrier level: a white roof, a line on the road.
+	day += soft * (max(dot(soft, vec3(0.30, 0.50, 0.20)) - 0.72, 0.0) * 0.9);
 
 	float daylight = smoothstep(-0.10, 0.22, height);
 	float dusk = smoothstep(-0.10, 0.02, height) * (1.0 - smoothstep(0.02, 0.30, height));
@@ -76,5 +88,10 @@ void main()
 	vec3 night = vec3(0.050, 0.068, 0.120) * (grey * 0.8 + 0.05);
 	vec3 color = day * tint * ((1.0 - shadow) * (0.02 + 1.02 * daylight)) + night * (1.0 - daylight);
 	color += vec3(1.0, 0.93, 0.80) * (glint * water * daylight * (1.0 - shadow));
-	o_color = vec4(color, 1.0);
+	// The grade: a photograph from the air is flat and a little blue, as the air between was. Its colours
+	// are made a little more of, its darks a little darker, and by day it is warmed.
+	float light = dot(color, vec3(0.30, 0.50, 0.20));
+	color = (light + (color - light) * 1.14) * (0.84 + 0.20 * light);
+	color = color * vec3(1.0 + 0.035 * daylight, 1.0, 1.0 - 0.06 * daylight);
+	o_color = vec4(max(color, 0.0), 1.0);
 }

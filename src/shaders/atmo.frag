@@ -8,7 +8,8 @@ layout(location = 0) in vec3 v_ray;
 layout(location = 0) out vec4 o_color;
 layout(set = 0, binding = 0) uniform sampler2D u_clouds;
 layout(push_constant) uniform Push {
-	// xyz: where the camera is.
+	// xyz: where the camera is. w: h * (2 + h) for its height h over the sphere, in Earth radii: what the
+	// square of its distance from the centre is over 1, which a sum of floats would lose near the ground.
 	vec4 eye;
 	// xyz: the unit vector to the sun. w: how strong the glow is.
 	vec4 sun;
@@ -46,7 +47,15 @@ void main()
 	vec3 air = mix(vec3(1.0, 0.42, 0.18), vec3(0.30, 0.56, 1.0), smoothstep(-0.05, 0.35, height));
 	// Brighter looking toward the sun, as air scatters most light forward.
 	float forward = max(dot(ray, pc.sun.xyz), 0.0);
-	float glow = haze * halo * thin * lit * (1.0 + 1.5 * forward * forward) * pc.sun.w;
+	// A ray that meets the ground has only the air this side of the ground to glow: from a street, a few
+	// metres of it, where from space it is all the air there is. How far along the ray the ground is, as
+	// a quotient and not as the difference of two numbers that are nearly 1; and the glow of that much
+	// air, which is all of it from 30 km or so and a twelfth of it from a kilometre.
+	float clear = along * along - pc.eye.w;
+	float ground = smoothstep(0.0, 0.000000001, clear) * smoothstep(0.0, 0.000000001, along);
+	float reach = max(pc.eye.w, 0.0) / max(along + sqrt(max(clear, 0.0)), 0.000000001);
+	float through = 1.0 - ground * exp(-reach * 530.0);
+	float glow = haze * halo * thin * lit * (1.0 + 1.5 * forward * forward) * pc.sun.w * through;
 	// The clouds' cover as over.frag reads it, four readings about the pixel: each pixel of a square of four of
 	// the clouds' frame starts its steps a different way in, and one reading alone shows that as a comb along
 	// the horizon.

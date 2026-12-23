@@ -51,6 +51,8 @@ typedef struct {
 	uint32_t width;
 	uint32_t height;
 	uint32_t levels;
+	// Its crowns by themselves, for the leaves drawn about them, or none (earth_crown_make).
+	EarthCrown crown;
 } EarthLoadedPart;
 
 typedef struct {
@@ -74,6 +76,8 @@ typedef struct {
 	EarthGrid *grid;
 	// How many of its vertices are of a tree's crown, and so sway (earth_foliage).
 	uint32_t leaves;
+	// How many triangles its crowns have, which the leaves are drawn of.
+	uint32_t crown_triangles;
 	// Whose the mesh says its pictures are.
 	char copyright[EARTH_COPYRIGHT_MAX];
 } EarthLoaded;

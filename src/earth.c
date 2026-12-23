@@ -1270,6 +1270,8 @@ enum { FOLIAGE_OPEN_CELLS_MOST = 9 };
 static const float FOLIAGE_OVER_M = 1.5f;
 static const float FOLIAGE_WHOLE_M = 5.0f;
 static const float FOLIAGE_EDGE_CELLS = 1.5f;
+// How much of the way leaves stand out of a crown is up, beside the way out of its side.
+static const float CROWN_UPWARD = 0.35f;
 static const float FOLIAGE_NONE = 1e30f;
 
 uint8_t earth_leafy(uint32_t argb)
@@ -1399,4 +1401,99 @@ uint32_t earth_foliage(const EarthGrid *grid, const double origin[3], const Eart
 	}
 	free(work);
 	return 0;
+}
+
+// A vertex's level, which earth_foliage left in the whole twos of its first picture coordinate.
+static uint32_t crown_level(const float *vertices, uint32_t vertex)
+{
+	return (uint32_t)(vertices[(size_t)vertex * EARTH_VERTEX_FLOATS + 3] * 0.5f);
+}
+
+void earth_crown_free(EarthCrown *crown)
+{
+	free(crown->vertices);
+	free(crown->indices);
+	memset(crown, 0, sizeof *crown);
+}
+
+bool earth_crown_make(const float *vertices, uint32_t vertex_count, const uint16_t *indices, uint32_t index_count,
+	const double up[3], EarthCrown *crown)
+{
+	memset(crown, 0, sizeof *crown);
+	uint32_t triangles = 0;
+	for (uint32_t i = 0; i + 2 < index_count; i += 3)
+		triangles += crown_level(vertices, indices[i]) > 0 && crown_level(vertices, indices[i + 1]) > 0 &&
+			crown_level(vertices, indices[i + 2]) > 0;
+	if (triangles == 0 || vertex_count > 0xFFFF)
+		return false;
+	triangles = triangles > EARTH_CROWN_TRIANGLES_MAX ? EARTH_CROWN_TRIANGLES_MAX : triangles;
+	// The way out of the crown at a vertex is the sum of its triangles' own, each as large as the triangle. A step
+	// between vertices is millionths of an Earth radius, whose products a float would lose: they are taken a
+	// million times as long.
+	static const float LONGER = 1e6f;
+	float *const ways = calloc((size_t)vertex_count * 3, sizeof ways[0]);
+	uint16_t *const places = malloc((size_t)vertex_count * sizeof places[0]);
+	crown->indices = malloc((size_t)triangles * 3 * sizeof crown->indices[0]);
+	if (!ways || !places || !crown->indices) {
+		free(ways);
+		free(places);
+		earth_crown_free(crown);
+		return false;
+	}
+	memset(places, 0xFF, (size_t)vertex_count * sizeof places[0]);
+	// Which way round the part's triangles go: a mesh of the ground faces up, all in all, and if this one's
+	// triangles say down they are wound the other way and every way out is turned about.
+	double facing = 0.0;
+	uint32_t taken = 0;
+	for (uint32_t i = 0; i + 2 < index_count; i += 3) {
+		const float *const a = vertices + (size_t)indices[i] * EARTH_VERTEX_FLOATS;
+		const float *const b = vertices + (size_t)indices[i + 1] * EARTH_VERTEX_FLOATS;
+		const float *const c = vertices + (size_t)indices[i + 2] * EARTH_VERTEX_FLOATS;
+		const float ab[3] = { (b[0] - a[0]) * LONGER, (b[1] - a[1]) * LONGER, (b[2] - a[2]) * LONGER };
+		const float ac[3] = { (c[0] - a[0]) * LONGER, (c[1] - a[1]) * LONGER, (c[2] - a[2]) * LONGER };
+		const float way[3] = { ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2],
+			ab[0] * ac[1] - ab[1] * ac[0] };
+		facing += (double)way[0] * up[0] + (double)way[1] * up[1] + (double)way[2] * up[2];
+		if (taken >= triangles || crown_level(vertices, indices[i]) == 0 ||
+			crown_level(vertices, indices[i + 1]) == 0 || crown_level(vertices, indices[i + 2]) == 0)
+			continue;
+		for (uint32_t corner = 0; corner < 3; corner++) {
+			const uint32_t vertex = indices[i + corner];
+			ways[(size_t)vertex * 3 + 0] += way[0];
+			ways[(size_t)vertex * 3 + 1] += way[1];
+			ways[(size_t)vertex * 3 + 2] += way[2];
+			if (places[vertex] == 0xFFFF)
+				places[vertex] = (uint16_t)crown->vertex_count++;
+			crown->indices[crown->index_count++] = places[vertex];
+		}
+		taken++;
+	}
+	crown->vertices = malloc((size_t)crown->vertex_count * EARTH_CROWN_FLOATS * sizeof crown->vertices[0]);
+	if (!crown->vertices) {
+		free(ways);
+		free(places);
+		earth_crown_free(crown);
+		return false;
+	}
+	const float turn = facing < 0.0 ? -1.0f : 1.0f;
+	for (uint32_t vertex = 0; vertex < vertex_count; vertex++) {
+		if (places[vertex] == 0xFFFF)
+			continue;
+		const float *const from = vertices + (size_t)vertex * EARTH_VERTEX_FLOATS;
+		float *const to = crown->vertices + (size_t)places[vertex] * EARTH_CROWN_FLOATS;
+		memcpy(to, from, EARTH_VERTEX_FLOATS * sizeof to[0]);
+		// Leaves stand out from a crown and a little up, as they reach for the light; where the triangles
+		// about a vertex say nothing, up.
+		float way[3] = { ways[(size_t)vertex * 3 + 0] * turn, ways[(size_t)vertex * 3 + 1] * turn,
+			ways[(size_t)vertex * 3 + 2] * turn };
+		float length = sqrtf(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+		for (uint32_t axis = 0; axis < 3; axis++)
+			way[axis] = (length > 1e-12f ? way[axis] / length : 0.0f) + (float)up[axis] * CROWN_UPWARD;
+		length = sqrtf(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+		for (uint32_t axis = 0; axis < 3; axis++)
+			to[EARTH_VERTEX_FLOATS + axis] = length > 1e-6f ? way[axis] / length : (float)up[axis];
+	}
+	free(ways);
+	free(places);
+	return true;
 }

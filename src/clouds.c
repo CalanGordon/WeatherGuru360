@@ -365,6 +365,27 @@ float clouds_shadow_height(const CloudsLayer *layer)
 	return layer->base + (layer->top - layer->base) * 0.4f;
 }
 
+// Whether the ray through a place of the frame, across and up from -1 to 1, meets the ground: a sphere a
+// little under the unit one, for the land that lies under the sea's level.
+static bool meets_ground(const Camera *camera, float across, float up)
+{
+	static const float GROUND_SPARE = 0.0001f;
+	const float x = across * camera->tan_half_fov_x;
+	const float y = up * camera->tan_half_fov_y;
+	const Vec3 ray = {
+		camera->forward.x + camera->right.x * x + camera->up.x * y,
+		camera->forward.y + camera->right.y * x + camera->up.y * y,
+		camera->forward.z + camera->right.z * x + camera->up.z * y,
+	};
+	const float along = -vec3_dot(camera->eye, ray);
+	if (along <= 0.0f)
+		return false;
+	// The ray's nearest point to the centre is inside the sphere.
+	const float long2 = vec3_dot(ray, ray);
+	const float ground = 1.0f - GROUND_SPARE;
+	return vec3_dot(camera->eye, camera->eye) * long2 - along * along < ground * ground * long2;
+}
+
 bool clouds_bounds(const CloudsLayer *layer, const Camera *camera, uint32_t width, uint32_t height, uint32_t rect[4])
 {
 	// The layer's top is a sphere about the Earth's centre, which lies at -eye from the camera: across, up and ahead
@@ -396,6 +417,25 @@ bool clouds_bounds(const CloudsLayer *layer, const Camera *camera, uint32_t widt
 		if (ahead_high > 0.0f)
 			high[axis] = fminf((a * touch + ahead * radius) / ahead_high / tangents[axis], 1.0f);
 		if (low[axis] >= high[axis])
+			return false;
+	}
+	// From under the layer's base a ray that meets the ground has no cloud before it, so only the rows of the
+	// frame with a ray that clears the ground have any: from a street looking down, none. The rays that meet
+	// the ground are a cone, and a row's rays lie between its corners', so a row whose corners all meet it has
+	// no ray that doesn't.
+	if (camera->height < layer->base && height > 0) {
+		float lowest = 2.0f;
+		for (uint32_t row = 0; row < height; row++) {
+			const float top = 1.0f - 2.0f * (float)row / (float)height;
+			const float bottom = 1.0f - 2.0f * (float)(row + 1) / (float)height;
+			if (!meets_ground(camera, -1.0f, top) || !meets_ground(camera, 1.0f, top) ||
+				!meets_ground(camera, -1.0f, bottom) || !meets_ground(camera, 1.0f, bottom))
+				lowest = bottom;
+		}
+		if (lowest > 1.0f)
+			return false;
+		low[1] = fmaxf(low[1], lowest);
+		if (low[1] >= high[1])
 			return false;
 	}
 	// In pixels, with two to spare all round; the frame's rows count down from its top.

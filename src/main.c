@@ -90,6 +90,8 @@ enum {
 	// The clouds' check wants at least this many places of each kind, thick with cloud and clear, to judge by, and
 	// this many in a hundred of each drawn as the map has them.
 	CLOUD_PLACES_MIN = 3,
+	// One place thick with cloud is enough to tell a map drawn off its place by: fair weather has few.
+	CLOUD_THICK_MIN = 1,
 	CLOUD_PLACES_RIGHT = 85,
 };
 
@@ -211,6 +213,9 @@ static const float LAND_CLEAR = 6.3e-6f;
 static const float LAND_FOLLOW_RATE = 6.0f;
 // How often the log says how the app is doing.
 static const double STATUS_SECONDS = 15.0;
+// The first frame whose passes the GPU is timed over is this long after the start, seconds: by then the
+// maps are decoded and the checks of the first frames done.
+static const double TIMED_FIRST_S = 20.0;
 // About 300 km and 25 km up.
 static const float low_shot_altitudes[LOW_SHOTS] = { 0.05f, 0.004f };
 // And for Google's tiles, which go on sharpening far lower: from under 300 km and from under 2 km.
@@ -275,6 +280,8 @@ typedef struct {
 	uint32_t map_label_count;
 	float map_seconds;
 	bool map_checked;
+	// When the GPU was last timed over a frame's passes, seconds since the start.
+	double timed_at;
 	// Counts of the car: times placed, seconds and the fastest driven, times something stopped it, and of the
 	// heights asked for it and its camera, how many Google's meshes gave from their grids.
 	uint32_t cars_placed;
@@ -1652,10 +1659,14 @@ static void map_update(App *app, float seconds, bool checking)
 		if (app->with_earth) {
 			app_check("map: over Google's tiles the map's ground is those tiles, from straight above",
 				earth->map_frames > 0);
-			app_log("earth: %u of the meshes taken so far have a tree in them, %u vertices that sway",
-				(unsigned)earth->leafy_meshes, (unsigned)earth->leafy_vertices);
+			app_log("earth: %u of the meshes taken so far have a tree in them, %u vertices that sway and %u triangles "
+				"of crowns; leaves were drawn about them in %u frames, %u triangles of them a frame at the most",
+				(unsigned)earth->leafy_meshes, (unsigned)earth->leafy_vertices, (unsigned)earth->crown_triangles,
+				(unsigned)earth->leaf_frames, (unsigned)earth->leaf_triangles_most);
 			app_check("earth: trees were found in the meshes about the car (a place with no tree has none)",
 				earth->leafy_meshes > 0);
+			app_check("earth: leaves were drawn about the crowns of the trees near the car (a place with no tree "
+				"has none)", earth->leaf_frames > 0);
 		}
 	}
 }
@@ -2078,7 +2089,7 @@ static void check_clouds(App *app, const CloudsCube *clouds)
 			(double)found.fitted_ms);
 	}
 	// A cube turned or mirrored on the GPU, a layer drawn off its place or a frame not cleared fails one of these.
-	const bool enough = found.thick >= CLOUD_PLACES_MIN && found.clear >= CLOUD_PLACES_MIN;
+	const bool enough = found.thick >= CLOUD_THICK_MIN && found.clear >= CLOUD_PLACES_MIN;
 	app_check("app: the clouds are drawn where the satellites' map has them",
 		drawn && enough && found.thick_covered * 100 >= found.thick * CLOUD_PLACES_RIGHT);
 	app_check("app: no cloud is drawn where the map is clear, nor off the Earth",
@@ -2358,6 +2369,8 @@ static void run(App *app)
 		GlobeFrame globe_frame = {
 			.utc = utc,
 			.plain = checking,
+			// Every so often the GPU is waited for after each pass, for the log to say where a frame's time goes.
+			.timed = !checking && app->seconds > TIMED_FIRST_S && app->seconds - app->timed_at >= STATUS_SECONDS,
 			.street = app->street_view && !checking,
 			.street_from = &app->rail_at,
 			.street_to = app->rail_moving ? &app->rail_to : NULL,
@@ -2428,6 +2441,20 @@ static void run(App *app)
 		xsdk_gpu_set_target(app->width, app->height);
 		guard_mark(GUARD_DRAW);
 		globe_draw(&app->globe, &app->camera, &globe_frame);
+		if (globe_frame.timed) {
+			app->timed_at = app->seconds;
+			const float *const ms = app->globe.pass_ms;
+			float all = 0.0f;
+			for (uint32_t pass = 0; pass < GLOBE_PASSES; pass++)
+				all += ms[pass];
+			app_log("gpu: a frame's passes, one after another: the clouds %.1f ms, the ground %.1f, the leaves %.1f "
+				"(%u triangles about %u meshes), the car %.1f, the clouds laid over %.1f, the air and the vignette "
+				"%.1f, the lines %.1f, the map %.1f: %.1f in all", (double)ms[GLOBE_PASS_CLOUDS],
+				(double)ms[GLOBE_PASS_GROUND], (double)ms[GLOBE_PASS_LEAVES],
+				(unsigned)app->globe.earth.leaf_triangles, (unsigned)app->globe.earth.leaf_meshes,
+				(double)ms[GLOBE_PASS_CAR], (double)ms[GLOBE_PASS_OVER], (double)ms[GLOBE_PASS_AIR],
+				(double)ms[GLOBE_PASS_LINES], (double)ms[GLOBE_PASS_MAP], (double)all);
+		}
 		guard_mark(GUARD_TEXT);
 		const CityDraw *const city = &app->globe.city;
 		if (city->triangles_drawn > app->city_triangles_most)

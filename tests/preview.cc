@@ -2041,7 +2041,7 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path, La
 		globe_inputs();
 		{
 			using namespace glsl::atmo_frag;
-			pc.eye = vec4(eye, 0.0f);
+			pc.eye = vec4(eye, camera.height * (2.0f + camera.height));
 			pc.sun = vec4(to_glsl(sun), 0.95f);
 			pc.clouds = vec4(1.0f / (float)WIDTH, 1.0f / (float)HEIGHT,
 				view.clear ? 0.0f : clouds_hide_air(&layer, camera.height), 0.5f * (float)WIDTH / (float)CLOUDS_WIDTH);

@@ -27,6 +27,7 @@ enum {
 	// at 88 would have cost a block of 8, so it is 84, and 87 are left.
 	MEMORY_LEFT_MB = 84,
 	VERTEX_BYTES = EARTH_VERTEX_FLOATS * 4,
+	CROWN_VERTEX_BYTES = EARTH_CROWN_FLOATS * 4,
 	COORDS_OFFSET_BYTES = 12,
 	// The most samples the GPU takes along a slant from a picture seen at one (xsdk:docs/HARDWARE.md,
 	// "Anisotropic filtering, milestone 33": at 4, a picture squeezed 8 to 1 is read a level down, not three).
@@ -87,6 +88,14 @@ static const XsdkVertexElement layout[] = {
 
 _Static_assert(EARTH_VERT_PUSH_REGISTERS == 8, "earth.vert takes a mat4 and four vec4");
 _Static_assert(EARTH_FRAG_PUSH_REGISTERS == 5, "earth.frag takes five vec4");
+_Static_assert(LEAF_VERT_PUSH_REGISTERS == 9, "leaf.vert takes a mat4 and five vec4");
+_Static_assert(LEAF_FRAG_PUSH_REGISTERS == 4, "leaf.frag takes four vec4");
+
+static const XsdkVertexElement crown_layout[] = {
+	{ .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 0 },
+	{ .usage = XSDK_USAGE_TEXCOORD, .format = XSDK_VERTEX_FLOAT2, .offset_bytes = COORDS_OFFSET_BYTES },
+	{ .usage = XSDK_USAGE_TEXCOORD, .usage_index = 1, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = VERTEX_BYTES },
+};
 
 static double seconds_now(void)
 {
@@ -166,6 +175,18 @@ void earth_draw_create(EarthDraw *earth)
 		.address_v = XSDK_ADDRESS_CLAMP,
 	};
 	xsdk_texture_sampler_state(&earth->sampler, &sampler);
+	// The picture a level blurrier than it shows at, and never its sharpest level: what earth.frag takes
+	// the picture's edges from. A picture with the one level is read as it is, and has no edges made more of.
+	const XsdkSampler soft = {
+		.mag_filter = XSDK_FILTER_LINEAR,
+		.min_filter = XSDK_FILTER_LINEAR,
+		.mip_filter = XSDK_FILTER_LINEAR,
+		.lod_bias = 1.0f,
+		.min_level = 1,
+		.address_u = XSDK_ADDRESS_CLAMP,
+		.address_v = XSDK_ADDRESS_CLAMP,
+	};
+	xsdk_texture_sampler_state(&earth->soft_sampler, &soft);
 	const XsdkDepthStencil depth_on = {
 		.depth_test = true,
 		.depth_write = true,
@@ -188,6 +209,17 @@ void earth_draw_create(EarthDraw *earth)
 		.write_mask = XSDK_WRITE_ALL,
 	};
 	xsdk_gpu_blend_state(&earth->opaque, &opaque);
+	// The leaves about the trees' crowns have shaders of their own; without them the trees are as the meshes
+	// have them.
+	status = xsdk_shader_load(&earth->leaf_vertex, leaf_vert.container, leaf_vert.container_bytes);
+	if (NT_SUCCESS(status))
+		status = xsdk_shader_load(&earth->leaf_pixel, leaf_frag.container, leaf_frag.container_bytes);
+	if (NT_SUCCESS(status))
+		status = xsdk_shader_set_vertex_layout(
+			&earth->leaf_vertex, crown_layout, 3, (const uint32_t[]){ CROWN_VERTEX_BYTES });
+	earth->leaves_ready = NT_SUCCESS(status);
+	if (!earth->leaves_ready)
+		app_log("earth: the leaves' shaders couldn't be made, so the trees have none: 0x%08X", (unsigned)status);
 	earth->ready = true;
 }
 
@@ -431,10 +463,12 @@ static uint32_t units_for(uint32_t size_bytes)
 	return (size_bytes + UNIT_BYTES - 1) / UNIT_BYTES;
 }
 
-// How many bytes a part's vertices and indices take: the indices are 16 bits each, two to a word.
+// How many bytes a part's vertices and indices take, its crowns' after its own: the indices are 16 bits each,
+// two to a word.
 static uint32_t mesh_bytes(const EarthLoadedPart *part)
 {
-	return part->vertex_count * VERTEX_BYTES + (part->index_count + 1) / 2 * 4;
+	return part->vertex_count * VERTEX_BYTES + (part->index_count + 1) / 2 * 4 +
+		part->crown.vertex_count * CROWN_VERTEX_BYTES + (part->crown.index_count + 1) / 2 * 4;
 }
 
 // The names a mesh gives for whose its pictures are, parted by semicolons, as a bit each: a name not met before
@@ -537,6 +571,19 @@ static Placing place_mesh(EarthDraw *earth, uint32_t node, uint32_t *units_wante
 		to->vertex_bytes = part->vertex_count * VERTEX_BYTES;
 		to->index_address = to->vertex_address + to->vertex_bytes;
 		to->index_count = part->index_count;
+		// The part's crowns after it, for the leaves: their vertices, then their indices.
+		volatile uint32_t *const crown = indices + (part->index_count + 1) / 2;
+		const uint32_t crown_words = part->crown.vertex_count * EARTH_CROWN_FLOATS;
+		write_words(crown, part->crown.vertices, crown_words);
+		for (uint32_t k = 0; k < part->crown.index_count; k += 2) {
+			const uint32_t second = k + 1 < part->crown.index_count ? part->crown.indices[k + 1] : 0;
+			crown[crown_words + k / 2] = (uint32_t)part->crown.indices[k] << 16 | second;
+		}
+		to->crown_address = to->index_address + (part->index_count + 1) / 2 * 4;
+		to->crown_bytes = part->crown.vertex_count * CROWN_VERTEX_BYTES;
+		to->crown_index_address = to->crown_address + to->crown_bytes;
+		to->crown_index_count = part->crown.index_count;
+		held->crown_triangles += part->crown.index_count / 3;
 		xsdk_gpu_invalidate(to->vertex_address, mesh_bytes(part));
 		unit += units_for(mesh_bytes(part));
 
@@ -568,6 +615,7 @@ static Placing place_mesh(EarthDraw *earth, uint32_t node, uint32_t *units_wante
 	earth->tree.nodes[node].state = EARTH_HELD;
 	earth->tree.nodes[node].held = place;
 	earth->meshes_taken++;
+	earth->crown_triangles += held->crown_triangles;
 	if (loaded->leaves > 0) {
 		earth->leafy_vertices += loaded->leaves;
 		if (earth->leafy_meshes++ == 0)
@@ -758,6 +806,52 @@ bool earth_draw_shows(const EarthDraw *earth)
 	return earth->ready && earth->shown && earth->chosen.drawn_count > 0;
 }
 
+// The wind on the trees' crowns, for earth.vert and leaf.vert: a slow swing along the ground to the east of the
+// camera and a quicker, smaller one to its north, each so far through its time.
+static void wind_constants(const Camera *camera, const EarthLook *look, float wind[8])
+{
+	const Vec3 up = vec3_normalize(camera->eye);
+	float east[3] = { up.z, 0.0f, -up.x };
+	const float level = sqrtf(east[0] * east[0] + east[2] * east[2]);
+	east[0] = level > 1e-6f ? east[0] / level : 1.0f;
+	east[2] = level > 1e-6f ? east[2] / level : 0.0f;
+	const float north[3] = { up.y * east[2] - up.z * east[1], up.z * east[0] - up.x * east[2],
+		up.x * east[1] - up.y * east[0] };
+	const float swing = (float)(EARTH_SWAY_M / EARTH_RADIUS_M);
+	const float gust = (float)(EARTH_GUST_M / EARTH_RADIUS_M);
+	wind[0] = east[0] * swing;
+	wind[1] = east[1] * swing;
+	wind[2] = east[2] * swing;
+	wind[3] = fmodf(look->seconds / (float)EARTH_SWAY_SECONDS, 1.0f);
+	wind[4] = north[0] * gust;
+	wind[5] = north[1] * gust;
+	wind[6] = north[2] * gust;
+	wind[7] = fmodf(look->seconds / (float)EARTH_GUST_SECONDS, 1.0f);
+}
+
+// With a tile standing in, every tile writes its mark to the frame's stencil where it is seen, and one
+// standing in is drawn only where the stencil is no more than its own mark: not through the finer tiles
+// over its own ground (earth.h, EarthChosen).
+static void set_mark(const EarthChosen *chosen, uint32_t i)
+{
+	const XsdkDepthStencil setting = {
+		.depth_test = true,
+		.depth_write = true,
+		.depth_compare = XSDK_COMPARE_LESS_EQUAL,
+		.stencil_test = true,
+		.stencil_compare = chosen->standing[i] ? XSDK_COMPARE_GREATER_EQUAL : XSDK_COMPARE_ALWAYS,
+		.stencil_fail = XSDK_STENCIL_KEEP,
+		.stencil_depth_fail = XSDK_STENCIL_KEEP,
+		.stencil_pass = XSDK_STENCIL_REPLACE,
+		.stencil_reference = chosen->marks[i],
+		.stencil_read_mask = 0xFF,
+		.stencil_write_mask = 0xFF,
+	};
+	XsdkDepthStencilState state;
+	xsdk_gpu_depth_stencil_state(&state, &setting);
+	xsdk_gpu_set_depth_stencil(&state);
+}
+
 void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLook *look)
 {
 	earth->tiles_drawn = 0;
@@ -782,27 +876,12 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 	xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_1, look->cover, look->cover_sampler);
 	xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_2, look->grain, look->grain_sampler);
 	xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH, camera->ground_projection.m, 4);
-	// The wind on the trees' crowns: a slow swing along the ground to the east of the camera and a quicker,
-	// smaller one to its north, each so far through its time.
-	const Vec3 up = vec3_normalize(camera->eye);
-	float east[3] = { up.z, 0.0f, -up.x };
-	const float level = sqrtf(east[0] * east[0] + east[2] * east[2]);
-	east[0] = level > 1e-6f ? east[0] / level : 1.0f;
-	east[2] = level > 1e-6f ? east[2] / level : 0.0f;
-	const float north[3] = { up.y * east[2] - up.z * east[1], up.z * east[0] - up.x * east[2],
-		up.x * east[1] - up.y * east[0] };
-	const float swing = (float)(EARTH_SWAY_M / EARTH_RADIUS_M);
-	const float gust = (float)(EARTH_GUST_M / EARTH_RADIUS_M);
-	const float wind[8] = {
-		east[0] * swing, east[1] * swing, east[2] * swing, fmodf(look->seconds / (float)EARTH_SWAY_SECONDS, 1.0f),
-		north[0] * gust, north[1] * gust, north[2] * gust, fmodf(look->seconds / (float)EARTH_GUST_SECONDS, 1.0f),
-	};
+	float wind[8];
+	wind_constants(camera, look, wind);
 	xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH + 6, wind, 2);
 
 	const EarthChosen *const chosen = &earth->chosen;
-	// With a tile standing in, every tile writes its mark to the frame's stencil where it is seen, and one
-	// standing in is drawn only where the stencil is no more than its own mark: not through the finer tiles
-	// over its own ground (earth.h, EarthChosen).
+	// Which tiles stand in for finer ones, and so are kept off those by the stencil (set_mark).
 	const bool marked = chosen->standing_count > 0;
 	uint32_t state_of = 0xFFFFFFFFu;
 	earth->standing_drawn = 0;
@@ -816,22 +895,7 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 			continue;
 		const uint32_t state_wanted = (uint32_t)chosen->marks[i] | (uint32_t)chosen->standing[i] << 8;
 		if (marked && state_wanted != state_of) {
-			const XsdkDepthStencil setting = {
-				.depth_test = true,
-				.depth_write = true,
-				.depth_compare = XSDK_COMPARE_LESS_EQUAL,
-				.stencil_test = true,
-				.stencil_compare = chosen->standing[i] ? XSDK_COMPARE_GREATER_EQUAL : XSDK_COMPARE_ALWAYS,
-				.stencil_fail = XSDK_STENCIL_KEEP,
-				.stencil_depth_fail = XSDK_STENCIL_KEEP,
-				.stencil_pass = XSDK_STENCIL_REPLACE,
-				.stencil_reference = chosen->marks[i],
-				.stencil_read_mask = 0xFF,
-				.stencil_write_mask = 0xFF,
-			};
-			XsdkDepthStencilState state;
-			xsdk_gpu_depth_stencil_state(&state, &setting);
-			xsdk_gpu_set_depth_stencil(&state);
+			set_mark(chosen, i);
 			state_of = state_wanted;
 		}
 		earth->standing_drawn += chosen->standing[i];
@@ -852,6 +916,7 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 		for (uint32_t p = 0; p < held->part_count; p++) {
 			const EarthHeldPart *const part = &held->parts[p];
 			xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_0, &part->picture, &earth->sampler);
+			xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_3, &part->picture, &earth->soft_sampler);
 			xsdk_gpu_set_vertices(0, part->vertex_address, part->vertex_bytes);
 			for (uint32_t first = 0; first < part->index_count; first += DRAW_INDICES_MOST) {
 				const uint32_t left = part->index_count - first;
@@ -871,6 +936,106 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 	earth->triangles_most =
 		earth->triangles_drawn > earth->triangles_most ? earth->triangles_drawn : earth->triangles_most;
 	earth->finest_most = finest > earth->finest_most ? finest : earth->finest_most;
+}
+
+
+// What a layer of leaves is: how far out of the crown it stands, metres; how many times further than the crown
+// it goes with the gust; how much of the noise it leaves out, over the noise's middle; and how light it is.
+// The outer layers have fewer leaves, lighter, that move more.
+static const float LEAF_LAYERS[EARTH_LEAF_LAYERS][4] = {
+	{ 0.14f, 1.4f, -0.03f, 0.76f },
+	{ 0.28f, 1.9f, 0.03f, 0.88f },
+	{ 0.43f, 2.5f, 0.09f, 1.00f },
+};
+
+void earth_draw_leaves(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLook *look)
+{
+	earth->leaf_meshes = 0;
+	earth->leaf_triangles = 0;
+	if (!earth->leaves_ready || !earth_draw_shows(earth))
+		return;
+	const EarthChosen *const chosen = &earth->chosen;
+	const float whole = (float)(EARTH_LEAVES_WHOLE_M / EARTH_RADIUS_M);
+	const float gone = (float)(EARTH_LEAVES_GONE_M / EARTH_RADIUS_M);
+	const bool marked = chosen->standing_count > 0;
+	uint32_t state_of = 0xFFFFFFFFu;
+	bool set = false;
+	for (uint32_t i = 0; i < chosen->drawn_count; i++) {
+		const EarthNode *const node = &earth->tree.nodes[chosen->drawn[i]];
+		if (node->state != EARTH_HELD || node->held >= EARTH_HELD_MAX)
+			continue;
+		const EarthHeld *const held = &earth->held[node->held];
+		if (held->dying || held->node != chosen->drawn[i] || held->crown_triangles == 0)
+			continue;
+		// The mesh's middle from the camera, as the mesh's own drawing has it; a mesh all further off than the
+		// leaves are gone by has none.
+		const float centre[8] = {
+			(float)(held->origin[0] - camera->eye_exact[0]),
+			(float)(held->origin[1] - camera->eye_exact[1]),
+			(float)(held->origin[2] - camera->eye_exact[2]),
+			0.0f,
+			(float)fmod(held->origin[0] * (EARTH_RADIUS_M / EARTH_GRAIN_REPEAT_M), 1.0),
+			(float)fmod(held->origin[1] * (EARTH_RADIUS_M / EARTH_GRAIN_REPEAT_M), 1.0),
+			(float)fmod(held->origin[2] * (EARTH_RADIUS_M / EARTH_GRAIN_REPEAT_M), 1.0),
+			(float)(EARTH_RADIUS_M / EARTH_GRAIN_REPEAT_M),
+		};
+		const float away = sqrtf(centre[0] * centre[0] + centre[1] * centre[1] + centre[2] * centre[2]);
+		if (away - held->reach > gone)
+			continue;
+		if (!set) {
+			set = true;
+			const float pixel_constants[(LEAF_FRAG_PUSH_REGISTERS - 1) * 4] = {
+				sun.x, sun.y, sun.z, 0.0f,
+				camera->eye.x, camera->eye.y, camera->eye.z, 0.0f,
+				look->shadows, look->shadow_height, CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR),
+			};
+			xsdk_gpu_set_blend(&earth->opaque);
+			xsdk_gpu_set_depth_stencil(&earth->depth_on);
+			xsdk_gpu_set_shaders(&earth->leaf_vertex, &earth->leaf_pixel);
+			xsdk_built_shader_set_literals(&leaf_vert);
+			xsdk_built_shader_set_literals(&leaf_frag);
+			xsdk_gpu_set_pixel_constants(LEAF_FRAG_PUSH, pixel_constants, LEAF_FRAG_PUSH_REGISTERS - 1);
+			xsdk_gpu_set_texture(LEAF_FRAG_SAMPLER_0_1, look->cover, look->cover_sampler);
+			xsdk_gpu_set_texture(LEAF_FRAG_SAMPLER_0_2, look->grain, look->grain_sampler);
+			xsdk_gpu_set_vertex_constants(LEAF_VERT_PUSH, camera->ground_projection.m, 4);
+			float wind[8];
+			wind_constants(camera, look, wind);
+			xsdk_gpu_set_vertex_constants(LEAF_VERT_PUSH + 6, wind, 2);
+		}
+		// A mesh's leaves keep to where the mesh itself may show (earth_draw).
+		if (marked) {
+			const uint32_t state_wanted = (uint32_t)chosen->marks[i] | (uint32_t)chosen->standing[i] << 8;
+			if (state_wanted != state_of)
+				set_mark(chosen, i);
+			state_of = state_wanted;
+		}
+		xsdk_gpu_set_vertex_constants(LEAF_VERT_PUSH + 4, centre, 2);
+		for (uint32_t p = 0; p < held->part_count; p++) {
+			const EarthHeldPart *const part = &held->parts[p];
+			if (part->crown_index_count == 0)
+				continue;
+			xsdk_gpu_set_texture(LEAF_FRAG_SAMPLER_0_0, &part->picture, &earth->sampler);
+			xsdk_gpu_set_vertices(0, part->crown_address, part->crown_bytes);
+			for (uint32_t layer = 0; layer < EARTH_LEAF_LAYERS; layer++) {
+				const float *const of = LEAF_LAYERS[layer];
+				const float out[4] = { of[0] / (float)EARTH_RADIUS_M, of[1], gone / (gone - whole),
+					1.0f / (gone - whole) };
+				const float leaves[4] = { (float)EARTH_LEAF_FINER, (float)EARTH_LEAF_CLUMP_FINER,
+					look->grain_middle + of[2], of[3] };
+				xsdk_gpu_set_vertex_constants(LEAF_VERT_PUSH + 8, out, 1);
+				xsdk_gpu_set_pixel_constants(LEAF_FRAG_PUSH + 3, leaves, 1);
+				xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, part->crown_index_address,
+					part->crown_index_count, false);
+			}
+			earth->leaf_triangles += part->crown_index_count / 3 * EARTH_LEAF_LAYERS;
+		}
+		earth->leaf_meshes++;
+	}
+	if (set)
+		xsdk_gpu_set_depth_stencil(&earth->depth_off);
+	earth->leaf_frames += earth->leaf_triangles > 0;
+	earth->leaf_triangles_most =
+		earth->leaf_triangles > earth->leaf_triangles_most ? earth->leaf_triangles : earth->leaf_triangles_most;
 }
 
 // The map's eye is this far over its place, and the frame's depth runs this far down from the eye: no tower
@@ -981,6 +1146,7 @@ uint32_t earth_draw_map(EarthDraw *earth, const EarthMapView *map, const EarthLo
 		for (uint32_t p = 0; p < held->part_count; p++) {
 			const EarthHeldPart *const part = &held->parts[p];
 			xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_0, &part->picture, &earth->sampler);
+			xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_3, &part->picture, &earth->soft_sampler);
 			xsdk_gpu_set_vertices(0, part->vertex_address, part->vertex_bytes);
 			for (uint32_t first = 0; first < part->index_count; first += DRAW_INDICES_MOST) {
 				const uint32_t left = part->index_count - first;

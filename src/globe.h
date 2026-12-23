@@ -36,6 +36,21 @@ enum {
 };
 
 // A field of the forecast as textures: a map for each of its steps.
+// A frame's passes, for what the GPU takes over each (Globe.pass_ms): the clouds into their own frame; the
+// ground, with the buildings; the leaves about the trees; the car; the clouds laid over; the air and the
+// vignette; the lines, the borders and the logos; and the little map.
+enum {
+	GLOBE_PASS_CLOUDS,
+	GLOBE_PASS_GROUND,
+	GLOBE_PASS_LEAVES,
+	GLOBE_PASS_CAR,
+	GLOBE_PASS_OVER,
+	GLOBE_PASS_AIR,
+	GLOBE_PASS_LINES,
+	GLOBE_PASS_MAP,
+	GLOBE_PASSES,
+};
+
 typedef struct {
 	// How many steps the field has, and how many of them are textures so far; it shows once all are.
 	uint32_t steps;
@@ -58,6 +73,7 @@ typedef struct {
 	XsdkShader bar_pixel;
 	XsdkShader cloud_pixel;
 	XsdkShader over_pixel;
+	XsdkShader vignette_pixel;
 	XsdkShader line_vertex;
 	XsdkShader line_pixel;
 	XsdkShader road_vertex;
@@ -84,6 +100,7 @@ typedef struct {
 	XsdkBlendState blend_add;
 	XsdkBlendState blend_over;
 	XsdkBlendState blend_cover;
+	XsdkBlendState blend_multiply;
 	// Each level's patch mesh, then the indices they share.
 	volatile uint32_t *tile_meshes;
 	volatile uint32_t *star_vertices;
@@ -136,6 +153,14 @@ typedef struct {
 	uint32_t clouds_tiles;
 	// The size of the clouds' frame, pixels: GLOBE_CLOUDS_WIDTH by GLOBE_CLOUDS_HEIGHT, or smaller once the clouds
 	// have been timed and found to take the GPU too long at that.
+	// Whether the clouds' frame was drawn this frame, and the part of it they were drawn in, its pixels from
+	// its top left: from under them, looking down, no ray comes to a cloud and nothing is drawn.
+	bool clouds_in_frame;
+	uint32_t clouds_part[4];
+	// What the GPU took over each pass of the last frame that was timed (GlobeFrame.timed), milliseconds,
+	// and when the pass being timed began.
+	float pass_ms[GLOBE_PASSES];
+	double pass_from;
 	uint32_t clouds_width;
 	uint32_t clouds_height;
 	// How much of the clouds shows, 0 until a clouds map arrives, then rising to 1.
@@ -170,6 +195,8 @@ typedef struct {
 	time_t utc;
 	// The day map alone, as it is, with no sun, sky, air or tiles: what the check compares with the map.
 	bool plain;
+	// Whether the GPU is waited for after each pass of this frame, so that `pass_ms` says what each took.
+	bool timed;
 	// The frame's number, the seconds since the app started, and the frame's size in pixels.
 	uint32_t number;
 	float seconds;
@@ -226,7 +253,7 @@ bool globe_make_clouds_frame(Globe *globe, uint32_t width, uint32_t height);
 void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame);
 // Draws the frame's clouds into their own frame and makes a texture of it, for globe_draw to lay over the ground.
 // Before the frame's own target is set: it sets another, and resolves it. Drawing thread.
-void globe_draw_clouds(const Globe *globe, const Camera *camera, const GlobeFrame *frame);
+void globe_draw_clouds(Globe *globe, const Camera *camera, const GlobeFrame *frame);
 // Draws the frame into the target that's set: the stars, the ground and its buildings, or Google's tiles in
 // their place once they cover the view and while no field of the forecast shows, the clouds over them, the
 // air, then the forecast's bar of colours. Drawing thread. It leaves the depth test off.

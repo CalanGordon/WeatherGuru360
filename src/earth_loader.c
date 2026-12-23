@@ -1,5 +1,6 @@
 #include "earth_loader.h"
 
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -310,6 +311,7 @@ static void free_parts(EarthLoaded *loaded)
 		free(loaded->parts[i].vertices);
 		free(loaded->parts[i].indices);
 		free(loaded->parts[i].blocks);
+		earth_crown_free(&loaded->parts[i].crown);
 	}
 	loaded->part_count = 0;
 	free(loaded->grid);
@@ -421,6 +423,15 @@ static bool make_parts(const uint8_t *bytes, size_t size_bytes, EarthLoaded *loa
 	for (uint32_t i = 0; i < loaded->part_count; i++)
 		foliage[i] = (EarthFoliagePart){ loaded->parts[i].vertices, loaded->parts[i].vertex_count, leafy[i] };
 	loaded->leaves = earth_foliage(loaded->grid, loaded->origin, foliage, loaded->part_count);
+	// And the crowns again by themselves, for the leaves drawn about them.
+	const double length = sqrt(loaded->origin[0] * loaded->origin[0] + loaded->origin[1] * loaded->origin[1] +
+		loaded->origin[2] * loaded->origin[2]);
+	const double up[3] = { loaded->origin[0] / length, loaded->origin[1] / length, loaded->origin[2] / length };
+	for (uint32_t i = 0; i < loaded->part_count && loaded->leaves > 0 && length > 0.0; i++) {
+		EarthLoadedPart *const part = &loaded->parts[i];
+		if (earth_crown_make(part->vertices, part->vertex_count, part->indices, part->index_count, up, &part->crown))
+			loaded->crown_triangles += part->crown.index_count / 3;
+	}
 	return true;
 }
 

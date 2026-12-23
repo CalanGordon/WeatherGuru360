@@ -89,7 +89,8 @@ float clouds_shadow_height(const CloudsLayer *layer);
 // under their top, as most of the air a ray goes through is then behind them, and none from twice as high.
 float clouds_hide_air(const CloudsLayer *layer, float camera_height);
 // The part of a width by height frame the layer can show in, for a camera outside it: rect holds its left, top,
-// width and height in pixels. False if none of the layer is in the frame.
+// width and height in pixels. From under the layer that is the rows with a ray that clears the ground, as a
+// ray that meets the ground comes to no cloud. False if none of the layer is in the frame.
 bool clouds_bounds(const CloudsLayer *layer, const Camera *camera, uint32_t width, uint32_t height, uint32_t rect[4]);
 // cloud.frag's constants, as its block has them: for a camera and the unit vector to the sun, with `amount` of the
 // clouds showing, 0 to 1, in a frame this many pixels high.

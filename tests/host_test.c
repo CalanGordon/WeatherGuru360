@@ -1182,12 +1182,32 @@ static void check_clouds(void)
 		.tilt = 70.0f * APP_DEGREES, .heading = -120.0f * APP_DEGREES };
 	camera_update(&horizon, aspect);
 	check("clouds: nor from a view tipped toward the horizon", bounds_fit(&horizon, width, height, 5.0f));
-	Camera within = { .lat = 0.0f, .lon = 0.0f, .altitude = CAMERA_ALTITUDE_MIN, .tilt = 60.0f * APP_DEGREES };
+	Camera within = { .lat = 0.0f, .lon = 0.0f, .altitude = 0.001f, .tilt = 60.0f * APP_DEGREES };
 	camera_update(&within, aspect);
 	clouds_layer(within.height, &layer);
 	check("clouds: from inside the layer its part of the frame is all of it",
 		clouds_bounds(&layer, &within, width, height, rect) && rect[0] == 0 && rect[1] == 0 && rect[2] == width &&
 			rect[3] == height);
+
+	// From under the layer a ray that meets the ground comes to no cloud: looking down from a street none of
+	// the frame has any, and looking along it only what is over the horizon.
+	Camera down = { .lat = 0.0f, .lon = 0.0f, .altitude = 0.00001f };
+	camera_update(&down, aspect);
+	clouds_layer(down.height, &layer);
+	Camera along = { .lat = 0.0f, .lon = 0.0f, .altitude = CAMERA_ALTITUDE_MIN, .tilt = 80.0f * APP_DEGREES };
+	camera_update(&along, aspect);
+	uint32_t sky[4] = { 0, 0, 0, 0 };
+	const bool some = clouds_bounds(&layer, &along, width, height, sky);
+	// The horizon is where a ray leaves the camera level, less the dip of so low a camera, which is little.
+	const float level = tanf(10.0f * APP_DEGREES) / along.tan_half_fov_y;
+	const float horizon_row = (1.0f - level) / 2.0f * (float)height;
+	app_log("clouds: from %.0f m up, looking 80 degrees from straight down, the layer's part of a frame %u high "
+		"is its rows %u to %u, with the horizon at row %.1f", (double)(along.height * EARTH_RADIUS_M),
+		(unsigned)height, (unsigned)sky[1], (unsigned)(sky[1] + sky[3]), (double)horizon_row);
+	check("clouds: from under them, looking down, none of the frame has any, and looking along the ground "
+		"only what is over the horizon", down.height < layer.base && !clouds_bounds(&layer, &down, width, height, rect) &&
+		along.height < layer.base && some && sky[0] == 0 && sky[1] == 0 && sky[2] == width &&
+		(float)(sky[1] + sky[3]) >= horizon_row && (float)(sky[1] + sky[3]) < horizon_row + 20.0f);
 
 	// The shader's constants, as its block has them.
 	float constants[CLOUDS_CONSTANTS];
@@ -2315,6 +2335,59 @@ static void check_earth_foliage(void)
 		leaves < 60);
 	check("earth: a vertex keeps its picture coordinate, within the picture, under its level", wrong_u == 0);
 
+	// The crowns again by themselves, for the leaves: only triangles whose corners all sway, each corner with
+	// the way leaves stand out of the crown there, which at the tree's top is up and on its east side east and
+	// up; and the same from a mesh wound the other way round.
+	const double up[3] = { 0.0, 0.0, 1.0 };
+	EarthCrown crown;
+	EarthCrown turned;
+	const bool has_crown = earth_crown_make(vertices, FOLIAGE_VERTICES, indices, index_count, up, &crown);
+	for (uint32_t i = 0; i + 2 < index_count; i += 3) {
+		const uint16_t second = indices[i + 1];
+		indices[i + 1] = indices[i + 2];
+		indices[i + 2] = second;
+	}
+	const bool has_turned = earth_crown_make(vertices, FOLIAGE_VERTICES, indices, index_count, up, &turned);
+	uint32_t crown_wrong = 0;
+	float top_up = 0.0f;
+	float side_east = 0.0f;
+	float side_up = 0.0f;
+	float turned_apart = 0.0f;
+	for (uint32_t i = 0; has_crown && i < crown.index_count; i++)
+		crown_wrong += crown.indices[i] >= crown.vertex_count;
+	for (uint32_t i = 0; has_crown && i < crown.vertex_count; i++) {
+		const float *const vertex = crown.vertices + (size_t)i * EARTH_CROWN_FLOATS;
+		const float *const out = vertex + EARTH_VERTEX_FLOATS;
+		const float length = sqrtf(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+		crown_wrong += vertex[3] < 2.0f || fabsf(length - 1.0f) > 1e-3f;
+		const uint32_t column =
+			(uint32_t)lroundf(((float)(vertex[0] * EARTH_RADIUS_M) + FOLIAGE_SPAN_M / 2.0f) / step);
+		const uint32_t row = (uint32_t)lroundf(((float)(vertex[1] * EARTH_RADIUS_M) + FOLIAGE_SPAN_M / 2.0f) / step);
+		if (column == 36 && row == 36)
+			top_up = out[2];
+		if (column == 37 && row == 36) {
+			side_east = out[0];
+			side_up = out[2];
+		}
+		for (uint32_t k = 0; has_turned && k < turned.vertex_count; k++) {
+			const float *const other = turned.vertices + (size_t)k * EARTH_CROWN_FLOATS;
+			if (other[0] != vertex[0] || other[1] != vertex[1])
+				continue;
+			for (uint32_t axis = 0; axis < 3; axis++)
+				turned_apart = fmaxf(turned_apart, fabsf(other[EARTH_VERTEX_FLOATS + axis] - out[axis]));
+		}
+	}
+	app_log("earth: the crowns' check: %u triangles of %u vertices; the way out at the tree's top is %.2f up, and on "
+		"its east side %.2f east and %.2f up; a mesh wound the other way has them within %.4f",
+		has_crown ? (unsigned)(crown.index_count / 3) : 0u, has_crown ? (unsigned)crown.vertex_count : 0u,
+		(double)top_up, (double)side_east, (double)side_up, (double)turned_apart);
+	check("earth: a tree's crown is taken out by itself for its leaves, with the way out of it at each corner, "
+		"whichever way round the mesh is wound", has_crown && has_turned && crown.index_count >= 12 &&
+		crown.index_count % 3 == 0 && crown.vertex_count <= leaves && crown.index_count == turned.index_count &&
+		crown_wrong == 0 && top_up > 0.9f && side_east > 0.2f && side_up > 0.2f && turned_apart < 1e-3f);
+	earth_crown_free(&crown);
+	earth_crown_free(&turned);
+
 	// The same tree with a picture that isn't green there doesn't sway; nor does any of a mesh too coarse to
 	// tell a tree by, or one with no grid.
 	for (uint32_t i = 0; i < FOLIAGE_VERTICES; i++) {
@@ -2331,6 +2404,10 @@ static void check_earth_foliage(void)
 	const uint32_t coarse = earth_foliage(grid, origin, &part, 1);
 	vertices[3] = 1.5f;
 	const uint32_t no_grid = earth_foliage(NULL, origin, &part, 1);
+	EarthCrown none;
+	const bool has_none = earth_crown_make(vertices, FOLIAGE_VERTICES, indices, index_count, up, &none);
+	check("earth: a mesh with no tree has no crown taken out of it", !has_none && !none.vertices && !none.indices &&
+		none.index_count == 0);
 	check("earth: what isn't green doesn't sway, nor anything of a mesh too coarse to tell a tree by or with no "
 		"grid, whose picture coordinates are still kept within the picture", grey == 0 && coarse == 0 &&
 		no_grid == 0 && vertices[3] == 1.0f);

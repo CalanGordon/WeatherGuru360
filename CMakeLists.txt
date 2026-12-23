@@ -110,6 +110,8 @@ xsdk_add_shaders(app
 	src/shaders/earth.frag
 	src/shaders/earth.vert
 	src/shaders/globe.frag
+	src/shaders/leaf.frag
+	src/shaders/leaf.vert
 	src/shaders/line.frag
 	src/shaders/line.vert
 	src/shaders/map.frag
@@ -120,6 +122,7 @@ xsdk_add_shaders(app
 	src/shaders/star.frag
 	src/shaders/star.vert
 	src/shaders/tile.vert
+	src/shaders/vignette.frag
 )
 
 # A title ID of its own, "WG36", keeps the app apart from other titles on the dashboard.

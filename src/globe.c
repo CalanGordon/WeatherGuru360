@@ -112,6 +112,8 @@ static const float CHECK_INSIDE_ALTITUDE = 0.002f;
 static const float CHECK_INSIDE_TILT = 70.0f * APP_DEGREES;
 // The air's glow.
 static const float AIR_STRENGTH = 0.95f;
+// How much darker the frame's corners are than its middle (vignette.frag).
+static const float VIGNETTE_CORNER = 0.24f;
 // The borders' ribbons take the indices of as many as a draw reaches, after their vertices.
 enum {
 	LINE_INDICES_BYTES = ATLAS_DRAW_RIBBONS * ATLAS_RIBBON_INDICES * 2,
@@ -195,6 +197,7 @@ static bool make_shaders(Globe *globe)
 		load_shader(&globe->bar_pixel, &bar_frag, "bar.frag") &&
 		load_shader(&globe->cloud_pixel, &cloud_frag, "cloud.frag") &&
 		load_shader(&globe->over_pixel, &over_frag, "over.frag") &&
+		load_shader(&globe->vignette_pixel, &vignette_frag, "vignette.frag") &&
 		load_shader(&globe->line_vertex, &line_vert, "line.vert") &&
 		load_shader(&globe->line_pixel, &line_frag, "line.frag") &&
 		load_shader(&globe->road_vertex, &road_vert, "road.vert") &&
@@ -685,6 +688,17 @@ bool globe_create(Globe *globe, bool with_earth, bool with_street)
 		.write_mask = XSDK_WRITE_ALL,
 	};
 	xsdk_gpu_blend_state(&globe->blend_cover, &cover);
+	// For a colour the frame is multiplied by.
+	const XsdkBlend multiply = {
+		.color_source = XSDK_BLEND_ZERO,
+		.color_dest = XSDK_BLEND_SRC_COLOR,
+		.color_op = XSDK_BLEND_OP_ADD,
+		.alpha_source = XSDK_BLEND_ZERO,
+		.alpha_dest = XSDK_BLEND_ONE,
+		.alpha_op = XSDK_BLEND_OP_ADD,
+		.write_mask = XSDK_WRITE_ALL,
+	};
+	xsdk_gpu_blend_state(&globe->blend_multiply, &multiply);
 	return true;
 }
 
@@ -763,15 +777,35 @@ static float clouds_shown(const Globe *globe, const GlobeFrame *frame)
 	return globe->cloud_amount * frame->clouds * (1.0f - CLOUDS_LOST_UNDER_FIELD * field);
 }
 
+// On a frame that is timed, waits for the GPU to have done all that is queued and counts the time since the
+// last such wait as the pass's; with GLOBE_PASSES for the pass, only starts the count. A timed frame takes
+// as long as its passes take one after another, so there is one only now and then.
+static void pass_done(Globe *globe, const GlobeFrame *frame, uint32_t pass)
+{
+	if (!frame->timed)
+		return;
+	const NTSTATUS status = xsdk_gpu_wait(xsdk_gpu_fence(), FENCE_TIMEOUT_MS);
+	const double now = seconds_now();
+	if (NT_SUCCESS(status) && pass < GLOBE_PASSES)
+		globe->pass_ms[pass] += (float)((now - globe->pass_from) * 1000.0);
+	globe->pass_from = now;
+}
+
 // Draws the clouds a camera sees into their own frame, `amount` of them showing, and makes a texture of it.
-static void draw_clouds_frame(const Globe *globe, const Camera *camera, Vec3 sun, float amount)
+// Where no ray of the frame can come to a cloud, as from a street looking down, nothing is drawn and
+// the texture is left as it was: `clouds_in_frame` says whether it is this frame's.
+static void draw_clouds_frame(Globe *globe, const Camera *camera, Vec3 sun, float amount)
 {
 	CloudsLayer layer;
 	clouds_layer(camera->height, &layer);
 	// Only the part of the frame the layer can show in is drawn: from far out, the Earth's disc and not the space
 	// about it.
-	uint32_t part[4];
+	uint32_t part[4] = { 0 };
 	const bool in_view = clouds_bounds(&layer, camera, globe->clouds_width, globe->clouds_height, part);
+	globe->clouds_in_frame = in_view;
+	memcpy(globe->clouds_part, part, sizeof globe->clouds_part);
+	if (!in_view)
+		return;
 	set_clouds_target(globe);
 	if (in_view) {
 		float pixel_constants[CLOUDS_CONSTANTS];
@@ -790,18 +824,23 @@ static void draw_clouds_frame(const Globe *globe, const Camera *camera, Vec3 sun
 	resolve_clouds(globe);
 }
 
-void globe_draw_clouds(const Globe *globe, const Camera *camera, const GlobeFrame *frame)
+void globe_draw_clouds(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 {
+	globe->clouds_in_frame = false;
+	if (frame->timed)
+		memset(globe->pass_ms, 0, sizeof globe->pass_ms);
+	pass_done(globe, frame, GLOBE_PASSES);
 	// From the street no cloud is drawn: a photograph has its own sky.
 	if (globe->street_drawn)
 		return;
 	const float amount = clouds_shown(globe, frame);
 	if (amount > 0.0f)
 		draw_clouds_frame(globe, camera, sun_direction(frame->utc), amount);
+	pass_done(globe, frame, GLOBE_PASS_CLOUDS);
 }
 
 // Lays the clouds' frame over the frame being drawn: what it covers of the ground and the stars, it replaces.
-static void draw_clouds_over(const Globe *globe)
+static void draw_clouds_over(const Globe *globe, const GlobeFrame *frame)
 {
 	const float whole_frame[BAR_VERT_PUSH_REGISTERS * 4] = { 0.0f, 0.0f, 1.0f, 1.0f };
 	// To four readings about each pixel, half a texel of the clouds' frame off it each way: together they weigh
@@ -816,8 +855,19 @@ static void draw_clouds_over(const Globe *globe)
 	xsdk_gpu_set_vertex_constants(BAR_VERT_PUSH, whole_frame, BAR_VERT_PUSH_REGISTERS);
 	xsdk_gpu_set_pixel_constants(OVER_FRAG_PUSH, pixel_constants, OVER_FRAG_PUSH_REGISTERS);
 	xsdk_gpu_set_texture(OVER_FRAG_SAMPLER_0_0, &globe->clouds_frame, &globe->frame_sampler);
+	// Only over the part of the frame the clouds were drawn in, with their frame's pixel to spare all round.
+	const float across_by = frame->width / (float)globe->clouds_width;
+	const float down_by = frame->height / (float)globe->clouds_height;
+	const float left = fmaxf(((float)globe->clouds_part[0] - 1.0f) * across_by, 0.0f);
+	const float top = fmaxf(((float)globe->clouds_part[1] - 1.0f) * down_by, 0.0f);
+	const float right =
+		fminf(((float)(globe->clouds_part[0] + globe->clouds_part[2]) + 1.0f) * across_by, frame->width);
+	const float bottom =
+		fminf(((float)(globe->clouds_part[1] + globe->clouds_part[3]) + 1.0f) * down_by, frame->height);
+	xsdk_gpu_set_scissor((uint32_t)left, (uint32_t)top, (uint32_t)(right - left), (uint32_t)(bottom - top));
 	xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->quad_vertices), QUAD_VERTICES_BYTES);
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
+	xsdk_gpu_set_scissor(0, 0, (uint32_t)frame->width, (uint32_t)frame->height);
 }
 
 static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, const GlobeFrame *frame)
@@ -905,9 +955,9 @@ static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun, const G
 	// Where the clouds cover the frame, they hide the air behind them: their frame says where, if it was drawn.
 	CloudsLayer layer;
 	clouds_layer(camera->height, &layer);
-	const bool clouds = clouds_shown(globe, frame) > 0.0f;
+	const bool clouds = clouds_shown(globe, frame) > 0.0f && globe->clouds_in_frame;
 	const float pixel_constants[ATMO_FRAG_PUSH_REGISTERS * 4] = {
-		camera->eye.x, camera->eye.y, camera->eye.z, 0.0f,
+		camera->eye.x, camera->eye.y, camera->eye.z, camera->height * (2.0f + camera->height),
 		sun.x, sun.y, sun.z, AIR_STRENGTH,
 		1.0f / frame->width, 1.0f / frame->height, clouds ? clouds_hide_air(&layer, camera->height) : 0.0f,
 		0.5f * frame->width / (float)globe->clouds_width,
@@ -920,6 +970,21 @@ static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun, const G
 	xsdk_gpu_set_pixel_constants(ATMO_FRAG_PUSH, pixel_constants, ATMO_FRAG_PUSH_REGISTERS);
 	xsdk_gpu_set_texture(
 		ATMO_FRAG_SAMPLER_0_0, clouds ? &globe->clouds_frame : &globe->night, &globe->frame_sampler);
+	xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->quad_vertices), QUAD_VERTICES_BYTES);
+	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
+}
+
+// The frame's corners a little darker than its middle, as a lens leaves them (vignette.frag).
+static void draw_vignette(const Globe *globe)
+{
+	const float whole_frame[BAR_VERT_PUSH_REGISTERS * 4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+	const float pixel_constants[VIGNETTE_FRAG_PUSH_REGISTERS * 4] = { VIGNETTE_CORNER, 0.0f, 0.0f, 0.0f };
+	xsdk_gpu_set_blend(&globe->blend_multiply);
+	xsdk_gpu_set_shaders(&globe->bar_vertex, &globe->vignette_pixel);
+	xsdk_built_shader_set_literals(&bar_vert);
+	xsdk_built_shader_set_literals(&vignette_frag);
+	xsdk_gpu_set_vertex_constants(BAR_VERT_PUSH, whole_frame, BAR_VERT_PUSH_REGISTERS);
+	xsdk_gpu_set_pixel_constants(VIGNETTE_FRAG_PUSH, pixel_constants, VIGNETTE_FRAG_PUSH_REGISTERS);
 	xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->quad_vertices), QUAD_VERTICES_BYTES);
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
 }
@@ -1327,6 +1392,7 @@ void globe_take_map(Globe *globe, const MinimapWindow *window)
 void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 {
 	const Vec3 sun = sun_direction(frame->utc);
+	pass_done(globe, frame, GLOBE_PASSES);
 	if (!frame->plain)
 		draw_stars(globe, camera, frame->utc);
 	CloudsLayer layer;
@@ -1344,7 +1410,10 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		street_draw(&globe->street, camera, fminf(fmaxf(high * 4.0f + 0.3f, 0.0f), 1.0f), frame->street_from,
 			frame->street_to, frame->street_arrived);
 		draw_car(globe, camera, sun, frame);
+		pass_done(globe, frame, GLOBE_PASS_GROUND);
+		draw_vignette(globe);
 		draw_map(globe, frame, NULL);
+		pass_done(globe, frame, GLOBE_PASS_MAP);
 		return;
 	}
 	if (globe->earth_drawn) {
@@ -1363,19 +1432,32 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		// from over it the clouds lie over the land.
 		if (!under_clouds) {
 			earth_draw(&globe->earth, camera, sun, &look);
+			pass_done(globe, frame, GLOBE_PASS_GROUND);
+			earth_draw_leaves(&globe->earth, camera, sun, &look);
+			pass_done(globe, frame, GLOBE_PASS_LEAVES);
 			draw_car(globe, camera, sun, frame);
+			pass_done(globe, frame, GLOBE_PASS_CAR);
 		}
-		if (shown > 0.0f)
-			draw_clouds_over(globe);
+		if (shown > 0.0f && globe->clouds_in_frame)
+			draw_clouds_over(globe, frame);
+		pass_done(globe, frame, GLOBE_PASS_OVER);
 		if (under_clouds) {
 			earth_draw(&globe->earth, camera, sun, &look);
+			pass_done(globe, frame, GLOBE_PASS_GROUND);
+			earth_draw_leaves(&globe->earth, camera, sun, &look);
+			pass_done(globe, frame, GLOBE_PASS_LEAVES);
 			draw_car(globe, camera, sun, frame);
+			pass_done(globe, frame, GLOBE_PASS_CAR);
 		}
 		draw_air(globe, camera, sun, frame);
+		draw_vignette(globe);
+		pass_done(globe, frame, GLOBE_PASS_AIR);
 		draw_roads(globe, camera, frame);
 		draw_borders(globe, camera, frame);
 		draw_logos(globe, frame);
+		pass_done(globe, frame, GLOBE_PASS_LINES);
 		draw_map(globe, frame, &look);
+		pass_done(globe, frame, GLOBE_PASS_MAP);
 		return;
 	}
 	draw_ground(globe, camera, sun, frame);
@@ -1385,21 +1467,28 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		city_draw(&globe->city, camera, sun);
 		draw_car(globe, camera, sun, frame);
 	}
-	if (clouds_shown(globe, frame) > 0.0f)
-		draw_clouds_over(globe);
+	pass_done(globe, frame, GLOBE_PASS_GROUND);
+	if (clouds_shown(globe, frame) > 0.0f && globe->clouds_in_frame)
+		draw_clouds_over(globe, frame);
+	pass_done(globe, frame, GLOBE_PASS_OVER);
 	if (!frame->plain && under_clouds) {
 		city_draw(&globe->city, camera, sun);
 		draw_car(globe, camera, sun, frame);
 	}
 	if (!frame->plain) {
+		pass_done(globe, frame, GLOBE_PASS_GROUND);
 		draw_air(globe, camera, sun, frame);
+		draw_vignette(globe);
+		pass_done(globe, frame, GLOBE_PASS_AIR);
 		draw_roads(globe, camera, frame);
 	}
 	if (!frame->plain)
 		draw_borders(globe, camera, frame);
 	draw_legend(globe, frame);
+	pass_done(globe, frame, GLOBE_PASS_LINES);
 	if (!frame->plain)
 		draw_map(globe, frame, NULL);
+	pass_done(globe, frame, GLOBE_PASS_MAP);
 }
 
 bool globe_set_clouds(Globe *globe, const CloudsCube *clouds)
@@ -1420,7 +1509,7 @@ bool globe_set_clouds(Globe *globe, const CloudsCube *clouds)
 }
 
 // The milliseconds the GPU takes over one frame of clouds from a camera, from a few of them.
-static float time_clouds(const Globe *globe, const Camera *camera, Vec3 sun)
+static float time_clouds(Globe *globe, const Camera *camera, Vec3 sun)
 {
 	const double start = seconds_now();
 	for (uint32_t i = 0; i < CHECK_TIMED_FRAMES; i++)
@@ -1603,6 +1692,7 @@ void globe_destroy(Globe *globe)
 	xsdk_shader_free(&globe->road_vertex);
 	xsdk_shader_free(&globe->line_vertex);
 	xsdk_shader_free(&globe->over_pixel);
+	xsdk_shader_free(&globe->vignette_pixel);
 	xsdk_shader_free(&globe->cloud_pixel);
 	xsdk_shader_free(&globe->bar_pixel);
 	xsdk_shader_free(&globe->bar_vertex);

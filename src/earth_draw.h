@@ -28,6 +28,11 @@ typedef struct {
 	uint32_t vertex_bytes;
 	uint32_t index_address;
 	uint32_t index_count;
+	// Its crowns again, for the leaves (earth.h, EarthCrown): their vertices, then their indices.
+	uint32_t crown_address;
+	uint32_t crown_bytes;
+	uint32_t crown_index_address;
+	uint32_t crown_index_count;
 	XsdkTexture picture;
 } EarthHeldPart;
 
@@ -57,6 +62,8 @@ typedef struct {
 	EarthGrid *grid;
 	uint32_t part_count;
 	uint32_t triangles;
+	// How many triangles its crowns have, which its leaves are drawn of.
+	uint32_t crown_triangles;
 	// Whose its pictures are: a bit for each of the names it gave.
 	uint32_t owners;
 	EarthHeldPart parts[EARTH_PARTS_MAX];
@@ -67,6 +74,11 @@ typedef struct {
 	XsdkShader vertex;
 	XsdkShader pixel;
 	XsdkSamplerState sampler;
+	// The pictures a level blurrier (earth.frag), and the leaves' shaders, if they were made.
+	XsdkSamplerState soft_sampler;
+	XsdkShader leaf_vertex;
+	XsdkShader leaf_pixel;
+	bool leaves_ready;
 	XsdkDepthStencilState depth_on;
 	XsdkDepthStencilState depth_off;
 	XsdkBlendState opaque;
@@ -142,6 +154,13 @@ typedef struct {
 	// The meshes taken that have a tree's crown in them, and the vertices of those that sway.
 	uint32_t leafy_meshes;
 	uint32_t leafy_vertices;
+	// The triangles of crowns in the meshes taken; and of the leaves (earth_draw_leaves): the meshes and the
+	// triangles the last frame drew, every layer counted, the most a frame has, and the frames that drew any.
+	uint32_t crown_triangles;
+	uint32_t leaf_meshes;
+	uint32_t leaf_triangles;
+	uint32_t leaf_triangles_most;
+	uint32_t leaf_frames;
 } EarthDraw;
 
 // The ground's grain from close by (earth.frag): how long a repeat of it is and the distance it is gone by, in
@@ -156,10 +175,18 @@ typedef struct {
 #define EARTH_GLINT_WHOLE_M 120000.0
 // The trees' sway (earth.vert): how far a crown's top goes with the wind and how long a swing takes, and the
 // same for the quicker, smaller swing across it. Metres and seconds.
-#define EARTH_SWAY_M 0.11
+#define EARTH_SWAY_M 0.18
 #define EARTH_SWAY_SECONDS 4.3
-#define EARTH_GUST_M 0.04
+#define EARTH_GUST_M 0.06
 #define EARTH_GUST_SECONDS 1.9
+// The leaves about a crown (leaf.vert, leaf.frag): how many layers of them; the distance from the camera
+// they are whole within and the one they have thinned out to nothing by, metres; and how many times finer
+// than the grain's repeat the noise is that says where a leaf is, and the noise of the clumps they come in.
+enum { EARTH_LEAF_LAYERS = 3 };
+#define EARTH_LEAVES_WHOLE_M 70.0
+#define EARTH_LEAVES_GONE_M 150.0
+#define EARTH_LEAF_FINER 12.0
+#define EARTH_LEAF_CLUMP_FINER 3.0
 
 // What the meshes are lit with besides the sun: the clouds' map on a cube and its sampler, how dark their shadows
 // are and how high the clouds stand (globe.frag takes the same).
@@ -185,6 +212,10 @@ void earth_draw_prepare(EarthDraw *earth, const Camera *camera, uint32_t frame, 
 // Whether the tiles are what a frame shows: they have covered the Earth in view once, and there are some to draw.
 bool earth_draw_shows(const EarthDraw *earth);
 void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLook *look);
+// Draws the leaves about the crowns of the trees in the meshes earth_draw drew, near the camera: each
+// crown's own triangles again, a few times over, each further out and with fewer leaves kept of it. After
+// earth_draw, before anything that is to be hidden by a tree.
+void earth_draw_leaves(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLook *look);
 // A little map's view of the ground (minimap.h), from straight above: the place at its middle, from the
 // Earth's centre in Earth radii, as the tiles are drawn; which way is up on the map, clockwise from north;
 // half the map's side, Earth radii; the square of the frame it is in, pixels from the top left; and the
