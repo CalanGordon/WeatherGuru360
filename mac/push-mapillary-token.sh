@@ -49,6 +49,7 @@ bytes=$(wc -c <"$TMP/$MAPILLARY_FILE" | tr -d ' ')
 
 say "Copying the Mapillary token to $XBOX_IP, $XBOX_APPS_DIR/$REPO/$MAPILLARY_FILE (FTP password from $FTP_PASS_FROM)"
 ftp_curl --ftp-create-dirs -T "$TMP/$MAPILLARY_FILE" "ftp://$XBOX_IP/$XBOX_APPS_DIR/$REPO/$MAPILLARY_FILE" \
-	2>"$TMP/ftp.err" || die "the upload failed: $(cat "$TMP/ftp.err"). If the app is running on the console, leave it first."
+	2>"$TMP/ftp.err" ||
+	die "the upload failed: $(cat "$TMP/ftp.err"). If the app is running on the console, leave it first."
 rm -f "$TMP/$MAPILLARY_FILE"
 say "Done. The app reads it when it starts; mac/push-mapillary-token.sh --remove takes it off the console again."
