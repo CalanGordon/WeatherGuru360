@@ -140,7 +140,25 @@ meshes. Without the token it is as described above, and both ways are kept worki
   fits; and draws them with `src/shaders/earth.vert` and `earth.frag`: each from its mesh's middle, as the
   ground is drawn from the camera, the photograph as it is by day, under the clouds' shadows, and dimmed to
   moonlight by night, and from closer than the photographs are sharp, under 300 m, with a grain over them
-  from the noise the clouds have, which is no detail of the place, only a texture for the eye to rest on.
+  from the noise the clouds have, which is no detail of the place, only a texture for the eye to rest on:
+  whole on what is green, and an eighth of it on a road or a wall, where the whole of it was a mottle that
+  looked like noise. A picture whose sides are powers of two, the lesser 256 or more, is kept with two
+  halvings of itself (`image_to_dxt1_levels`), and the pictures are looked up between levels and four
+  times over along a slant (`PICTURE_ANISOTROPY`), so a street seen along itself neither glitters nor
+  smears. Two samples a pixel don't fit the frame's 10 MB of eDRAM at 720p, so there are none.
+  **Trees** are Google's own, lumps of the mesh with a photograph of leaves on them, and are left where
+  and as they are, only drawn more as trees: as a mesh arrives, `earth_foliage` gives each vertex a level,
+  0 to 7, of how much it is of a crown: it stands 1.5 m or more over the ground about it, the mesh's grid
+  with whatever is narrower than 24 m taken off; the picture is green there (`earth_leafy`), at the vertex
+  and about it, and no bluer than a leaf is, as a copper roof is; and it isn't at the mesh's edge, where
+  the next mesh's vertices wouldn't go with it. Only a mesh whose grid has cells of 2.6 m or less has any.
+  The level rides in the whole twos of the vertex's first picture coordinate, as a vertex is five floats
+  and stays so. `earth.vert` sways a crown by 11 cm at the most, in two waves that cross the ground, a
+  whole number of each to a repeat of the grain, so that meshes side by side sway as one; `earth.frag`
+  gives it more of the fine grain, which goes with the sway and flutters, and has it lighter at its top
+  than under it. Google's terms rule out telling objects in the tiles and making one's own of them ("Object
+  detection or identification"; overlays not "derived by hand or machine" from the tiles), so no tree is
+  taken out, listed, kept or replaced: this is how the tiles themselves are drawn.
   A mesh that reaches under 500 m from its middle also has its heights kept as a grid of 48 by 48 cells
   (`EarthGrid` in `src/earth.h`), each the highest of the mesh over the cell, made on the loader's thread and
   kept with the mesh: the mesh itself is on the GPU and too many triangles to ask, and the car and its
@@ -156,7 +174,8 @@ meshes. Without the token it is as described above, and both ways are kept worki
   plan and Google's Map Tiles API
   policies): nothing of Google's is kept on disk, only in memory while it shows; the logos and the names show
   wherever the tiles do; no other map is drawn on or beside them, so a field of the forecast is painted on the
-  globe's own maps and the tiles come back when it is put away; the borders and the names are an overlay of
+  globe's own maps and the tiles come back when it is put away, and the little map's ground is the tiles
+  themselves (`src/minimap.h`); the borders and the names are an overlay of
   the app's own, which Google's policies for these tiles allow ("You may overlay your own 3D objects", none
   of it traced from the tiles), so they lie over the tiles, with no name over the logos or over Google's
   names, Natural Earth credited on a line apart from Google's, and those lines kept when X hides the app's
@@ -176,7 +195,10 @@ meshes. Without the token it is as described above, and both ways are kept worki
   camera: a shadow under it, then what is solid, then the glass, paint and metal mirroring a sky and a ground
   of the hour's colours, lamps lit by night. `src/globe.c` draws it after the ground, which hides what of it
   is behind a house, from within 800 m. `src/main.c` has the controls, the camera behind the car (`chase`),
-  which looks under the whole line from the car to itself and a little to either side, comes nearer at once
+  which has three views that a click of the right stick goes through: from 48 m over the car, tipped 28
+  degrees and looking a little ahead of it, more the faster it goes, which is the one it starts with;
+  close behind it; and far behind it. It
+  looks under the whole line from the car to itself and a little to either side, comes nearer at once
   and steeper where a wall, a roof or a tree would stand between, and goes back out gently, and the ground
   the car asks for: with Google's tiles the road of the map about it (`src/roadbed.c`); else the land's own
   heights. The car's credit shows while there is a car.
@@ -228,7 +250,9 @@ meshes. Without the token it is as described above, and both ways are kept worki
   is something all round; the car, within 25 m, is in front of them all. Every camera is taken to have
   stood 2.2 m over a level road. The car joins from
   within 18 m of a photograph that looked its way and has another ahead; where the photographs end, or when
-  the left stick is clicked, it stands on the ground again and is driven freely as before. On the
+  the left stick is clicked, it stands on the ground again and is driven freely as before. The street's
+  photographs are a mode, off when the app starts: a click of the left stick in the car turns them and
+  their lines on, and another off. On the
   photographs Google's tiles are chosen from 150 m over the car, not by the view, which would ask for a
   town's worth of them and take the network from the photographs. The first build
   drew the photographs about a freely driven car instead, each on its mesh in the world, and from behind a
@@ -260,6 +284,30 @@ meshes. Without the token it is as described above, and both ways are kept worki
   the borders are, with Mapillary named on a line apart from Google's. `src/main.c` also says, for a car
   that is on no photograph, how far the nearest is and which way (`hint_m`), and the car joins from within
   25 m.
+- `src/minimap.c`: the little map at the bottom left while the car is driven, with no xsdk call in it:
+  the roads, the street names and the place names of OpenFreeMap's vector tiles, the ones the buildings are
+  made of (`transportation`, `transportation_name` and `place`), so of anywhere on Earth; a tile's roads by
+  kind, lane, street, main road and motorway, tunnels left out; the window of them within 240 m of the
+  car, in metres, the least kinds first so the greater are drawn over them; which named road the car is on;
+  the names written on the map, four at the most, the weightiest roads first, each at a piece of its road
+  away from the car's mark, none over another, and kept where they are while they fit, so they don't jump;
+  and the roads as ribbons. xsdk's font has Latin, Greek and Cyrillic, so a name is taken as `name:latin`
+  has it, else `name`, else the road's number, and a name the font can't write is none.
+  `src/map_loader.c` keeps the window on a thread: the tiles from `cache/osm/`, which it shares with the
+  buildings' loader (`city_loader_tile`), or, over Google's ground, where nobody else fetches them, from
+  OpenFreeMap itself; a new window when the car has gone 45 m. `src/minimap_draw.c` holds the ribbons in
+  GPU memory, twice over so a frame queued still has its own, and draws them with `src/shaders/map.vert`
+  and `map.frag`: a dark edge under each road, then the road, lighter and wider the greater it is, and the
+  car's mark, the map turned as the camera is. `src/main.c` puts it over the text at the bottom left and
+  writes the names, an N where north is, the road the car is on and the place beside it, and whose the
+  roads are, which stays when X hides the app's text. **Over Google's tiles the map's ground is the tiles
+  themselves**, from straight over the car (`earth_draw_map` in `src/earth_draw.c`): Google's terms keep
+  any map of another's from beside theirs ("with or near a non-Google Map") and allow one's own overlay
+  on their tiles, which the roads and names are, credited apart. `earth_map_tiles` in `src/earth.c`
+  chooses them: the coarsest held that are wrong by ten of the map's pixels or less, a coarser one
+  standing in where they don't reach, kept off their pixels by the stencil, and coarser ones for all of
+  it when the fine are more than 16 or 260,000 triangles. Without Google's tiles, and on the street's
+  photographs, the map has a plain ground.
 - `src/atlas.c`: the borders and the names, with no xsdk call in it: the file `tools/atlas.c` makes of Natural
   Earth's GeoJSON on GitHub's machine, built into the `.xex` (`src/atlas.h` has its format); each piece of a
   border as a ribbon of four vertices that hold both its ends, which `src/shaders/line.vert` widens across the

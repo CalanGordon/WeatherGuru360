@@ -2287,6 +2287,8 @@ static void check_earth_foliage(void)
 	// and the tree at the edge at column 47, row 12.
 	uint32_t wrong_u = 0;
 	uint32_t lawn = 0;
+	uint32_t roof = 0;
+	uint32_t roof_at = 0;
 	for (uint32_t i = 0; i < FOLIAGE_VERTICES; i++) {
 		const float u = vertices[(size_t)i * EARTH_VERTEX_FLOATS + 3];
 		const float own = u - 2.0f * floorf(u / 2.0f);
@@ -2295,11 +2297,15 @@ static void check_earth_foliage(void)
 		const float x = -FOLIAGE_SPAN_M / 2.0f + (float)(i % FOLIAGE_SIDE) * step;
 		const float y = -FOLIAGE_SPAN_M / 2.0f + (float)(i / FOLIAGE_SIDE) * step;
 		lawn += foliage_height(x, y) == 0.0f && u >= 2.0f;
+		if (foliage_height(x, y) == 8.0f && u >= 2.0f && roof++ == 0)
+			roof_at = i;
 	}
 	app_log("earth: the trees' check: %u vertices sway, the tree's top has level %u, its foot %u, the roof %u, the "
-		"tree at the edge %u", (unsigned)leaves, (unsigned)foliage_level(vertices, 36, 36),
+		"tree at the edge %u; %u vertices of the lawn sway and %u of the roof, the first of them at column %u, "
+		"row %u", (unsigned)leaves, (unsigned)foliage_level(vertices, 36, 36),
 		(unsigned)foliage_level(vertices, 39, 36), (unsigned)foliage_level(vertices, 12, 10),
-		(unsigned)foliage_level(vertices, 47, 12));
+		(unsigned)foliage_level(vertices, 47, 12), (unsigned)lawn, (unsigned)roof,
+		(unsigned)(roof_at % FOLIAGE_SIDE), (unsigned)(roof_at / FOLIAGE_SIDE));
 	check("earth: a tree's top sways whole, and less toward its foot",
 		foliage_level(vertices, 36, 36) == EARTH_LEAF_LEVELS && foliage_level(vertices, 37, 36) > 0 &&
 		foliage_level(vertices, 38, 36) < EARTH_LEAF_LEVELS);
