@@ -24,6 +24,7 @@ enum {
 	STREET_ADDRESSES_ASKED_MAX = 8,
 	// The photographs about the one the view is from that fill the rest of the view, at the most.
 	STREET_ABOUT_MAX = 5,
+	STREET_BEHIND_MAX = 3,
 	// The floor under the photographs: a disc of so many vertices and indices.
 	STREET_FLOOR_VERTICES = 33,
 	STREET_FLOOR_INDICES = 144,
@@ -146,6 +147,16 @@ bool street_next_from(const StreetPhoto *photos, uint32_t count, const StreetPho
 // none of the photograph's own mates. Returns how many, with their numbers in `chosen`.
 uint32_t street_surround(const StreetPhoto *photos, uint32_t count, const StreetPhoto *at, double radius_m,
 	uint32_t *chosen, uint32_t most);
+// And from behind: a camera that stood further back along the street and looked the same way has in its
+// picture the walls and the road beside this one, which this one's own picture has not. Whether `photo` is
+// such a one for `of`, how far back it stood, metres, and a score, the better the lower: one of the same
+// drive before a stranger. Up to STREET_BEHIND_MAX are drawn behind what `street_surround` chose: the best,
+// and each next at least STREET_BEHIND_APART_M further back than the one before, which
+// `street_behind_choose` picks from a list, returning how many, with their numbers in `chosen`.
+#define STREET_BEHIND_APART_M 7.0
+bool street_behind(const StreetPhoto *photo, const StreetPhoto *of, double radius_m, double *metres, double *score);
+uint32_t street_behind_choose(const StreetPhoto *photos, uint32_t count, const StreetPhoto *of, double radius_m,
+	uint32_t chosen[STREET_BEHIND_MAX]);
 // The photograph to start from at a place, travelling `heading`: the nearest within reach whose camera
 // looked that way, if any did.
 bool street_enter(const StreetPhoto *photos, uint32_t count, const double towards[3], double heading,

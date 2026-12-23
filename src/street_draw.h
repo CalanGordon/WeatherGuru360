@@ -79,9 +79,10 @@ void street_draw_level(StreetDraw *draw, float eye_m, double radius_m);
 // Lays the floor about a place, a unit vector from the Earth's centre, `ground_m` over the sphere. Each frame
 // the street is drawn: the floor is only made again when the place has moved on or the height has changed.
 void street_draw_floor(StreetDraw *draw, const double towards[3], float ground_m, double radius_m);
-// Draws the view from the street: the floor; the photographs taken about the one the view is from that looked
-// other ways, so there is something all round; the photograph the camera is at or leaving, with its mates of
-// the same spot; and over it, `arrived` of the way in, 0 to 1, the one it is on its way to with its mates. Each
+// Draws the view from the street: the photograph the camera is at or leaving, with its mates of the same
+// spot; behind it, so that there is something all round, the photographs taken about it that looked other
+// ways, then those taken behind it, whose pictures have in them what is beside it, and the floor; and over
+// it all, `arrived` of the way in, 0 to 1, the one the camera is on its way to with its mates. Each
 // on its own mesh from wherever the camera is, so the street's walls and ground shift as the camera moves, and
 // where a photograph was taken the frame is that photograph. Their depth is behind whatever is drawn after
 // within some 25 m.

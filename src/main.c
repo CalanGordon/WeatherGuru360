@@ -123,7 +123,7 @@ static const float CHASE_CLOSE_RATE = 2.2f;
 static const float CHASE_CLEAR_M = 1.6f;
 // The first picture of the car is taken once it has been driven for this long.
 // Photographs that never came, which the car's way along the street then leaves out.
-enum { RAIL_BAD_MAX = 8, RAIL_ROUTE_MAX = 14 };
+enum { RAIL_BAD_MAX = 8, RAIL_ROUTE_MAX = 14, RAIL_ROUTE_FIRST = 5 };
 static const float SHOT_AFTER_CAR_SECONDS = 6.0f;
 // The D-pad moves the clock an hour a second at first, and faster the longer it's held.
 static const float CLOCK_RATE = 3600.0f;
@@ -529,6 +529,23 @@ static void rail_want_turn(const App *app, const StreetPhoto *from, double headi
 		rail_want(&street_list[next], false, radius_m);
 }
 
+// What fills the view about a spot, added to those wanted: the photographs that looked other ways, and those
+// taken behind it.
+static void rail_want_about(const App *app, const StreetPhoto *spot, double radius_m)
+{
+	uint32_t about[STREET_ABOUT_MAX];
+	const uint32_t about_count = street_surround(street_list, street_list_count, spot, radius_m, about,
+		STREET_ABOUT_MAX - STREET_BEHIND_MAX + 1);
+	for (uint32_t k = 0; k < about_count; k++)
+		if (!rail_bad(app, street_list[about[k]].id))
+			rail_want(&street_list[about[k]], false, radius_m);
+	uint32_t behind[STREET_BEHIND_MAX];
+	const uint32_t behind_count = street_behind_choose(street_list, street_list_count, spot, radius_m, behind);
+	for (uint32_t k = 0; k < behind_count; k++)
+		if (!rail_bad(app, street_list[behind[k]].id))
+			rail_want(&street_list[behind[k]], false, radius_m);
+}
+
 // Works out the way on and what is wanted held, from where the car is on the rail: the spot it is at and the
 // one it is going to, with their mates; the way straight on, the nearest first; the turns off it; and what
 // fills the view about the spot.
@@ -563,26 +580,18 @@ static void rail_plan(App *app)
 		at = street_list[next];
 		way = after;
 	}
-	for (uint32_t i = 0; i < rail_route_count && i < 3; i++)
+	for (uint32_t i = 0; i < rail_route_count && i < RAIL_ROUTE_FIRST; i++)
 		rail_want(&rail_route[i], false, radius_m);
 	rail_want_turn(app, &base, heading, STREET_LEFT, radius_m);
 	rail_want_turn(app, &base, heading, STREET_RIGHT, radius_m);
 	rail_want_turn(app, &base, heading, STREET_BACK, radius_m);
-	for (uint32_t i = 3; i < rail_route_count; i++)
+	rail_want_about(app, &base, radius_m);
+	for (uint32_t i = RAIL_ROUTE_FIRST; i < rail_route_count; i++)
 		rail_want(&rail_route[i], false, radius_m);
-	// What fills the view about the spot the car is at or coming to, and about the next.
-	for (uint32_t i = 0; i < 2; i++) {
-		const StreetPhoto *const spot = i == 0 ? &base : &rail_route[0];
-		if (i == 1 && rail_route_count == 0)
-			break;
-		if (i == 1)
-			rail_want(spot, true, radius_m);
-		uint32_t about[STREET_ABOUT_MAX];
-		const uint32_t about_count = street_surround(street_list, street_list_count, spot, radius_m, about,
-			STREET_ABOUT_MAX);
-		for (uint32_t k = 0; k < about_count; k++)
-			if (!rail_bad(app, street_list[about[k]].id))
-				rail_want(&street_list[about[k]], false, radius_m);
+	// What fills the view about the next spot, and the turns off the way on.
+	if (rail_route_count > 0) {
+		rail_want(&rail_route[0], true, radius_m);
+		rail_want_about(app, &rail_route[0], radius_m);
 	}
 	for (uint32_t i = 0; i < rail_route_count && i < 2; i++) {
 		rail_want_turn(app, &rail_route[i], rail_route_heading[i], STREET_LEFT, radius_m);
@@ -725,7 +734,6 @@ static void street_frame(App *app, float seconds)
 	const uint32_t listed = street_loader_list(street_list, &app->street_list_number);
 	if (number != app->street_list_number) {
 		street_list_count = listed;
-		app->rail_bad_count = 0;
 		app->rail_planned = false;
 	}
 
@@ -783,9 +791,12 @@ static void street_frame(App *app, float seconds)
 				app->rail_waited += seconds;
 				app->rail_waits++;
 				app->rail_wait_seconds += seconds;
-				if (app->rail_waited > RAIL_WAIT_SECONDS) {
-					if (app->rail_bad_count < RAIL_BAD_MAX)
-						memcpy(app->rail_bad[app->rail_bad_count++], target.id, STREET_ID_MAX);
+				// One that couldn't be made is given up at once, and one that never comes after a while.
+				if (rail_bad(app, target.id)) {
+					app->rail_waited = 0.0f;
+					app->rail_planned = false;
+				} else if (app->rail_waited > RAIL_WAIT_SECONDS) {
+					memcpy(app->rail_bad[app->rail_bad_count++ % RAIL_BAD_MAX], target.id, STREET_ID_MAX);
 					app->rail_waited = 0.0f;
 					app->rail_planned = false;
 				}

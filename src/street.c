@@ -836,3 +836,60 @@ void street_floor_constants(float daylight, float constants[STREET_PIXEL_CONSTAN
 	constants[9] = 1.0f;
 	constants[10] = FLOOR_GREY;
 }
+
+// A photograph fills the view beside another from this far behind it to that, metres, if it stood within this
+// angle of straight behind and looked within that angle of the same way; and one of another drive counts as
+// this much further back, so that it is taken only where the drive itself has none.
+static const double BEHIND_LEAST_M = 2.5;
+static const double BEHIND_MOST_M = 32.0;
+static const double BEHIND_OFF_MOST = 35.0 * 3.14159265358979323846 / 180.0;
+static const double BEHIND_LOOKS_MOST = 40.0 * 3.14159265358979323846 / 180.0;
+static const double BEHIND_STRANGER_M = 100.0;
+
+bool street_behind(const StreetPhoto *photo, const StreetPhoto *of, double radius_m, double *metres, double *score)
+{
+	if (photo->spherical || of->spherical)
+		return false;
+	const double north_m = (photo->lat - of->lat) * radius_m;
+	if (north_m > BEHIND_MOST_M || north_m < -BEHIND_MOST_M)
+		return false;
+	double bearing;
+	street_way(of, photo, radius_m, &bearing, metres);
+	if (*metres < BEHIND_LEAST_M || *metres > BEHIND_MOST_M)
+		return false;
+	const double looks = street_facing(of);
+	if (fabs(within_turn(bearing - looks - PI)) > BEHIND_OFF_MOST ||
+		fabs(within_turn(street_facing(photo) - looks)) > BEHIND_LOOKS_MOST)
+		return false;
+	const bool same_drive = of->sequence[0] && strcmp(of->sequence, photo->sequence) == 0;
+	*score = *metres + (same_drive ? 0.0 : BEHIND_STRANGER_M);
+	return true;
+}
+
+uint32_t street_behind_choose(const StreetPhoto *photos, uint32_t count, const StreetPhoto *of, double radius_m,
+	uint32_t chosen[STREET_BEHIND_MAX])
+{
+	uint32_t chosen_count = 0;
+	double further = 0.0;
+	while (chosen_count < STREET_BEHIND_MAX) {
+		uint32_t best = count;
+		double best_score = 0.0;
+		double best_m = 0.0;
+		for (uint32_t i = 0; i < count; i++) {
+			double metres = 0.0;
+			double score = 0.0;
+			if (!street_behind(&photos[i], of, radius_m, &metres, &score) || metres < further)
+				continue;
+			if (best == count || score < best_score) {
+				best = i;
+				best_score = score;
+				best_m = metres;
+			}
+		}
+		if (best == count)
+			break;
+		chosen[chosen_count++] = best;
+		further = best_m + STREET_BEHIND_APART_M;
+	}
+	return chosen_count;
+}

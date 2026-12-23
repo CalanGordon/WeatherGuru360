@@ -3371,6 +3371,42 @@ static void check_street(void)
 		check("street: a panorama has nothing about it, as it shows every way itself",
 			street_surround(about, 9, &about[0], radius_m, chosen, STREET_ABOUT_MAX) == 0);
 	}
+	// What fills the view beside a photograph from behind it.
+	{
+		static const double east_north_looks[10][3] = { { 0.0, 0.0, 0.0 }, { 0.0, -4.0, 5.0 }, { 0.0, -9.0, 0.0 },
+			{ 0.0, -13.0, 0.0 }, { 0.0, -21.0, 10.0 }, { 0.0, -40.0, 0.0 }, { 0.0, 6.0, 0.0 }, { -8.0, -8.0, 0.0 },
+			{ 0.0, -10.0, 170.0 }, { 1.0, -30.0, 0.0 } };
+		static StreetPhoto back[10];
+		memset(back, 0, sizeof back);
+		for (uint32_t i = 0; i < 10; i++) {
+			snprintf(back[i].id, sizeof back[i].id, "%u", (unsigned)(i + 1));
+			back[i].lon = east_north_looks[i][0] / radius_m;
+			back[i].lat = east_north_looks[i][1] / radius_m;
+			back[i].taken = 1000 + 100 * (int64_t)i;
+			street_test_looks(&back[i], east_north_looks[i][2]);
+		}
+		double metres = 0.0;
+		double score = 0.0;
+		const bool is_behind = street_behind(&back[2], &back[0], radius_m, &metres, &score);
+		check("street: a photograph taken behind another that looked the same way fills the view beside it; not one "
+			"ahead of it, beside it, too far back, or that looked back",
+			is_behind && fabs(metres - 9.0) < 0.01 && !street_behind(&back[6], &back[0], radius_m, &metres, &score) &&
+			!street_behind(&back[7], &back[0], radius_m, &metres, &score) &&
+			!street_behind(&back[5], &back[0], radius_m, &metres, &score) &&
+			!street_behind(&back[8], &back[0], radius_m, &metres, &score) &&
+			!street_behind(&back[0], &back[0], radius_m, &metres, &score));
+		uint32_t chosen[STREET_BEHIND_MAX];
+		const uint32_t chosen_count = street_behind_choose(back, 10, &back[0], radius_m, chosen);
+		check("street: of those behind, the nearest is taken, and each next from some metres further back",
+			chosen_count == 3 && chosen[0] == 1 && chosen[1] == 3 && chosen[2] == 4);
+		snprintf(back[0].sequence, sizeof back[0].sequence, "drive");
+		snprintf(back[2].sequence, sizeof back[2].sequence, "drive");
+		const uint32_t of_drive = street_behind_choose(back, 10, &back[0], radius_m, chosen);
+		check("street: and one of the same drive before a nearer stranger",
+			of_drive == 3 && chosen[0] == 2 && chosen[1] == 4 && chosen[2] == 9);
+		back[0].spherical = true;
+		check("street: a panorama needs none behind it", street_behind_choose(back, 10, &back[0], radius_m, chosen) == 0);
+	}
 	// The floor under the photographs.
 	{
 		const double lat = 48.2 * pi / 180.0;
