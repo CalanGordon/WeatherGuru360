@@ -3210,6 +3210,24 @@ static size_t street_test_file(uint8_t *out, const float *places, uint32_t float
 	return at;
 }
 
+// Has a photograph's camera look a way along the ground, degrees clockwise from north, level: the rows of
+// its turn are its right, its down and its ahead, each as east, north and up, and the photograph has that
+// turn as an angle about an axis.
+static void street_test_looks(StreetPhoto *photo, double looks)
+{
+	const double c = cos(looks * 3.14159265358979323846 / 180.0);
+	const double s = sin(looks * 3.14159265358979323846 / 180.0);
+	const double angle = acos((c - 1.0) / 2.0);
+	const double by = angle / (2.0 * sin(angle));
+	photo->rotation[0] = (c + 1.0) * by;
+	photo->rotation[1] = -s * by;
+	photo->rotation[2] = s * by;
+	photo->focal = 0.6f;
+	photo->across = 1.0f;
+	photo->down = 1.0f;
+	photo->scale = 1.0f;
+}
+
 static bool sample_sequence(const StreetPhoto *a, const StreetPhoto *b)
 {
 	return a->sequence[0] && strcmp(a->sequence, b->sequence) == 0;
@@ -3246,20 +3264,141 @@ static void check_street(void)
 		if (photo->id[0] && fabs(photo->lat * 180.0 / pi - 48.208) < 0.001 &&
 			fabs(photo->lon * 180.0 / pi - 16.374) < 0.001 &&
 			angle > 0.0 && photo->focal > 0.2f && photo->focal < 2.0f && photo->scale > 0.5f && photo->scale < 2.0f &&
-			photo->taken > 1200000000 && photo->creator[0] && photo->across >= 1.0f && photo->down >= 1.0f &&
-			strncmp(photo->picture_url, "https://", 8) == 0 && strncmp(photo->mesh_url, "https://", 8) == 0)
+			photo->taken > 1200000000 && photo->creator[0] && photo->across >= 1.0f && photo->down >= 1.0f)
 			sound++;
 		if (strcmp(photo->id, "1068009682756880") == 0)
 			sample = i;
 	}
 	printf("street: the sample answer has %u photographs that can be shown, %u of them sound\n", (unsigned)count,
 		(unsigned)sound);
-	check("street: the sample answer's photographs are read, each with a place, a way it looked, a lens and addresses",
+	check("street: the sample answer's photographs are read, each with a place, a way it looked and a lens",
 		count >= 25 && count <= 59 && sound == count && sample < count);
 	check("street: an answer that is cut short or isn't one gives no photographs",
 		json && street_read(json, json_bytes / 2, photos + 60, 4) <= 4 &&
 		street_read("{\"error\":{}}", 12, photos + 60, 4) == 0 &&
 		street_read("", 0, photos + 60, 4) == 0);
+	// Where the files are comes in an answer of its own, asked for by the photographs' names.
+	{
+		static StreetAddresses addresses[64];
+		const uint32_t addressed = json ? street_read_addresses(json, json_bytes, addresses, 64) : 0;
+		bool sound_addresses = addressed > 0;
+		bool has_sample = false;
+		for (uint32_t i = 0; i < addressed; i++) {
+			sound_addresses = sound_addresses && addresses[i].id[0] &&
+				strncmp(addresses[i].picture_url, "https://", 8) == 0 && strncmp(addresses[i].mesh_url, "https://", 8) == 0;
+			has_sample = has_sample || strcmp(addresses[i].id, "1068009682756880") == 0;
+		}
+		printf("street: the sample answer names a picture and a mesh for %u photographs\n", (unsigned)addressed);
+		check("street: an answer's addresses are read, a picture's and a mesh's, for the photographs that have both",
+			sound_addresses && addressed >= 50 && addressed <= 56 && has_sample);
+		const char ids[3][STREET_ID_MAX] = { "1068009682756880", "12ab", "2185371035361404" };
+		char asked_for[STREET_QUERY_MAX];
+		street_addresses_query(asked_for, ids, 3);
+		check("street: files' addresses are asked for by photographs' names, which are digits, with no token",
+			strcmp(asked_for, "https://graph.mapillary.com/images?image_ids=1068009682756880,2185371035361404"
+				"&fields=id,thumb_1024_url,mesh") == 0);
+	}
+	// The list's cells.
+	{
+		const double lat = 48.2081 * pi / 180.0;
+		const double lon = 16.3741 * pi / 180.0;
+		int32_t row = 0;
+		int32_t column = 0;
+		street_cell_near(lat, lon, 0, 0, &row, &column);
+		double box[4];
+		street_cell_box(row, column, box);
+		int32_t east_row = 0;
+		int32_t east_column = 0;
+		street_cell_near(lat, lon, 0, 1, &east_row, &east_column);
+		double east_box[4];
+		street_cell_box(east_row, east_column, east_box);
+		int32_t north_row = 0;
+		int32_t north_column = 0;
+		street_cell_near(lat, lon, 1, 0, &north_row, &north_column);
+		double north_box[4];
+		street_cell_box(north_row, north_column, north_box);
+		const double high_m = (box[2] - box[0]) * radius_m;
+		const double wide_m = (box[3] - box[1]) * radius_m * cos(lat);
+		check("street: a place is in its cell of the list, 200 m a side, and the cells beside and over it start where "
+			"it ends",
+			box[0] <= lat && lat < box[2] && box[1] <= lon && lon < box[3] && fabs(high_m - 200.0) < 0.5 &&
+			fabs(wide_m - 200.0) < 1.0 && east_row == row && fabs(east_box[1] - box[3]) < 1e-12 &&
+			north_row == row + 1 && fabs(north_box[0] - box[2]) < 1e-12 && north_box[1] <= lon && lon < north_box[3]);
+		check("street: a place is no way from its own cell, and as far from another as that cell's nearest edge",
+			street_cell_away(row, column, lat, lon) == 0.0 &&
+			fabs(street_cell_away(east_row, east_column, lat, lon) - (box[3] - lon) * cos(lat) * radius_m) < 0.01 &&
+			street_cell_away(row + 3, column, lat, lon) > 400.0);
+		char cell_query[STREET_QUERY_MAX];
+		street_cell_query(cell_query, row, column);
+		double asked_box[4] = { 0 };
+		const char *const cell_from = strstr(cell_query, "bbox=");
+		check("street: a cell is asked for by its box, the most the server gives, without files' addresses or a token",
+			cell_from && sscanf(cell_from, "bbox=%lf,%lf,%lf,%lf", &asked_box[0], &asked_box[1], &asked_box[2],
+				&asked_box[3]) == 4 && fabs(asked_box[0] - box[1] * 180.0 / pi) < 1e-6 &&
+			fabs(asked_box[3] - box[2] * 180.0 / pi) < 1e-6 && strstr(cell_query, "limit=2000") &&
+			strstr(cell_query, "sequence") && !strstr(cell_query, "thumb") && !strstr(cell_query, "mesh") &&
+			!strstr(cell_query, "access_token"));
+	}
+	// What fills the view about a photograph: the nearest that looked other ways, or a panorama.
+	{
+		static const double east_north_looks[9][3] = { { 0.0, 0.0, 0.0 }, { 3.0, 0.0, 90.0 }, { 0.0, 5.0, 10.0 },
+			{ 0.0, -6.0, 170.0 }, { -7.0, 0.0, 100.0 }, { 8.0, 8.0, 270.0 }, { 0.0, 20.0, 200.0 }, { 0.3, 0.0, 90.0 },
+			{ -2.0, -2.0, 5.0 } };
+		static StreetPhoto about[9];
+		memset(about, 0, sizeof about);
+		for (uint32_t i = 0; i < 9; i++) {
+			snprintf(about[i].id, sizeof about[i].id, "%u", (unsigned)(i + 1));
+			about[i].lon = east_north_looks[i][0] / radius_m;
+			about[i].lat = east_north_looks[i][1] / radius_m;
+			about[i].taken = i == 7 ? 1000 : 1000 + 100 * (int64_t)i;
+			street_test_looks(&about[i], east_north_looks[i][2]);
+		}
+		check("street: a camera made to look a way looks that way",
+			fabs(street_facing(&about[1]) * 180.0 / pi - 90.0) < 1e-6 &&
+			fabs(street_facing(&about[5]) * 180.0 / pi + 90.0) < 1e-6 && fabs(street_facing(&about[0])) < 1e-6);
+		uint32_t chosen[STREET_ABOUT_MAX];
+		const uint32_t chosen_count = street_surround(about, 9, &about[0], radius_m, chosen, STREET_ABOUT_MAX);
+		check("street: about a photograph are the nearest that looked other ways than it and than one another, "
+			"none of them its mate, none further than a few metres",
+			chosen_count == 3 && chosen[0] == 1 && chosen[1] == 3 && chosen[2] == 5);
+		check("street: and no more of them than asked for",
+			street_surround(about, 9, &about[0], radius_m, chosen, 2) == 2 && chosen[0] == 1 && chosen[1] == 3);
+		about[3].spherical = true;
+		const uint32_t with_panorama = street_surround(about, 9, &about[0], radius_m, chosen, STREET_ABOUT_MAX);
+		check("street: a panorama about it shows every way, so nothing further off is taken with it",
+			with_panorama == 2 && chosen[0] == 1 && chosen[1] == 3);
+		about[0].spherical = true;
+		check("street: a panorama has nothing about it, as it shows every way itself",
+			street_surround(about, 9, &about[0], radius_m, chosen, STREET_ABOUT_MAX) == 0);
+	}
+	// The floor under the photographs.
+	{
+		const double lat = 48.2 * pi / 180.0;
+		const double lon = 16.37 * pi / 180.0;
+		const double up[3] = { cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon) };
+		static float floor_vertices[STREET_FLOOR_VERTICES * STREET_VERTEX_FLOATS];
+		static uint16_t floor_indices[STREET_FLOOR_INDICES];
+		double origin[3];
+		street_floor_make(up, 171.0f, radius_m, floor_vertices, floor_indices, origin);
+		const double lifted = sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
+		bool level = true;
+		bool ringed = true;
+		for (uint32_t i = 0; i < STREET_FLOOR_VERTICES; i++) {
+			const float *const v = &floor_vertices[i * STREET_VERTEX_FLOATS];
+			const double out_m = sqrt((double)v[0] * v[0] + (double)v[1] * v[1] + (double)v[2] * v[2]) * radius_m;
+			const double risen_m = ((double)v[0] * up[0] + (double)v[1] * up[1] + (double)v[2] * up[2]) * radius_m;
+			level = level && fabs(risen_m) < 0.01 && v[5] == 1.0f;
+			ringed = ringed && fabs(out_m - (i == 0 ? 0.0 : i <= 16 ? 30.0 : 400.0)) < 0.05;
+		}
+		bool cornered = true;
+		for (uint32_t i = 0; i < STREET_FLOOR_INDICES; i++)
+			cornered = cornered && floor_indices[i] < STREET_FLOOR_VERTICES;
+		float plain[STREET_PIXEL_CONSTANTS];
+		street_floor_constants(0.5f, plain);
+		check("street: the floor is a level disc about its place, at the height asked for, out to 400 m, painted plain",
+			fabs((lifted - 1.0) * radius_m - 171.0) < 0.01 && level && ringed && cornered && plain[9] == 1.0f &&
+			plain[8] == 1.0f && plain[5] == 0.5f && plain[10] > 0.05f && plain[10] < 0.5f);
+	}
 	if (sample >= count) {
 		free(json);
 		return;
@@ -3479,6 +3618,9 @@ static void check_street(void)
 				check("street: before the crossroads there is no turn yet, only the way ahead",
 					!street_next(cross, 6, &cross[0], 0.0, STREET_LEFT, radius_m, &to, &way) &&
 					street_next(cross, 6, &cross[0], 0.0, STREET_AHEAD, radius_m, &to, &way) && to == 1);
+				check("street: a car that goes fast passes the nearest photograph over for one further on",
+					street_next_from(cross, 6, &cross[0], 0.0, STREET_AHEAD, radius_m, 10.0, &to, &way) && to == 2 &&
+					!street_next_from(cross, 6, &cross[0], 0.0, STREET_AHEAD, radius_m, 20.0, &to, &way));
 				const bool round = street_next(cross, 6, &cross[2], 0.0, STREET_BACK, radius_m, &to, &way);
 				check("street: at the street's end there is nothing ahead, and the way back is the photograph before",
 					!street_next(cross, 6, &cross[2], 0.0, STREET_AHEAD, radius_m, &to, &way) && round && to == 1);

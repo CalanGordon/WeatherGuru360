@@ -479,10 +479,13 @@ bool http_fetch_quick(CURL *curl, const char *url, uint32_t timeout_seconds, Htt
 	return fetch(curl, url, timeout_seconds, true, answer, NULL);
 }
 
-static bool fetch_packed(CURL *curl, const char *url, uint32_t timeout_seconds, bool quick, HttpAnswer *answer)
+static bool fetch_packed(CURL *curl, const char *url, uint32_t timeout_seconds, bool quick, HttpAnswer *answer,
+	const char *header)
 {
 	// libcurl is built without zlib, so the header is this app's own and so is the unpacking.
-	struct curl_slist *const headers = curl_slist_append(NULL, "Accept-Encoding: gzip");
+	struct curl_slist *headers = curl_slist_append(NULL, "Accept-Encoding: gzip");
+	struct curl_slist *const both = header && headers ? curl_slist_append(headers, header) : NULL;
+	headers = both ? both : headers;
 	const bool fetched = fetch(curl, url, timeout_seconds, quick, answer, headers);
 	curl_slist_free_all(headers);
 	if (!fetched || !gzip_is(answer->bytes, answer->size_bytes))
@@ -504,12 +507,18 @@ static bool fetch_packed(CURL *curl, const char *url, uint32_t timeout_seconds, 
 
 bool http_fetch_packed(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer)
 {
-	return fetch_packed(curl, url, timeout_seconds, false, answer);
+	return fetch_packed(curl, url, timeout_seconds, false, answer, NULL);
 }
 
 bool http_fetch_quick_packed(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer)
 {
-	return fetch_packed(curl, url, timeout_seconds, true, answer);
+	return fetch_packed(curl, url, timeout_seconds, true, answer, NULL);
+}
+
+bool http_fetch_as_packed(CURL *curl, const char *url, const char *header, uint32_t timeout_seconds,
+	HttpAnswer *answer)
+{
+	return fetch_packed(curl, url, timeout_seconds, false, answer, header);
 }
 
 bool http_fetch_as(CURL *curl, const char *url, const char *header, uint32_t timeout_seconds, HttpAnswer *answer)

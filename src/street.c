@@ -25,6 +25,16 @@ enum { GROUND_SAMPLES_LEAST = 8 };
 static const double SAME_SPOT_M = 1.0;
 static const double SAME_WAY = 0.94;
 static const int64_t ONE_VISIT_S = 86400;
+// The list's cells are measured on a sphere of the Earth's own radius, whatever sphere the app draws.
+static const double EARTH_RADIUS_M = 6378137.0;
+// The photographs about one that fill the view were taken within this of it, metres, and each looked at
+// least this far from the way the others did.
+static const double SURROUND_M = 14.0;
+static const double SURROUND_APART = 40.0 * 3.14159265358979323846 / 180.0;
+// The floor's rings, metres from its middle, and its grey.
+static const double FLOOR_INNER_M = 30.0;
+static const double FLOOR_OUTER_M = 400.0;
+static const float FLOOR_GREY = 0.2f;
 
 void street_query(char query[STREET_QUERY_MAX], double lat, double lon, double reach_m)
 {
@@ -54,6 +64,68 @@ static bool numbers(Json array, double *values, uint32_t count)
 	return true;
 }
 
+// A photograph of an answer: all the server says of it but where its files are. False if it has no place, no
+// way it looked, or a lens the shader doesn't know.
+static bool read_photo(Json element, StreetPhoto *photo)
+{
+	memset(photo, 0, sizeof *photo);
+	Json value;
+	Json inner;
+	char kind[24];
+	if (!json_member(element, "id", &value) || !json_string(value, photo->id, sizeof photo->id))
+		return false;
+	if (!json_member(element, "camera_type", &value) || !json_string(value, kind, sizeof kind))
+		return false;
+	photo->spherical = strcmp(kind, "spherical") == 0 || strcmp(kind, "equirectangular") == 0;
+	// A fisheye's picture is bent as neither of the two the shader knows.
+	if (!photo->spherical && strcmp(kind, "perspective") != 0 && strcmp(kind, "brown") != 0)
+		return false;
+	double place[2];
+	if (!json_member(element, "computed_geometry", &value) || !json_member(value, "coordinates", &inner) ||
+		!numbers(inner, place, 2))
+		return false;
+	photo->lon = place[0] * PI / 180.0;
+	photo->lat = place[1] * PI / 180.0;
+	// A photograph Mapillary could place among the others has a way it looked; one it couldn't has none.
+	if (!json_member(element, "computed_rotation", &value) || !numbers(value, photo->rotation, 3))
+		return false;
+	if (photo->rotation[0] == 0.0 && photo->rotation[1] == 0.0 && photo->rotation[2] == 0.0)
+		return false;
+	double lens[3] = { 0.5, 0.0, 0.0 };
+	if (!photo->spherical && (!json_member(element, "camera_parameters", &value) || !numbers(value, lens, 3)))
+		return false;
+	if (!(lens[0] > 0.05 && lens[0] < 20.0))
+		return false;
+	photo->focal = (float)lens[0];
+	photo->k1 = (float)lens[1];
+	photo->k2 = (float)lens[2];
+	double number = 1.0;
+	photo->scale = json_member(element, "atomic_scale", &value) && json_number(value, &number) && number > 0.01 &&
+		number < 100.0 ? (float)number : 1.0f;
+	double width = 1.0;
+	double height = 1.0;
+	if (json_member(element, "width", &value))
+		(void)json_number(value, &width);
+	if (json_member(element, "height", &value))
+		(void)json_number(value, &height);
+	if (!(width >= 1.0) || !(height >= 1.0))
+		width = height = 1.0;
+	const double longer = width > height ? width : height;
+	photo->across = (float)(longer / width);
+	photo->down = (float)(longer / height);
+	if (json_member(element, "captured_at", &value) && json_number(value, &number))
+		photo->taken = (int64_t)(number / 1000.0);
+	if (json_member(element, "creator", &value) && json_member(value, "username", &inner))
+		(void)json_string(inner, photo->creator, sizeof photo->creator);
+	if (json_member(element, "sequence", &value))
+		(void)json_string(value, photo->sequence, sizeof photo->sequence);
+	// The name goes on the screen in xsdk's font and into no address: what isn't plain ASCII is a ?.
+	for (char *c = photo->creator; *c; c++)
+		if (*c < 0x20 || *c > 0x7E || *c == '\\' || *c == '%')
+			*c = '?';
+	return true;
+}
+
 uint32_t street_read(const char *json, size_t size_bytes, StreetPhoto *photos, uint32_t room)
 {
 	const Json answer = json_text(json, size_bytes);
@@ -65,73 +137,107 @@ uint32_t street_read(const char *json, size_t size_bytes, StreetPhoto *photos, u
 	do {
 		if (count >= room)
 			break;
-		StreetPhoto *const photo = &photos[count];
-		memset(photo, 0, sizeof *photo);
-		Json value;
-		Json inner;
-		char kind[24];
-		if (!json_member(element, "id", &value) || !json_string(value, photo->id, sizeof photo->id))
-			continue;
-		if (!json_member(element, "camera_type", &value) || !json_string(value, kind, sizeof kind))
-			continue;
-		photo->spherical = strcmp(kind, "spherical") == 0 || strcmp(kind, "equirectangular") == 0;
-		// A fisheye's picture is bent as neither of the two the shader knows.
-		if (!photo->spherical && strcmp(kind, "perspective") != 0 && strcmp(kind, "brown") != 0)
-			continue;
-		double place[2];
-		if (!json_member(element, "computed_geometry", &value) || !json_member(value, "coordinates", &inner) ||
-			!numbers(inner, place, 2))
-			continue;
-		photo->lon = place[0] * PI / 180.0;
-		photo->lat = place[1] * PI / 180.0;
-		// A photograph Mapillary could place among the others has a way it looked; one it couldn't has none.
-		if (!json_member(element, "computed_rotation", &value) || !numbers(value, photo->rotation, 3))
-			continue;
-		if (photo->rotation[0] == 0.0 && photo->rotation[1] == 0.0 && photo->rotation[2] == 0.0)
-			continue;
-		double lens[3] = { 0.5, 0.0, 0.0 };
-		if (!photo->spherical && (!json_member(element, "camera_parameters", &value) || !numbers(value, lens, 3)))
-			continue;
-		if (!(lens[0] > 0.05 && lens[0] < 20.0))
-			continue;
-		photo->focal = (float)lens[0];
-		photo->k1 = (float)lens[1];
-		photo->k2 = (float)lens[2];
-		double number = 1.0;
-		photo->scale = json_member(element, "atomic_scale", &value) && json_number(value, &number) && number > 0.01 &&
-			number < 100.0 ? (float)number : 1.0f;
-		double width = 1.0;
-		double height = 1.0;
-		if (json_member(element, "width", &value))
-			(void)json_number(value, &width);
-		if (json_member(element, "height", &value))
-			(void)json_number(value, &height);
-		if (!(width >= 1.0) || !(height >= 1.0))
-			width = height = 1.0;
-		const double longer = width > height ? width : height;
-		photo->across = (float)(longer / width);
-		photo->down = (float)(longer / height);
-		if (json_member(element, "captured_at", &value) && json_number(value, &number))
-			photo->taken = (int64_t)(number / 1000.0);
-		if (json_member(element, "creator", &value) && json_member(value, "username", &inner))
-			(void)json_string(inner, photo->creator, sizeof photo->creator);
-		if (json_member(element, "sequence", &value))
-			(void)json_string(value, photo->sequence, sizeof photo->sequence);
-		// The name goes on the screen in xsdk's font and into no address: what isn't plain ASCII is a ?.
-		for (char *c = photo->creator; *c; c++)
-			if (*c < 0x20 || *c > 0x7E || *c == '\\' || *c == '%')
-				*c = '?';
-		if (!json_member(element, "thumb_1024_url", &value) ||
-			!json_string(value, photo->picture_url, sizeof photo->picture_url))
-			continue;
-		if (!json_member(element, "mesh", &value) || !json_member(value, "url", &inner) ||
-			!json_string(inner, photo->mesh_url, sizeof photo->mesh_url))
-			continue;
-		if (strncmp(photo->picture_url, "https://", 8) != 0 || strncmp(photo->mesh_url, "https://", 8) != 0)
-			continue;
-		count++;
+		count += read_photo(element, &photos[count]) ? 1u : 0u;
 	} while (json_next(&element));
 	return count;
+}
+
+static bool read_addresses(Json element, StreetAddresses *addresses)
+{
+	memset(addresses, 0, sizeof *addresses);
+	Json value;
+	Json inner;
+	if (!json_member(element, "id", &value) || !json_string(value, addresses->id, sizeof addresses->id))
+		return false;
+	if (!json_member(element, "thumb_1024_url", &value) ||
+		!json_string(value, addresses->picture_url, sizeof addresses->picture_url))
+		return false;
+	if (!json_member(element, "mesh", &value) || !json_member(value, "url", &inner) ||
+		!json_string(inner, addresses->mesh_url, sizeof addresses->mesh_url))
+		return false;
+	return strncmp(addresses->picture_url, "https://", 8) == 0 && strncmp(addresses->mesh_url, "https://", 8) == 0;
+}
+
+uint32_t street_read_addresses(const char *json, size_t size_bytes, StreetAddresses *addresses, uint32_t room)
+{
+	const Json answer = json_text(json, size_bytes);
+	Json data;
+	Json element;
+	if (!json_member(answer, "data", &data) || !json_first(data, &element))
+		return 0;
+	uint32_t count = 0;
+	do {
+		if (count >= room)
+			break;
+		count += read_addresses(element, &addresses[count]) ? 1u : 0u;
+	} while (json_next(&element));
+	return count;
+}
+
+// A cell's height as an angle, and its width as one, which is the more the nearer its row is to a pole.
+static double cell_step(void)
+{
+	return STREET_CELL_M / EARTH_RADIUS_M;
+}
+
+static double cell_across(int32_t row)
+{
+	const double cos_lat = cos(((double)row + 0.5) * cell_step());
+	return cell_step() / (cos_lat > 0.05 ? cos_lat : 0.05);
+}
+
+void street_cell_near(double lat, double lon, int32_t rows_off, int32_t columns_off, int32_t *row, int32_t *column)
+{
+	*row = (int32_t)floor(lat / cell_step()) + rows_off;
+	*column = (int32_t)floor(lon / cell_across(*row)) + columns_off;
+}
+
+void street_cell_box(int32_t row, int32_t column, double box[4])
+{
+	box[0] = (double)row * cell_step();
+	box[1] = (double)column * cell_across(row);
+	box[2] = ((double)row + 1.0) * cell_step();
+	box[3] = ((double)column + 1.0) * cell_across(row);
+}
+
+double street_cell_away(int32_t row, int32_t column, double lat, double lon)
+{
+	double box[4];
+	street_cell_box(row, column, box);
+	const double north = (lat - fmin(fmax(lat, box[0]), box[2])) * EARTH_RADIUS_M;
+	const double east = (lon - fmin(fmax(lon, box[1]), box[3])) * cos(lat) * EARTH_RADIUS_M;
+	return sqrt(north * north + east * east);
+}
+
+void street_cell_query(char query[STREET_QUERY_MAX], int32_t row, int32_t column)
+{
+	const double degrees = 180.0 / PI;
+	double box[4];
+	street_cell_box(row, column, box);
+	(void)snprintf(query, STREET_QUERY_MAX, "https://graph.mapillary.com/images?bbox=%.7f,%.7f,%.7f,%.7f&limit=%d"
+		"&fields=id,camera_type,camera_parameters,computed_geometry,computed_rotation,atomic_scale,captured_at,"
+		"creator,sequence,width,height", box[1] * degrees, box[0] * degrees, box[3] * degrees, box[2] * degrees,
+		(int)STREET_CELL_ASKED_MAX);
+}
+
+void street_addresses_query(char query[STREET_QUERY_MAX], const char ids[][STREET_ID_MAX], uint32_t count)
+{
+	static const char START[] = "https://graph.mapillary.com/images?image_ids=";
+	static const char END[] = "&fields=id,thumb_1024_url,mesh";
+	memcpy(query, START, sizeof START);
+	size_t length = sizeof START - 1;
+	uint32_t named = 0;
+	for (uint32_t i = 0; i < count && named < STREET_ADDRESSES_ASKED_MAX; i++) {
+		// A photograph's name is digits, and nothing else goes into an address.
+		const size_t digits = strspn(ids[i], "0123456789");
+		if (digits == 0 || ids[i][digits] != 0 || length + digits + 1 + sizeof END > STREET_QUERY_MAX)
+			continue;
+		if (named++ > 0)
+			query[length++] = ',';
+		memcpy(query + length, ids[i], digits);
+		length += digits;
+	}
+	memcpy(query + length, END, sizeof END);
 }
 
 // The world's axes into the camera's, from an angle about an axis: its rows are the camera's right, down and
@@ -507,6 +613,10 @@ void street_way(const StreetPhoto *from, const StreetPhoto *to, double radius_m,
 
 bool street_mates(const StreetPhoto *a, const StreetPhoto *b, double radius_m)
 {
+	// Most photographs are nowhere near one another, which a latitude says.
+	const double north_m = (a->lat - b->lat) * radius_m;
+	if (north_m > MATES_M || north_m < -MATES_M)
+		return false;
 	double bearing;
 	double metres;
 	street_way(a, b, radius_m, &bearing, &metres);
@@ -517,19 +627,33 @@ bool street_mates(const StreetPhoto *a, const StreetPhoto *b, double radius_m)
 bool street_next(const StreetPhoto *photos, uint32_t count, const StreetPhoto *from, double heading, int turn,
 	double radius_m, uint32_t *next, double *heading_after)
 {
+	return street_next_from(photos, count, from, heading, turn, radius_m, HOP_LEAST_M, next, heading_after);
+}
+
+bool street_next_from(const StreetPhoto *photos, uint32_t count, const StreetPhoto *from, double heading, int turn,
+	double radius_m, double least_m, uint32_t *next, double *heading_after)
+{
 	const double asked = heading + (turn == STREET_LEFT ? -TURN_ASKED : turn == STREET_RIGHT ? TURN_ASKED :
 		turn == STREET_BACK ? PI : 0.0);
 	const double off_most = turn == STREET_AHEAD ? OFF_AHEAD_MOST : OFF_TURN_MOST;
 	bool found = false;
 	double best = 0.0;
+	const double cos_lat = cos(from->lat);
 	for (uint32_t i = 0; i < count; i++) {
 		const StreetPhoto *const to = &photos[i];
+		// Most are nowhere near: those are passed over before any angle is worked out.
+		const double north_m = (to->lat - from->lat) * radius_m;
+		if (north_m > HOP_MOST_M || north_m < -HOP_MOST_M)
+			continue;
+		const double east_m = (to->lon - from->lon) * cos_lat * radius_m;
+		if (east_m > HOP_MOST_M || east_m < -HOP_MOST_M)
+			continue;
 		if (strcmp(to->id, from->id) == 0)
 			continue;
 		double bearing;
 		double metres;
 		street_way(from, to, radius_m, &bearing, &metres);
-		if (metres < HOP_LEAST_M || metres > HOP_MOST_M)
+		if (metres < least_m || metres > HOP_MOST_M)
 			continue;
 		const double off = fabs(within_turn(bearing - asked));
 		if (off > off_most)
@@ -570,7 +694,16 @@ bool street_enter(const StreetPhoto *photos, uint32_t count, const double toward
 {
 	bool found = false;
 	double best = 0.0;
+	const double lat = asin(fmin(fmax(towards[1], -1.0), 1.0));
+	const double lon = atan2(towards[0], towards[2]);
+	const double cos_lat = cos(lat);
 	for (uint32_t i = 0; i < count; i++) {
+		const double north_m = (photos[i].lat - lat) * radius_m;
+		if (north_m > reach_m || north_m < -reach_m)
+			continue;
+		const double east_m = (photos[i].lon - lon) * cos_lat * radius_m;
+		if (east_m > reach_m || east_m < -reach_m)
+			continue;
 		const double away = street_away(&photos[i], towards, radius_m);
 		if (away > reach_m)
 			continue;
@@ -586,4 +719,120 @@ bool street_enter(const StreetPhoto *photos, uint32_t count, const double toward
 		}
 	}
 	return found;
+}
+
+uint32_t street_surround(const StreetPhoto *photos, uint32_t count, const StreetPhoto *at, double radius_m,
+	uint32_t *chosen, uint32_t most)
+{
+	if (at->spherical)
+		return 0;
+	most = most < STREET_ABOUT_MAX ? most : STREET_ABOUT_MAX;
+	enum { NEAR_MAX = 96 };
+	uint32_t close_by[NEAR_MAX];
+	double away[NEAR_MAX];
+	double facing[NEAR_MAX];
+	bool taken[NEAR_MAX];
+	uint32_t near_count = 0;
+	const double cos_lat = cos(at->lat);
+	for (uint32_t i = 0; i < count && near_count < NEAR_MAX; i++) {
+		const StreetPhoto *const one = &photos[i];
+		const double north_m = (one->lat - at->lat) * radius_m;
+		if (north_m > SURROUND_M || north_m < -SURROUND_M)
+			continue;
+		const double east_m = (one->lon - at->lon) * cos_lat * radius_m;
+		if (east_m > SURROUND_M || east_m < -SURROUND_M)
+			continue;
+		const double metres = sqrt(north_m * north_m + east_m * east_m);
+		if (metres > SURROUND_M || strcmp(one->id, at->id) == 0 || street_mates(at, one, radius_m))
+			continue;
+		close_by[near_count] = i;
+		away[near_count] = metres;
+		facing[near_count] = one->spherical ? 0.0 : street_facing(one);
+		taken[near_count] = false;
+		near_count++;
+	}
+	const double own = street_facing(at);
+	double ways[STREET_ABOUT_MAX];
+	uint32_t chosen_count = 0;
+	while (chosen_count < most) {
+		uint32_t best = near_count;
+		for (uint32_t k = 0; k < near_count; k++) {
+			if (taken[k] || (best < near_count && away[k] >= away[best]))
+				continue;
+			// One that looked another way than the photograph itself and than those chosen already.
+			bool fresh = true;
+			if (!photos[close_by[k]].spherical) {
+				fresh = fabs(within_turn(facing[k] - own)) >= SURROUND_APART;
+				for (uint32_t c = 0; c < chosen_count && fresh; c++)
+					fresh = fabs(within_turn(facing[k] - ways[c])) >= SURROUND_APART;
+			}
+			if (fresh)
+				best = k;
+		}
+		if (best == near_count)
+			break;
+		taken[best] = true;
+		chosen[chosen_count] = close_by[best];
+		ways[chosen_count] = facing[best];
+		chosen_count++;
+		// A panorama shows every way there is.
+		if (photos[close_by[best]].spherical)
+			break;
+	}
+	return chosen_count;
+}
+
+void street_floor_make(const double towards[3], float ground_m, double radius_m,
+	float vertices[STREET_FLOOR_VERTICES * STREET_VERTEX_FLOATS], uint16_t indices[STREET_FLOOR_INDICES],
+	double origin[3])
+{
+	enum { AROUND = (STREET_FLOOR_VERTICES - 1) / 2 };
+	_Static_assert(AROUND * 2 + 1 == STREET_FLOOR_VERTICES && AROUND * 9 == STREET_FLOOR_INDICES,
+		"the floor is a middle and two rings");
+	double east[3];
+	double north[3];
+	double up[3];
+	place_axes(asin(fmin(fmax(towards[1], -1.0), 1.0)), atan2(towards[0], towards[2]), east, north, up);
+	const double lift = 1.0 + (double)ground_m / radius_m;
+	for (int axis = 0; axis < 3; axis++)
+		origin[axis] = up[axis] * lift;
+	memset(vertices, 0, STREET_FLOOR_VERTICES * STREET_VERTEX_FLOATS * sizeof *vertices);
+	for (uint32_t i = 0; i < STREET_FLOOR_VERTICES; i++) {
+		float *const out = &vertices[i * STREET_VERTEX_FLOATS];
+		// Ahead of a lens, whatever the lens: street.frag divides by this.
+		out[5] = 1.0f;
+		if (i == 0)
+			continue;
+		const double angle = 2.0 * PI * (double)((i - 1) % AROUND) / (double)AROUND;
+		const double reach = (i - 1 < AROUND ? FLOOR_INNER_M : FLOOR_OUTER_M) / radius_m;
+		for (int axis = 0; axis < 3; axis++)
+			out[axis] = (float)((east[axis] * sin(angle) + north[axis] * cos(angle)) * reach);
+	}
+	uint32_t count = 0;
+	for (uint32_t i = 0; i < AROUND; i++) {
+		const uint16_t inner = (uint16_t)(1 + i);
+		const uint16_t inner_next = (uint16_t)(1 + (i + 1) % AROUND);
+		const uint16_t outer = (uint16_t)(inner + AROUND);
+		const uint16_t outer_next = (uint16_t)(inner_next + AROUND);
+		indices[count++] = 0;
+		indices[count++] = inner;
+		indices[count++] = inner_next;
+		indices[count++] = inner;
+		indices[count++] = outer;
+		indices[count++] = outer_next;
+		indices[count++] = inner;
+		indices[count++] = outer_next;
+		indices[count++] = inner_next;
+	}
+}
+
+void street_floor_constants(float daylight, float constants[STREET_PIXEL_CONSTANTS])
+{
+	memset(constants, 0, STREET_PIXEL_CONSTANTS * sizeof *constants);
+	constants[0] = constants[1] = 1.0f;
+	constants[5] = daylight;
+	constants[6] = constants[7] = 1.0f;
+	constants[8] = 1.0f;
+	constants[9] = 1.0f;
+	constants[10] = FLOOR_GREY;
 }

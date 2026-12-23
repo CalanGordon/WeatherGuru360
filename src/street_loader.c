@@ -16,24 +16,44 @@
 
 enum {
 	// What has arrived and not yet been taken, 600 KB each.
-	DONE_MAX = 3,
+	DONE_MAX = 4,
 	FETCH_TIMEOUT_S = 20,
-	IDLE_MS = 50,
+	LIST_TIMEOUT_S = 45,
+	IDLE_MS = 30,
 	STOP_WAIT_MS = 3000,
-	// A place's photographs that couldn't be asked for are asked for again after this long.
+	// A cell of the list that couldn't be asked for is asked for again after this long, and one whose
+	// photographs there was no room for after that long.
 	RETRY_S = 8,
+	RETRY_FULL_S = 120,
 	FAILURES_LOGGED = 10,
+	ANSWERS_LOGGED = 6,
 	HEADER_MAX = STREET_TOKEN_MAX + 32,
-	// The hardware thread it runs on (src/threads.h).
-	THREAD = 3,
+	// The threads that make photographs ready, which run on the first hardware threads off the drawing thread's
+	// core (src/threads.h), and the one the list's thread runs on.
+	MAKERS = 3,
+	LIST_THREAD = 3,
+	THREADS = MAKERS + 1,
+	// The list's cells are looked for this many each way about a place, and so many are remembered.
+	CELLS_EACH_WAY = 2,
+	CELLS_MAX = 48,
+	// Photographs whose files' addresses are known, and those that couldn't be made, which aren't tried again.
+	KNOWN_MAX = 64,
+	BAD_MAX = 64,
 };
 
-// A place's photographs are asked for within this of it, metres; again once the place wanted is this far from
-// the one asked about.
-static const double ASK_REACH_M = 40.0;
-static const double ASK_AGAIN_M = 10.0;
+// The list holds the photographs of the cells within this of the place wanted, metres, and forgets those of
+// cells further than that when it needs the room.
+static const double LIST_REACH_M = 300.0;
+static const double KEEP_REACH_M = 550.0;
 
 static const char TOKEN_PATH[] = "game:/mapillary.token";
+
+typedef struct {
+	int32_t row;
+	int32_t column;
+	bool answered;
+	time_t retry_at;
+} Cell;
 
 // Everything below is under the lock, which is never destroyed (xsdk:docs/PITFALLS.md, "A mutex locked after it's
 // freed").
@@ -45,24 +65,33 @@ static struct {
 	double lon;
 	bool squashed;
 	double radius_m;
-	char held[STREET_SHOWN_MAX][STREET_ID_MAX];
-	uint32_t held_count;
+	StreetPhoto photos[STREET_SHOWN_MAX];
+	uint32_t count;
 } want;
 static StreetLoaded done[DONE_MAX];
 static uint32_t done_count;
 static StreetLoaderCounts totals;
-static bool started;
-static bool ended;
-static pthread_t thread;
-
-// The thread's own: the last answer's photographs, and which of them couldn't be made.
-static StreetPhoto listed[STREET_ASKED_MAX];
-static bool unmade[STREET_ASKED_MAX];
-static uint32_t listed_count;
-// The last answer's photographs again, under the lock, for the app, and how many answers there have been.
-static StreetPhoto published[STREET_ASKED_MAX];
-static uint32_t published_count;
-static uint32_t published_number;
+// The list: the photographs of the cells answered, each with its cell, their latitudes the app's sphere's.
+static StreetPhoto store[STREET_KNOWN_MAX];
+static int32_t store_row[STREET_KNOWN_MAX];
+static int32_t store_column[STREET_KNOWN_MAX];
+static uint32_t store_count;
+static uint32_t store_number;
+static bool store_squashed;
+static Cell cells[CELLS_MAX];
+static uint32_t cell_count;
+// Where photographs' files are, the last asked for over the first; the photographs each maker is asking that
+// of, and the one it is making; and those that couldn't be made.
+static StreetAddresses known[KNOWN_MAX];
+static uint32_t known_next;
+static char asking[MAKERS][STREET_ADDRESSES_ASKED_MAX][STREET_ID_MAX];
+static uint32_t asking_count[MAKERS];
+static char making[MAKERS][STREET_ID_MAX];
+static char bad[BAD_MAX][STREET_ID_MAX];
+static uint32_t bad_count;
+static uint32_t started_count;
+static uint32_t ended_count;
+static pthread_t threads[THREADS];
 
 bool street_loader_token(char found[STREET_TOKEN_MAX])
 {
@@ -107,53 +136,287 @@ static void trouble(const char *what, const HttpAnswer *answer)
 			answer && answer->error[0] ? answer->error : "-", failed == FAILURES_LOGGED ? " (no more of these are logged)" : "");
 }
 
-// Asks which photographs a place has. The answer's latitudes become the app's sphere's.
-static bool ask(CURL *curl, double lat, double lon, bool squashed)
+static void idle(void)
+{
+	nanosleep(&(struct timespec){ .tv_nsec = IDLE_MS * 1000 * 1000 }, NULL);
+}
+
+// The header the server knows the user by. The caller wipes it after its use.
+static void header_of(char header[HEADER_MAX])
+{
+	pthread_mutex_lock(&lock);
+	(void)snprintf(header, HEADER_MAX, "Authorization: OAuth %s", token);
+	pthread_mutex_unlock(&lock);
+}
+
+// These four with the lock held.
+static bool is_bad(const char *id)
+{
+	const uint32_t count = bad_count < BAD_MAX ? bad_count : BAD_MAX;
+	for (uint32_t i = 0; i < count; i++)
+		if (strcmp(bad[i], id) == 0)
+			return true;
+	return false;
+}
+
+static void mark_bad(const char *id)
+{
+	if (!is_bad(id))
+		(void)snprintf(bad[bad_count++ % BAD_MAX], STREET_ID_MAX, "%s", id);
+}
+
+static const StreetAddresses *addresses_of(const char *id)
+{
+	for (uint32_t i = 0; i < KNOWN_MAX; i++)
+		if (known[i].id[0] && strcmp(known[i].id, id) == 0)
+			return &known[i];
+	return NULL;
+}
+
+// Whether a photograph is on its way already: waiting for the app, being made, or having its files' addresses
+// asked for.
+static bool busy_with(const char *id)
+{
+	for (uint32_t i = 0; i < done_count; i++)
+		if (strcmp(done[i].photo.id, id) == 0)
+			return true;
+	for (uint32_t worker = 0; worker < MAKERS; worker++) {
+		if (strcmp(making[worker], id) == 0)
+			return true;
+		for (uint32_t i = 0; i < asking_count[worker]; i++)
+			if (strcmp(asking[worker][i], id) == 0)
+				return true;
+	}
+	return false;
+}
+
+static Cell *cell_of(int32_t row, int32_t column)
+{
+	for (uint32_t i = 0; i < cell_count; i++)
+		if (cells[i].row == row && cells[i].column == column)
+			return &cells[i];
+	return NULL;
+}
+
+// Forgets the cells further than `reach_m` from a place, and their photographs. With the lock held.
+static void forget_far(double lat, double lon, double reach_m)
+{
+	uint32_t kept = 0;
+	int32_t row = 0;
+	int32_t column = 0;
+	bool far = false;
+	for (uint32_t i = 0; i < store_count; i++) {
+		// A cell's photographs lie together in the list, so most ask what the one before asked.
+		if (i == 0 || store_row[i] != row || store_column[i] != column) {
+			row = store_row[i];
+			column = store_column[i];
+			far = street_cell_away(row, column, lat, lon) > reach_m;
+		}
+		if (far)
+			continue;
+		if (kept != i) {
+			store[kept] = store[i];
+			store_row[kept] = row;
+			store_column[kept] = column;
+		}
+		kept++;
+	}
+	store_count = kept;
+	uint32_t cells_kept = 0;
+	for (uint32_t i = 0; i < cell_count; i++)
+		if (street_cell_away(cells[i].row, cells[i].column, lat, lon) <= reach_m)
+			cells[cells_kept++] = cells[i];
+	cell_count = cells_kept;
+}
+
+// Asks which photographs a cell of the list has, and adds them to it. Their latitudes become the app's sphere's.
+static void ask_cell(CURL *curl, int32_t row, int32_t column, double lat, double lon, bool squashed,
+	StreetPhoto *answered)
 {
 	char query[STREET_QUERY_MAX];
-	street_query(query, lat, lon, ASK_REACH_M);
+	street_cell_query(query, row, column);
 	char header[HEADER_MAX];
+	header_of(header);
 	pthread_mutex_lock(&lock);
-	(void)snprintf(header, sizeof header, "Authorization: OAuth %s", token);
 	totals.asked++;
 	pthread_mutex_unlock(&lock);
+	HttpAnswer answer;
+	const bool fetched = http_fetch_as_packed(curl, query, header, LIST_TIMEOUT_S, &answer);
+	memset(header, 0, sizeof header);
+	uint32_t count = 0;
+	if (fetched) {
+		count = street_read((const char *)answer.bytes, answer.size_bytes, answered, STREET_CELL_ASKED_MAX);
+		for (uint32_t i = 0; squashed && i < count; i++)
+			answered[i].lat = earth_sphere_latitude(answered[i].lat);
+	} else {
+		trouble("a place's photographs couldn't be asked for", &answer);
+	}
+	free(answer.bytes);
+
+	pthread_mutex_lock(&lock);
+	// The app's sphere changed while the server thought: the answer is of the old one.
+	if (store_squashed != squashed) {
+		pthread_mutex_unlock(&lock);
+		return;
+	}
+	if (store_count + count > STREET_KNOWN_MAX || cell_count >= CELLS_MAX)
+		forget_far(lat, lon, KEEP_REACH_M);
+	if (store_count + count > STREET_KNOWN_MAX || cell_count >= CELLS_MAX)
+		forget_far(lat, lon, LIST_REACH_M);
+	Cell *cell = cell_of(row, column);
+	if (!cell && cell_count < CELLS_MAX) {
+		cell = &cells[cell_count++];
+		cell->row = row;
+		cell->column = column;
+	}
+	const bool fits = fetched && cell && store_count + count <= STREET_KNOWN_MAX;
+	if (cell) {
+		cell->answered = fits;
+		cell->retry_at = time(NULL) + (fetched ? RETRY_FULL_S : RETRY_S);
+	}
+	if (fits) {
+		for (uint32_t i = 0; i < count; i++) {
+			store[store_count] = answered[i];
+			store_row[store_count] = row;
+			store_column[store_count] = column;
+			store_count++;
+		}
+		store_number++;
+		totals.answered++;
+		totals.listed = store_count;
+	}
+	const uint32_t answers = totals.answered;
+	const uint32_t listed = store_count;
+	pthread_mutex_unlock(&lock);
+	if (fits && answers <= ANSWERS_LOGGED)
+		app_log("street: a cell of the list has %u photographs, answered in %.1f s; %u are known now",
+			(unsigned)count, answer.seconds, (unsigned)listed);
+	else if (fetched && !fits)
+		app_log("street: no room in the list for a cell's %u photographs, with %u known", (unsigned)count,
+			(unsigned)listed);
+}
+
+// The list's thread: it keeps the list to the cells about the place wanted, the nearest asked for first.
+static void *list_work(void *context)
+{
+	(void)context;
+	threads_move(LIST_THREAD, "the street's list thread");
+	CURL *curl = NULL;
+	StreetPhoto *const answered = malloc(STREET_CELL_ASKED_MAX * sizeof *answered);
+	while (answered && !http_stopping()) {
+		pthread_mutex_lock(&lock);
+		const bool wanted = want.wanted;
+		const double lat = want.lat;
+		const double lon = want.lon;
+		const bool squashed = want.squashed;
+		// On another sphere every latitude kept is wrong.
+		if (wanted && squashed != store_squashed) {
+			store_count = 0;
+			cell_count = 0;
+			store_number++;
+			store_squashed = squashed;
+			totals.listed = 0;
+		}
+		bool any = false;
+		int32_t row = 0;
+		int32_t column = 0;
+		double nearest = 0.0;
+		const time_t now = time(NULL);
+		for (int32_t rows_off = -CELLS_EACH_WAY; wanted && rows_off <= CELLS_EACH_WAY; rows_off++) {
+			for (int32_t columns_off = -CELLS_EACH_WAY; columns_off <= CELLS_EACH_WAY; columns_off++) {
+				int32_t r;
+				int32_t c;
+				street_cell_near(lat, lon, rows_off, columns_off, &r, &c);
+				const double away = street_cell_away(r, c, lat, lon);
+				if (away > LIST_REACH_M || (any && away >= nearest))
+					continue;
+				const Cell *const cell = cell_of(r, c);
+				if (cell && (cell->answered || cell->retry_at > now))
+					continue;
+				any = true;
+				nearest = away;
+				row = r;
+				column = c;
+			}
+		}
+		pthread_mutex_unlock(&lock);
+		if (!any || !http_online()) {
+			idle();
+			idle();
+			continue;
+		}
+		if (!curl)
+			curl = http_open();
+		if (!curl) {
+			(void)http_sleep(1);
+			continue;
+		}
+		ask_cell(curl, row, column, lat, lon, squashed, answered);
+	}
+	free(answered);
+	if (curl)
+		http_close(curl);
+	pthread_mutex_lock(&lock);
+	ended_count++;
+	pthread_mutex_unlock(&lock);
+	return NULL;
+}
+
+// Asks where the files of some photographs are, and remembers them. False unless those of `id` are among them;
+// a photograph the server names no picture or no mesh for can't be shown, and isn't asked for again.
+static bool ask_addresses(CURL *curl, const char ids[][STREET_ID_MAX], uint32_t count, const char *id,
+	StreetAddresses *found, StreetAddresses *addresses)
+{
+	char query[STREET_QUERY_MAX];
+	street_addresses_query(query, ids, count);
+	char header[HEADER_MAX];
+	header_of(header);
 	HttpAnswer answer;
 	const bool fetched = http_fetch_as(curl, query, header, FETCH_TIMEOUT_S, &answer);
 	memset(header, 0, sizeof header);
 	if (!fetched) {
-		trouble("a place's photographs couldn't be asked for", &answer);
+		trouble("where photographs' files are couldn't be asked", &answer);
 		free(answer.bytes);
 		return false;
 	}
-	listed_count = street_read((const char *)answer.bytes, answer.size_bytes, listed, STREET_ASKED_MAX);
+	const uint32_t found_count =
+		street_read_addresses((const char *)answer.bytes, answer.size_bytes, found, STREET_ADDRESSES_ASKED_MAX);
+	// The answer is addresses: none of it is left about.
+	memset(answer.bytes, 0, answer.size_bytes);
 	free(answer.bytes);
-	memset(unmade, 0, sizeof unmade);
-	for (uint32_t i = 0; squashed && i < listed_count; i++)
-		listed[i].lat = earth_sphere_latitude(listed[i].lat);
+	bool have = false;
 	pthread_mutex_lock(&lock);
-	memcpy(published, listed, listed_count * sizeof listed[0]);
-	published_count = listed_count;
-	published_number++;
+	totals.addressed++;
+	for (uint32_t i = 0; i < found_count; i++) {
+		known[known_next++ % KNOWN_MAX] = found[i];
+		if (strcmp(found[i].id, id) == 0) {
+			*addresses = found[i];
+			have = true;
+		}
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		bool named = false;
+		for (uint32_t k = 0; k < found_count && !named; k++)
+			named = strcmp(ids[i], found[k].id) == 0;
+		if (!named) {
+			mark_bad(ids[i]);
+			totals.without++;
+		}
+	}
 	pthread_mutex_unlock(&lock);
-	pthread_mutex_lock(&lock);
-	totals.answered++;
-	totals.listed = listed_count;
-	const uint32_t answered = totals.answered;
-	pthread_mutex_unlock(&lock);
-	if (answered <= 5)
-		app_log("street: a place has %u photographs that can be shown, answered in %.1f s", (unsigned)listed_count,
-			answer.seconds);
-	return true;
+	memset(found, 0, STREET_ADDRESSES_ASKED_MAX * sizeof *found);
+	return have;
 }
 
 // Fetches a photograph's mesh and picture and makes them ready. False, with nothing kept, if either fails.
-static bool make(CURL *curl, const StreetPhoto *photo, bool squashed, double radius_m, StreetLoaded *loaded)
+static bool make(CURL *curl, const StreetPhoto *photo, const StreetAddresses *addresses, bool squashed,
+	double radius_m, StreetLoaded *loaded)
 {
 	memset(loaded, 0, sizeof *loaded);
 	loaded->photo = *photo;
 	loaded->squashed = squashed;
 	HttpAnswer answer;
-	if (!http_fetch_quick(curl, photo->mesh_url, FETCH_TIMEOUT_S, &answer)) {
+	if (!http_fetch_quick(curl, addresses->mesh_url, FETCH_TIMEOUT_S, &answer)) {
 		trouble("a photograph's mesh couldn't be fetched", &answer);
 		free(answer.bytes);
 		return false;
@@ -164,7 +427,7 @@ static bool make(CURL *curl, const StreetPhoto *photo, bool squashed, double rad
 		trouble("a photograph's mesh was no mesh", NULL);
 		return false;
 	}
-	if (!http_fetch_quick(curl, photo->picture_url, FETCH_TIMEOUT_S, &answer)) {
+	if (!http_fetch_quick(curl, addresses->picture_url, FETCH_TIMEOUT_S, &answer)) {
 		trouble("a photograph couldn't be fetched", &answer);
 		free(answer.bytes);
 		street_mesh_free(&loaded->mesh);
@@ -198,92 +461,100 @@ static bool make(CURL *curl, const StreetPhoto *photo, bool squashed, double rad
 	return true;
 }
 
-static void idle(void)
+// A maker's thread: it takes the first photograph wanted that nobody has in hand, asks where its files are if
+// that isn't known, with those of the next few wanted, and makes it ready.
+static void *make_work(void *context)
 {
-	nanosleep(&(struct timespec){ .tv_nsec = IDLE_MS * 1000 * 1000 }, NULL);
-}
-
-static void *work(void *context)
-{
-	(void)context;
-	threads_move(THREAD, "the street's thread");
+	const uint32_t worker = (uint32_t)(uintptr_t)context;
+	threads_move(worker, "a street thread");
 	CURL *curl = NULL;
 	StreetLoaded *const loaded = malloc(sizeof *loaded);
-	bool asked = false;
-	double asked_at[3] = { 0.0, 0.0, 0.0 };
-	bool asked_squashed = false;
-	time_t retry_at = 0;
-	while (loaded && !http_stopping()) {
+	StreetAddresses *const found = malloc(STREET_ADDRESSES_ASKED_MAX * sizeof *found);
+	StreetAddresses *const addresses = malloc(sizeof *addresses);
+	bool first = true;
+	while (loaded && found && addresses && !http_stopping()) {
+		StreetPhoto photo;
+		static const StreetPhoto none;
+		photo = none;
+		char ids[STREET_ADDRESSES_ASKED_MAX][STREET_ID_MAX];
+		uint32_t id_count = 0;
+		bool picked = false;
+		bool have = false;
 		pthread_mutex_lock(&lock);
-		const bool wanted = want.wanted && done_count < DONE_MAX;
-		const double lat = want.lat;
-		const double lon = want.lon;
 		const bool squashed = want.squashed;
 		const double radius_m = want.radius_m;
-		pthread_mutex_unlock(&lock);
-		if (!wanted || !http_online()) {
-			idle();
-			continue;
-		}
-		if (!curl)
-			curl = http_open();
-		if (!curl) {
-			(void)http_sleep(1);
-			continue;
-		}
-		const double sphere_lat = squashed ? earth_sphere_latitude(lat) : lat;
-		const double towards[3] = { cos(sphere_lat) * sin(lon), sin(sphere_lat), cos(sphere_lat) * cos(lon) };
-		const double moved[3] = { towards[0] - asked_at[0], towards[1] - asked_at[1], towards[2] - asked_at[2] };
-		const double moved_m = sqrt(moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]) * radius_m;
-		if (!asked || squashed != asked_squashed || moved_m > ASK_AGAIN_M) {
-			if (time(NULL) < retry_at) {
-				idle();
+		for (uint32_t i = 0; want.wanted && done_count < DONE_MAX && i < want.count && !picked; i++) {
+			const char *const id = want.photos[i].id;
+			if (busy_with(id) || is_bad(id))
 				continue;
-			}
-			if (!ask(curl, lat, lon, squashed)) {
-				retry_at = time(NULL) + RETRY_S;
-				continue;
-			}
-			asked = true;
-			asked_squashed = squashed;
-			memcpy(asked_at, towards, sizeof asked_at);
-		}
-		// The first photograph asked for that the last answer lists and that isn't on its way to the app or
-		// beyond making.
-		uint32_t next = listed_count;
-		pthread_mutex_lock(&lock);
-		for (uint32_t i = 0; i < want.held_count && next == listed_count; i++) {
-			const char *const id = want.held[i];
-			bool have = false;
-			for (uint32_t k = 0; k < done_count && !have; k++)
-				have = strcmp(done[k].photo.id, id) == 0;
-			for (uint32_t k = 0; k < listed_count && !have; k++) {
-				if (strcmp(listed[k].id, id) != 0)
-					continue;
+			picked = true;
+			photo = want.photos[i];
+			const StreetAddresses *const at = addresses_of(id);
+			if (at) {
+				*addresses = *at;
 				have = true;
-				if (!unmade[k])
-					next = k;
+				break;
 			}
+			for (uint32_t k = i; k < want.count && id_count < STREET_ADDRESSES_ASKED_MAX; k++) {
+				const char *const other = want.photos[k].id;
+				if (k > i && (addresses_of(other) || busy_with(other) || is_bad(other)))
+					continue;
+				(void)snprintf(ids[id_count++], STREET_ID_MAX, "%s", other);
+			}
+			memcpy(asking[worker], ids, sizeof ids);
+			asking_count[worker] = id_count;
 		}
+		if (picked)
+			(void)snprintf(making[worker], STREET_ID_MAX, "%s", photo.id);
 		pthread_mutex_unlock(&lock);
-		if (next == listed_count) {
+		if (picked && !curl && http_online())
+			curl = http_open();
+		if (!picked || !curl) {
+			pthread_mutex_lock(&lock);
+			making[worker][0] = 0;
+			asking_count[worker] = 0;
+			pthread_mutex_unlock(&lock);
 			idle();
 			continue;
 		}
-		if (!make(curl, &listed[next], asked_squashed, radius_m, loaded)) {
-			unmade[next] = true;
-			continue;
-		}
+		// The makers' first connections are made one after another, not all at once.
+		if (first)
+			nanosleep(&(struct timespec){ .tv_nsec = (long)worker * 300 * 1000 * 1000 }, NULL);
+		first = false;
+		bool made = have || ask_addresses(curl, ids, id_count, photo.id, found, addresses);
 		pthread_mutex_lock(&lock);
-		done[done_count++] = *loaded;
-		totals.made++;
+		asking_count[worker] = 0;
+		pthread_mutex_unlock(&lock);
+		made = made && make(curl, &photo, addresses, squashed, radius_m, loaded);
+		memset(addresses, 0, sizeof *addresses);
+		// What is made waits here for room among what the app hasn't taken yet.
+		bool given = false;
+		while (made && !given && !http_stopping()) {
+			pthread_mutex_lock(&lock);
+			if (done_count < DONE_MAX) {
+				done[done_count++] = *loaded;
+				totals.made++;
+				given = true;
+			}
+			pthread_mutex_unlock(&lock);
+			if (!given)
+				idle();
+		}
+		if (made && !given)
+			street_loaded_free(loaded);
+		pthread_mutex_lock(&lock);
+		making[worker][0] = 0;
+		if (!made)
+			mark_bad(photo.id);
 		pthread_mutex_unlock(&lock);
 	}
 	free(loaded);
+	free(found);
+	free(addresses);
 	if (curl)
 		http_close(curl);
 	pthread_mutex_lock(&lock);
-	ended = true;
+	ended_count++;
 	pthread_mutex_unlock(&lock);
 	return NULL;
 }
@@ -293,15 +564,18 @@ void street_loader_start(const char *with_token)
 	pthread_mutex_lock(&lock);
 	(void)snprintf(token, sizeof token, "%s", with_token);
 	pthread_mutex_unlock(&lock);
-	if (pthread_create(&thread, NULL, work, NULL) != 0) {
-		app_log("street: pthread_create failed for the street's thread");
-		return;
+	for (uint32_t i = 0; i < THREADS; i++) {
+		const bool lists = i == MAKERS;
+		if (pthread_create(&threads[started_count], NULL, lists ? list_work : make_work, (void *)(uintptr_t)i) != 0) {
+			app_log("street: pthread_create failed for %s", lists ? "the street's list thread" : "a street thread");
+			continue;
+		}
+		started_count++;
 	}
-	started = true;
 }
 
 void street_loader_want(bool wanted, double lat, double lon, bool squashed, double radius_m,
-	const char held[][STREET_ID_MAX], uint32_t held_count)
+	const StreetPhoto *photos, uint32_t count)
 {
 	pthread_mutex_lock(&lock);
 	want.wanted = wanted;
@@ -309,9 +583,9 @@ void street_loader_want(bool wanted, double lat, double lon, bool squashed, doub
 	want.lon = lon;
 	want.squashed = squashed;
 	want.radius_m = radius_m;
-	want.held_count = held_count < STREET_SHOWN_MAX ? held_count : STREET_SHOWN_MAX;
-	for (uint32_t i = 0; i < want.held_count; i++)
-		memcpy(want.held[i], held[i], STREET_ID_MAX);
+	want.count = count < STREET_SHOWN_MAX ? count : STREET_SHOWN_MAX;
+	if (want.count > 0)
+		memcpy(want.photos, photos, want.count * sizeof want.photos[0]);
 	pthread_mutex_unlock(&lock);
 }
 
@@ -331,12 +605,20 @@ bool street_loader_take(StreetLoaded *loaded)
 uint32_t street_loader_list(StreetPhoto *photos, uint32_t *number)
 {
 	pthread_mutex_lock(&lock);
-	const uint32_t count = published_count;
-	if (*number != published_number)
-		memcpy(photos, published, count * sizeof published[0]);
-	*number = published_number;
+	const uint32_t count = store_count;
+	if (*number != store_number && count > 0)
+		memcpy(photos, store, count * sizeof store[0]);
+	*number = store_number;
 	pthread_mutex_unlock(&lock);
 	return count;
+}
+
+bool street_loader_failed(const char *id)
+{
+	pthread_mutex_lock(&lock);
+	const bool failed = is_bad(id);
+	pthread_mutex_unlock(&lock);
+	return failed;
 }
 
 void street_loaded_free(StreetLoaded *loaded)
@@ -355,26 +637,29 @@ void street_loader_counts(StreetLoaderCounts *counts)
 
 bool street_loader_stop(void)
 {
-	if (!started)
+	if (started_count == 0)
 		return true;
 	bool over = false;
 	for (uint32_t ms = 0; ms <= STOP_WAIT_MS && !over; ms += 10) {
 		pthread_mutex_lock(&lock);
-		over = ended;
+		over = ended_count == started_count;
 		pthread_mutex_unlock(&lock);
 		if (!over)
 			nanosleep(&(struct timespec){ .tv_nsec = 10 * 1000 * 1000 }, NULL);
 	}
 	if (!over) {
-		app_log("street: the street's thread was still busy after %d ms, and is left to the exit", STOP_WAIT_MS);
+		app_log("street: the street's threads were still busy after %d ms, and are left to the exit", STOP_WAIT_MS);
 		return false;
 	}
-	pthread_join(thread, NULL);
-	started = false;
+	for (uint32_t i = 0; i < started_count; i++)
+		pthread_join(threads[i], NULL);
+	started_count = 0;
+	ended_count = 0;
 	for (uint32_t i = 0; i < done_count; i++)
 		street_loaded_free(&done[i]);
 	done_count = 0;
-	// The token is not left in memory past its use.
+	// Neither the token nor an address is left in memory past its use.
 	memset(token, 0, sizeof token);
+	memset(known, 0, sizeof known);
 	return true;
 }

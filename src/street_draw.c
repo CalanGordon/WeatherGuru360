@@ -13,7 +13,21 @@ enum {
 	VERTEX_BYTES = STREET_VERTEX_FLOATS * 4,
 	HELD_VERTEX_BYTES = STREET_HELD_VERTICES * VERTEX_BYTES,
 	HELD_BYTES = HELD_VERTEX_BYTES + STREET_HELD_INDICES * 2,
+	// The floor's vertices and indices come after every photograph's.
+	FLOOR_AT_BYTES = HELD_BYTES * STREET_SHOWN_MAX,
+	FLOOR_VERTEX_BYTES = STREET_FLOOR_VERTICES * VERTEX_BYTES,
+	FLOOR_BYTES = FLOOR_VERTEX_BYTES + STREET_FLOOR_INDICES * 2,
+	MEMORY_BYTES = FLOOR_AT_BYTES + FLOOR_BYTES,
 };
+
+// Distances between photographs are taken on a sphere of this radius, metres, whichever the app draws.
+static const double SPHERE_M = 6378137.0;
+// The photographs about the view's own are those taken within this of the camera, in Earth radii, that looked
+// at least this far from the way any other drawn did; and the floor is laid again once the place it is
+// about is this far from where it was laid, metres.
+static const double ABOUT_REACH = 14.0 / 6378137.0;
+static const double ABOUT_APART = 40.0 * 3.14159265358979323846 / 180.0;
+static const double FLOOR_AGAIN_M = 150.0;
 
 // The vertex shader's inputs, by location: 0 a position, 2 and 3 the texture coordinates.
 static const XsdkVertexElement layout[] = {
@@ -39,10 +53,10 @@ void street_draw_create(StreetDraw *draw)
 		app_log("street: its shaders couldn't be made, so there is no street: 0x%08X", (unsigned)status);
 		return;
 	}
-	draw->memory = xsdk_gpu_alloc(HELD_BYTES * STREET_SHOWN_MAX);
+	draw->memory = xsdk_gpu_alloc(MEMORY_BYTES);
 	if (!draw->memory) {
 		app_log("street: no GPU memory for its meshes, %u KB, so there is no street",
-			(unsigned)(HELD_BYTES * STREET_SHOWN_MAX / 1024));
+			(unsigned)(MEMORY_BYTES / 1024));
 		return;
 	}
 	draw->memory_address = xsdk_gpu_address(draw->memory);
@@ -115,8 +129,24 @@ void street_draw_clear(StreetDraw *draw)
 		draw->held[i].used = false;
 }
 
+// Writes vertices and indices to the GPU's memory from a byte of it: floats as they are, and two indices to a
+// word, the first in its upper half.
+static void write_mesh(StreetDraw *draw, uint32_t at_bytes, const float *vertices, uint32_t vertex_count,
+	uint32_t indices_at_bytes, const uint16_t *indices, uint32_t index_count)
+{
+	volatile uint32_t *at = draw->memory + at_bytes / 4;
+	for (uint32_t i = 0; i < vertex_count * STREET_VERTEX_FLOATS; i++) {
+		uint32_t bits;
+		memcpy(&bits, &vertices[i], sizeof bits);
+		*at++ = bits;
+	}
+	at = draw->memory + indices_at_bytes / 4;
+	for (uint32_t i = 0; i < index_count; i += 2)
+		*at++ = (uint32_t)indices[i] << 16 | (i + 1 < index_count ? (uint32_t)indices[i + 1] : 0u);
+}
+
 bool street_draw_place(StreetDraw *draw, const StreetLoaded *loaded, float eye_m, double radius_m,
-	const char keep[][STREET_ID_MAX], uint32_t keep_count, const double towards[3])
+	const StreetPhoto *keep, uint32_t keep_count, const double towards[3])
 {
 	if (!draw->ready)
 		return false;
@@ -136,7 +166,7 @@ bool street_draw_place(StreetDraw *draw, const StreetLoaded *loaded, float eye_m
 			return false;
 		bool kept = false;
 		for (uint32_t k = 0; held->used && k < keep_count && !kept; k++)
-			kept = strcmp(held->photo.id, keep[k]) == 0;
+			kept = strcmp(held->photo.id, keep[k].id) == 0;
 		if (kept)
 			continue;
 		const double away = held->used ? street_away(&held->photo, towards, radius_m) : 1e30;
@@ -150,10 +180,8 @@ bool street_draw_place(StreetDraw *draw, const StreetLoaded *loaded, float eye_m
 	StreetHeld *const held = &draw->held[slot];
 	held->used = false;
 	held->photo = loaded->photo;
-	// The signed addresses aren't kept past their use.
-	memset(held->photo.picture_url, 0, sizeof held->photo.picture_url);
-	memset(held->photo.mesh_url, 0, sizeof held->photo.mesh_url);
 	held->camera_m = mesh->camera_m;
+	held->facing = street_facing(&loaded->photo);
 	const double lat = loaded->photo.lat;
 	const double lon = loaded->photo.lon;
 	const double lift = 1.0 + (double)eye_m / radius_m;
@@ -164,17 +192,8 @@ bool street_draw_place(StreetDraw *draw, const StreetLoaded *loaded, float eye_m
 	held->index_count = mesh->index_count;
 	held->across = (float)loaded->width / (float)STREET_PICTURE_SIDE;
 	held->down = (float)loaded->height / (float)STREET_PICTURE_SIDE;
-
-	volatile uint32_t *at = draw->memory + (size_t)slot * (HELD_BYTES / 4);
-	for (uint32_t i = 0; i < mesh->vertex_count * STREET_VERTEX_FLOATS; i++) {
-		uint32_t bits;
-		memcpy(&bits, &mesh->vertices[i], sizeof bits);
-		*at++ = bits;
-	}
-	// Two indices to a word, the first in its upper half.
-	at = draw->memory + (size_t)slot * (HELD_BYTES / 4) + HELD_VERTEX_BYTES / 4;
-	for (uint32_t i = 0; i < mesh->index_count; i += 2)
-		*at++ = (uint32_t)mesh->indices[i] << 16 | (i + 1 < mesh->index_count ? (uint32_t)mesh->indices[i + 1] : 0u);
+	write_mesh(draw, slot * HELD_BYTES, mesh->vertices, mesh->vertex_count, slot * HELD_BYTES + HELD_VERTEX_BYTES,
+		mesh->indices, mesh->index_count);
 	xsdk_gpu_invalidate(draw->memory_address + slot * HELD_BYTES, HELD_BYTES);
 	xsdk_texture_upload(&held->picture, 0, loaded->blocks, STREET_PICTURE_SIDE / 4 * 8);
 	xsdk_gpu_invalidate(held->picture.address, held->picture.size_bytes);
@@ -191,51 +210,6 @@ const StreetHeld *street_draw_find(const StreetDraw *draw, const char *id)
 	return NULL;
 }
 
-// Draws the held photographs of one spot, a photograph's and its mates', into their own part of the depth.
-static void draw_spot(StreetDraw *draw, const Camera *camera, float daylight, const StreetPhoto *spot, float depth,
-	float cover)
-{
-	for (uint32_t i = 0; i < STREET_SHOWN_MAX; i++) {
-		const StreetHeld *const held = &draw->held[i];
-		if (!held->used || (strcmp(held->photo.id, spot->id) != 0 && !street_mates(&held->photo, spot, 6378137.0)))
-			continue;
-		float constants[STREET_VERTEX_CONSTANTS];
-		street_vertex_constants(held->origin, camera->eye_exact, depth, constants);
-		xsdk_gpu_set_vertex_constants(STREET_VERT_PUSH + MATRIX_REGISTERS, constants, STREET_VERTEX_CONSTANTS / 4);
-		float lens[STREET_PIXEL_CONSTANTS];
-		street_pixel_constants(&held->photo, daylight, held->across, held->down, cover, lens);
-		xsdk_gpu_set_pixel_constants(STREET_FRAG_PUSH, lens, STREET_FRAG_PUSH_REGISTERS);
-		xsdk_gpu_set_texture(STREET_FRAG_SAMPLER_0_0, &held->picture, &draw->sampler);
-		const uint32_t address = draw->memory_address + i * HELD_BYTES;
-		xsdk_gpu_set_vertices(0, address, held->vertex_count * VERTEX_BYTES);
-		xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, address + HELD_VERTEX_BYTES, held->index_count, false);
-		draw->drawn++;
-		draw->triangles += held->index_count / 3;
-	}
-}
-
-void street_draw(StreetDraw *draw, const Camera *camera, float daylight, const StreetPhoto *from,
-	const StreetPhoto *to, float arrived)
-{
-	draw->drawn = 0;
-	draw->triangles = 0;
-	if (!draw->ready || !from)
-		return;
-	xsdk_gpu_set_shaders(&draw->vertex, &draw->pixel);
-	xsdk_built_shader_set_literals(&street_vert);
-	xsdk_built_shader_set_literals(&street_frag);
-	xsdk_gpu_set_vertex_constants(STREET_VERT_PUSH, camera->ground_projection.m, MATRIX_REGISTERS);
-	xsdk_gpu_set_depth_stencil(&draw->depth_on);
-	xsdk_gpu_set_blend(&draw->opaque);
-	draw_spot(draw, camera, daylight, from, STREET_DEPTH_UNDER, 1.0f);
-	if (to && arrived > 0.0f) {
-		xsdk_gpu_set_blend(&draw->cover);
-		draw_spot(draw, camera, daylight, to, STREET_DEPTH_OVER, arrived);
-	}
-	xsdk_gpu_set_depth_stencil(&draw->depth_off);
-	draw->frames_drawn++;
-}
-
 void street_draw_level(StreetDraw *draw, float eye_m, double radius_m)
 {
 	const double lift = 1.0 + (double)eye_m / radius_m;
@@ -247,4 +221,147 @@ void street_draw_level(StreetDraw *draw, float eye_m, double radius_m)
 		held->origin[1] = sin(lat) * lift;
 		held->origin[2] = cos(lat) * cos(lon) * lift;
 	}
+}
+
+void street_draw_floor(StreetDraw *draw, const double towards[3], float ground_m, double radius_m)
+{
+	if (!draw->ready)
+		return;
+	const double moved[3] = { towards[0] - draw->floor_towards[0], towards[1] - draw->floor_towards[1],
+		towards[2] - draw->floor_towards[2] };
+	const double moved_m = sqrt(moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]) * radius_m;
+	if (draw->floor_made && moved_m < FLOOR_AGAIN_M && ground_m == draw->floor_m)
+		return;
+	static float vertices[STREET_FLOOR_VERTICES * STREET_VERTEX_FLOATS];
+	static uint16_t indices[STREET_FLOOR_INDICES];
+	street_floor_make(towards, ground_m, radius_m, vertices, indices, draw->floor_origin);
+	write_mesh(draw, FLOOR_AT_BYTES, vertices, STREET_FLOOR_VERTICES, FLOOR_AT_BYTES + FLOOR_VERTEX_BYTES, indices,
+		STREET_FLOOR_INDICES);
+	xsdk_gpu_invalidate(draw->memory_address + FLOOR_AT_BYTES, FLOOR_BYTES);
+	memcpy(draw->floor_towards, towards, sizeof draw->floor_towards);
+	draw->floor_m = ground_m;
+	draw->floor_made = true;
+}
+
+// Draws one held photograph on its mesh, into its own part of the depth.
+static void draw_held(StreetDraw *draw, const Camera *camera, float daylight, uint32_t slot, float depth, float cover)
+{
+	const StreetHeld *const held = &draw->held[slot];
+	float constants[STREET_VERTEX_CONSTANTS];
+	street_vertex_constants(held->origin, camera->eye_exact, depth, constants);
+	xsdk_gpu_set_vertex_constants(STREET_VERT_PUSH + MATRIX_REGISTERS, constants, STREET_VERTEX_CONSTANTS / 4);
+	float lens[STREET_PIXEL_CONSTANTS];
+	street_pixel_constants(&held->photo, daylight, held->across, held->down, cover, lens);
+	xsdk_gpu_set_pixel_constants(STREET_FRAG_PUSH, lens, STREET_FRAG_PUSH_REGISTERS);
+	xsdk_gpu_set_texture(STREET_FRAG_SAMPLER_0_0, &held->picture, &draw->sampler);
+	const uint32_t address = draw->memory_address + slot * HELD_BYTES;
+	xsdk_gpu_set_vertices(0, address, held->vertex_count * VERTEX_BYTES);
+	xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, address + HELD_VERTEX_BYTES, held->index_count, false);
+	draw->drawn++;
+	draw->triangles += held->index_count / 3;
+}
+
+// Whether a held photograph is of a spot: the photograph itself or a mate of it.
+static bool of_spot(const StreetHeld *held, const StreetPhoto *spot)
+{
+	return spot && (strcmp(held->photo.id, spot->id) == 0 || street_mates(&held->photo, spot, SPHERE_M));
+}
+
+static double turn_between(double a, double b)
+{
+	return fabs(remainder(a - b, 2.0 * 3.14159265358979323846));
+}
+
+void street_draw(StreetDraw *draw, const Camera *camera, float daylight, const StreetPhoto *from,
+	const StreetPhoto *to, float arrived)
+{
+	draw->drawn = 0;
+	draw->triangles = 0;
+	draw->about = 0;
+	if (!draw->ready || !from)
+		return;
+	xsdk_gpu_set_shaders(&draw->vertex, &draw->pixel);
+	xsdk_built_shader_set_literals(&street_vert);
+	xsdk_built_shader_set_literals(&street_frag);
+	xsdk_gpu_set_vertex_constants(STREET_VERT_PUSH, camera->ground_projection.m, MATRIX_REGISTERS);
+	xsdk_gpu_set_depth_stencil(&draw->depth_on);
+	xsdk_gpu_set_blend(&draw->opaque);
+	if (draw->floor_made) {
+		float constants[STREET_VERTEX_CONSTANTS];
+		street_vertex_constants(draw->floor_origin, camera->eye_exact, STREET_DEPTH_FLOOR, constants);
+		xsdk_gpu_set_vertex_constants(STREET_VERT_PUSH + MATRIX_REGISTERS, constants, STREET_VERTEX_CONSTANTS / 4);
+		float plain[STREET_PIXEL_CONSTANTS];
+		street_floor_constants(daylight, plain);
+		xsdk_gpu_set_pixel_constants(STREET_FRAG_PUSH, plain, STREET_FRAG_PUSH_REGISTERS);
+		// The shader reads a texture whatever it paints: any will do.
+		xsdk_gpu_set_texture(STREET_FRAG_SAMPLER_0_0, &draw->held[0].picture, &draw->sampler);
+		const uint32_t address = draw->memory_address + FLOOR_AT_BYTES;
+		xsdk_gpu_set_vertices(0, address, FLOOR_VERTEX_BYTES);
+		xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, address + FLOOR_VERTEX_BYTES, STREET_FLOOR_INDICES, false);
+	}
+
+	// The spots' own photographs, the ways they looked, and whether one of them shows every way.
+	uint32_t spots[STREET_SHOWN_MAX];
+	bool to_spot[STREET_SHOWN_MAX];
+	double ways[STREET_SHOWN_MAX + STREET_ABOUT_MAX];
+	uint32_t spot_count = 0;
+	uint32_t way_count = 0;
+	bool all_round = false;
+	for (uint32_t i = 0; i < STREET_SHOWN_MAX; i++) {
+		const StreetHeld *const held = &draw->held[i];
+		if (!held->used)
+			continue;
+		const bool of_from = of_spot(held, from);
+		const bool of_to = !of_from && arrived > 0.0f && of_spot(held, to);
+		if (!of_from && !of_to)
+			continue;
+		spots[spot_count] = i;
+		to_spot[spot_count] = of_to;
+		spot_count++;
+		ways[way_count++] = held->facing;
+		all_round = all_round || (of_from && held->photo.spherical);
+	}
+	// What is about them: the nearest photographs that looked other ways, each in a part of the depth behind
+	// the one before, or the nearest panorama.
+	bool chosen[STREET_SHOWN_MAX] = { false };
+	for (uint32_t rank = 0; rank < STREET_ABOUT_MAX && !all_round; rank++) {
+		uint32_t best = STREET_SHOWN_MAX;
+		double nearest = ABOUT_REACH;
+		for (uint32_t i = 0; i < STREET_SHOWN_MAX; i++) {
+			const StreetHeld *const held = &draw->held[i];
+			if (!held->used || chosen[i] || of_spot(held, from) || (arrived > 0.0f && of_spot(held, to)))
+				continue;
+			const double apart[3] = { held->origin[0] - camera->eye_exact[0], held->origin[1] - camera->eye_exact[1],
+				held->origin[2] - camera->eye_exact[2] };
+			const double away = sqrt(apart[0] * apart[0] + apart[1] * apart[1] + apart[2] * apart[2]);
+			if (away >= nearest)
+				continue;
+			bool fresh = true;
+			for (uint32_t k = 0; k < way_count && fresh && !held->photo.spherical; k++)
+				fresh = turn_between(held->facing, ways[k]) >= ABOUT_APART;
+			if (!fresh)
+				continue;
+			best = i;
+			nearest = away;
+		}
+		if (best == STREET_SHOWN_MAX)
+			break;
+		chosen[best] = true;
+		ways[way_count++] = draw->held[best].facing;
+		draw_held(draw, camera, daylight, best, STREET_DEPTH_ABOUT + 0.01f * (float)rank, 1.0f);
+		draw->about++;
+		all_round = draw->held[best].photo.spherical;
+	}
+	draw->about_most = draw->about > draw->about_most ? draw->about : draw->about_most;
+
+	for (uint32_t i = 0; i < spot_count; i++)
+		if (!to_spot[i])
+			draw_held(draw, camera, daylight, spots[i], STREET_DEPTH_UNDER, 1.0f);
+	xsdk_gpu_set_blend(&draw->cover);
+	for (uint32_t i = 0; i < spot_count; i++)
+		if (to_spot[i])
+			draw_held(draw, camera, daylight, spots[i], STREET_DEPTH_OVER, arrived);
+	xsdk_gpu_set_blend(&draw->opaque);
+	xsdk_gpu_set_depth_stencil(&draw->depth_off);
+	draw->frames_drawn++;
 }

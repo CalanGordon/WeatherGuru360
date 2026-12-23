@@ -174,6 +174,9 @@ typedef struct {
 	const Car *car;
 	// Whether the street's photographs are drawn in place of the ground and what stands on it.
 	bool street;
+	// The view Google's tiles are chosen and asked for by, if not the frame's own: on the street's photographs
+	// none of them is drawn, and the ground about the car is kept ready from above for when it leaves them.
+	const Camera *earth_camera;
 	// The photograph the camera is at or leaving, the one it is on its way to, or NULL, and how far in that is.
 	const StreetPhoto *street_from;
 	const StreetPhoto *street_to;

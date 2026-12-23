@@ -60,6 +60,9 @@ bool http_fetch_quick_packed(CURL *curl, const char *url, uint32_t timeout_secon
 // The same as http_fetch, with a header line of the caller's, as "Authorization: Bearer ...". The line is never
 // logged.
 bool http_fetch_as(CURL *curl, const char *url, const char *header, uint32_t timeout_seconds, HttpAnswer *answer);
+// The same, telling the server the answer may come gzipped, and unpacking it if it does.
+bool http_fetch_as_packed(CURL *curl, const char *url, const char *header, uint32_t timeout_seconds,
+	HttpAnswer *answer);
 
 // What the watch has seen of the network as a whole.
 typedef struct {

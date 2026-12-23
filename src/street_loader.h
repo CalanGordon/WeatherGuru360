@@ -1,7 +1,10 @@
-// Fetches Mapillary's street-level photographs (src/street.h) on a thread of its own, so no frame waits for the
-// network: which photographs a place has, and each one's mesh and picture, made ready for the GPU, the picture
-// as DXT1. They come with the user's own Mapillary token, which goes in a header and is never logged, and nor
-// is an address of a photograph, which is signed. Nothing of them is written to the drive.
+// Fetches Mapillary's street-level photographs (src/street.h) on threads of its own, so no frame waits for the
+// network. One keeps a list of every photograph within 300 m of the place wanted, asked for a cell of 200 m at
+// a time, the nearest first, so the app knows the streets about the car well before it is in them. Three
+// make ready the photographs the app names, the first first: where a photograph's files are, asked for a few
+// at once, then its mesh and its picture, the picture as DXT1. They come with the user's own Mapillary token,
+// which goes in a header and is never logged, and nor is an address of a photograph, which is signed.
+// Nothing of them is written to the drive.
 #ifndef APP_STREET_LOADER_H
 #define APP_STREET_LOADER_H
 
@@ -12,8 +15,10 @@
 
 enum {
 	STREET_TOKEN_MAX = 128,
-	// The photographs shown at once, and so asked for about a place.
-	STREET_SHOWN_MAX = 16,
+	// The photographs held on the GPU at once, and so the most the app names as wanted; and the most the list
+	// holds, 180 bytes each.
+	STREET_SHOWN_MAX = 40,
+	STREET_KNOWN_MAX = 12000,
 	// A picture's texture is this many texels a side, the picture in its top left.
 	STREET_PICTURE_SIDE = 1024,
 	STREET_TROUBLE_MAX = 96,
@@ -32,10 +37,14 @@ typedef struct {
 } StreetLoaded;
 
 typedef struct {
-	// Requests for a place's photographs, those answered, and how many photographs the last answer had.
+	// Requests for a cell of the list, those answered, and how many photographs the list holds.
 	uint32_t asked;
 	uint32_t answered;
 	uint32_t listed;
+	// Requests for where photographs' files are that were answered, and the photographs the server named no
+	// picture or no mesh for.
+	uint32_t addressed;
+	uint32_t without;
 	// Photographs made ready, and those whose mesh or picture couldn't be had or made.
 	uint32_t made;
 	uint32_t failed;
@@ -48,18 +57,20 @@ bool street_loader_token(char found[STREET_TOKEN_MAX]);
 void street_loader_start(const char *with_token);
 // Says where photographs are wanted, or that none are: the place's latitude as a map has it and its longitude,
 // radians; whether the app's sphere is the one under Google's tiles, where a place has another latitude, and
-// that sphere's radius in metres; and which photographs of the place's are to be fetched, the first first.
-// Each frame, from the drawing thread.
+// that sphere's radius in metres; and which photographs of the list are to be made ready, the first first,
+// up to STREET_SHOWN_MAX, as the list gave them. Each frame, from the drawing thread.
 void street_loader_want(bool wanted, double lat, double lon, bool squashed, double radius_m,
-	const char asked[][STREET_ID_MAX], uint32_t asked_count);
-// The photographs the place asked about last has, their latitudes the app's sphere's, if `number` isn't that
-// answer's already: `photos` has room for STREET_ASKED_MAX. Returns how many, and the answer's number.
+	const StreetPhoto *photos, uint32_t count);
+// The list, its latitudes the app's sphere's, if `number` isn't that of the list as it stands: `photos` has
+// room for STREET_KNOWN_MAX. Returns how many it holds, and the list's number, which changes when it does.
 uint32_t street_loader_list(StreetPhoto *photos, uint32_t *number);
+// Whether a photograph couldn't be made ready: it has no mesh, or a file of it couldn't be had.
+bool street_loader_failed(const char *id);
 // A photograph that has arrived, its latitude the app's sphere's. The caller frees it with street_loaded_free.
 bool street_loader_take(StreetLoaded *loaded);
 void street_loaded_free(StreetLoaded *loaded);
 void street_loader_counts(StreetLoaderCounts *counts);
-// Waits for the thread to end, after http_stop. False if it was still busy and is left to the exit.
+// Waits for the threads to end, after http_stop. False if one was still busy and is left to the exit.
 bool street_loader_stop(void);
 
 #endif

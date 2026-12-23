@@ -17,8 +17,16 @@ enum {
 	STREET_URL_MAX = 768,
 	// The address a place's photographs are asked at, without the token, which goes in a header.
 	STREET_QUERY_MAX = 512,
-	// The most photographs an answer is asked to hold.
+	// The most photographs an answer about a place is asked to hold, and one about a cell of the list, which
+	// is the most the server gives; and how many photographs' addresses are asked for at once.
 	STREET_ASKED_MAX = 200,
+	STREET_CELL_ASKED_MAX = 2000,
+	STREET_ADDRESSES_ASKED_MAX = 8,
+	// The photographs about the one the view is from that fill the rest of the view, at the most.
+	STREET_ABOUT_MAX = 5,
+	// The floor under the photographs: a disc of so many vertices and indices.
+	STREET_FLOOR_VERTICES = 33,
+	STREET_FLOOR_INDICES = 144,
 	// A vertex: its place from the camera's, in the app's axes and Earth radii; where it is in the camera's own
 	// frame, x right, y down and z ahead, metres; and where on the photograph it is, for a panorama.
 	STREET_VERTEX_FLOATS = 8,
@@ -56,9 +64,15 @@ typedef struct {
 	char creator[STREET_NAME_MAX];
 	// The drive it was taken on, as the server names it: the photographs of one follow one another.
 	char sequence[STREET_NAME_MAX];
+} StreetPhoto;
+
+// Where a photograph's picture and its mesh are kept: addresses the server signs, good for some days, that
+// are never logged.
+typedef struct {
+	char id[STREET_ID_MAX];
 	char picture_url[STREET_URL_MAX];
 	char mesh_url[STREET_URL_MAX];
-} StreetPhoto;
+} StreetAddresses;
 
 // A photograph's mesh, ready for the GPU, all from malloc.
 typedef struct {
@@ -74,9 +88,23 @@ typedef struct {
 
 // The address that asks for the photographs within `reach_m` of a place, radians, with all of the above.
 void street_query(char query[STREET_QUERY_MAX], double lat, double lon, double reach_m);
-// Reads the server's answer: the photographs that have a place, a way they looked and a mesh, up to `room` of
-// them. Returns how many.
+// Reads the server's answer: the photographs that have a place, a way they looked and a lens the shader
+// knows, up to `room` of them. Returns how many.
 uint32_t street_read(const char *json, size_t size_bytes, StreetPhoto *photos, uint32_t room);
+// The list of a town's photographs is kept in cells of 200 m, each asked for by itself: the cell `rows_off`
+// and `columns_off` from the one a place is in, radians as a map has it; a cell's box, the least latitude and
+// longitude and the most; how far a place is from a cell, metres, 0 inside it; and the address that asks for
+// a cell's photographs, without their files' addresses, which is what makes an answer long.
+#define STREET_CELL_M 200.0
+void street_cell_near(double lat, double lon, int32_t rows_off, int32_t columns_off, int32_t *row,
+	int32_t *column);
+void street_cell_box(int32_t row, int32_t column, double box[4]);
+double street_cell_away(int32_t row, int32_t column, double lat, double lon);
+void street_cell_query(char query[STREET_QUERY_MAX], int32_t row, int32_t column);
+// The address that asks where the files of up to STREET_ADDRESSES_ASKED_MAX photographs are, and its
+// answer's reading: those that have both a picture and a mesh. Returns how many.
+void street_addresses_query(char query[STREET_QUERY_MAX], const char ids[][STREET_ID_MAX], uint32_t count);
+uint32_t street_read_addresses(const char *json, size_t size_bytes, StreetAddresses *addresses, uint32_t room);
 // Makes a photograph's mesh of the file the server keeps it in, for a camera whose ground is `ground_m` over a
 // sphere of radius `radius_m`. False, with nothing kept, if the file isn't a mesh or there is no memory.
 bool street_mesh_make(StreetMesh *mesh, const StreetPhoto *photo, const uint8_t *file, size_t size_bytes,
@@ -109,20 +137,40 @@ bool street_mates(const StreetPhoto *a, const StreetPhoto *b, double radius_m);
 // is the way travelled once there.
 bool street_next(const StreetPhoto *photos, uint32_t count, const StreetPhoto *from, double heading, int turn,
 	double radius_m, uint32_t *next, double *heading_after);
+// The same, from no nearer than `least_m`: a car that goes fast passes photographs over.
+bool street_next_from(const StreetPhoto *photos, uint32_t count, const StreetPhoto *from, double heading, int turn,
+	double radius_m, double least_m, uint32_t *next, double *heading_after);
+// The photographs that fill the view about one: a forward camera's picture is of what was ahead of it, so
+// what is beside and behind is shown by those taken nearest it that looked other ways, each another way than
+// the rest, the nearest first, up to `most`; or by one panorama, which shows it all. None for a panorama, and
+// none of the photograph's own mates. Returns how many, with their numbers in `chosen`.
+uint32_t street_surround(const StreetPhoto *photos, uint32_t count, const StreetPhoto *at, double radius_m,
+	uint32_t *chosen, uint32_t most);
 // The photograph to start from at a place, travelling `heading`: the nearest within reach whose camera
 // looked that way, if any did.
 bool street_enter(const StreetPhoto *photos, uint32_t count, const double towards[3], double heading,
 	double radius_m, double reach_m, uint32_t *entry, double *heading_after);
 // What a mesh is drawn with. For street.vert: where its camera stood from the eye, and where in the frame's
-// depth the photograph's own twentieth of it starts, 0 to 0.95, so that one photograph can be drawn over
-// another (STREET_DEPTH_UNDER and STREET_DEPTH_OVER). For street.frag: the camera's lens, how much daylight
-// there is, 0 to 1, the share of its texture the picture takes, across and down, and how much of what is
-// under it the photograph covers, 0 to 1.
-#define STREET_DEPTH_UNDER 0.95f
-#define STREET_DEPTH_OVER 0.90f
+// depth the photograph's own hundredth of it starts, so that one photograph is drawn over another whatever
+// their meshes say: the one the view is going to over the one it is from, those over the photographs about
+// them, the nearest of which is STREET_DEPTH_ABOUT and each further one a hundredth behind, and all over
+// the floor. The car, within 25 m, is in front of them all. For street.frag: the camera's lens, how much
+// daylight there is, 0 to 1, the share of its texture the picture takes, across and down, and how much of
+// what is under it the photograph covers, 0 to 1.
+#define STREET_DEPTH_OVER 0.92f
+#define STREET_DEPTH_UNDER 0.93f
+#define STREET_DEPTH_ABOUT 0.94f
+#define STREET_DEPTH_FLOOR 0.99f
 void street_vertex_constants(const double origin[3], const double eye[3], float depth,
 	float constants[STREET_VERTEX_CONSTANTS]);
 void street_pixel_constants(const StreetPhoto *photo, float daylight, float across, float down,
 	float cover, float constants[STREET_PIXEL_CONSTANTS]);
+// The floor: where no photograph shows the ground, a road's grey lies under them all, level, out to 400 m
+// about a place, a unit vector from the Earth's centre, `ground_m` over a sphere of radius `radius_m`. Its
+// vertices are as a mesh's, from `origin`, and street.frag paints it plain with these constants.
+void street_floor_make(const double towards[3], float ground_m, double radius_m,
+	float vertices[STREET_FLOOR_VERTICES * STREET_VERTEX_FLOATS], uint16_t indices[STREET_FLOOR_INDICES],
+	double origin[3]);
+void street_floor_constants(float daylight, float constants[STREET_PIXEL_CONSTANTS]);
 
 #endif

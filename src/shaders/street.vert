@@ -13,7 +13,7 @@ layout(push_constant) uniform Push {
 	// Positions from the camera into clip space.
 	mat4 ground_projection;
 	// xyz: where the photograph's camera stood, from the view's camera, in Earth radii. w: where in the frame's
-	// depth this photograph's own lies, which is a twentieth of it: a photograph drawn over another has its
+	// depth this photograph's own lies, which is a hundredth of it: a photograph drawn over another has its
 	// own depth in front of the other's, and the car's is in front of both.
 	vec4 centre;
 } pc;
@@ -22,7 +22,7 @@ void main()
 {
 	vec3 from_eye = pc.centre.xyz + a_place;
 	vec4 clip = pc.ground_projection * vec4(from_eye, 1.0);
-	gl_Position = vec4(clip.x, clip.y, clip.z * 0.05 + clip.w * pc.centre.w, clip.w);
+	gl_Position = vec4(clip.x, clip.y, clip.z * 0.01 + clip.w * pc.centre.w, clip.w);
 	v_camera = a_camera;
 	v_uv = a_uv;
 }

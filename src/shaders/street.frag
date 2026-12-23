@@ -12,7 +12,8 @@ layout(push_constant) uniform Push {
 	// x: 1 for a panorama. y: how much daylight there is, 0 to 1. z, w: the share of the texture the photograph
 	// takes, across and down.
 	vec4 light;
-	// x: how much of what is under it the photograph covers, 0 to 1.
+	// x: how much of what is under it the photograph covers, 0 to 1. y: 1 for the floor, which is no
+	// photograph but a plain grey, z.
 	vec4 cover;
 } pc;
 
@@ -31,6 +32,7 @@ void main()
 	u = clamp(u, 0.002, 0.998) * pc.light.z;
 	v = clamp(v, 0.002, 0.998) * pc.light.w;
 	vec3 photo = texture(u_photo, vec2(u, v)).rgb;
+	photo = mix(photo, vec3(pc.cover.z, pc.cover.z, pc.cover.z), pc.cover.y);
 	// A photograph has its own day's light in it: by night it is only dimmed.
 	float lit = 0.12 + 0.88 * pc.light.y;
 	// The colour is multiplied by its cover already, as the blend takes it.

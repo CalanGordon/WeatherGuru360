@@ -1144,7 +1144,8 @@ void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 {
 	globe->street_drawn = frame->street && globe->street.ready;
 	if (globe->with_earth) {
-		earth_draw_prepare(&globe->earth, camera, frame->number, frame->height);
+		earth_draw_prepare(&globe->earth, frame->earth_camera ? frame->earth_camera : camera, frame->number,
+			frame->height);
 		take_logos(globe);
 	}
 	// Google's tiles are the ground and what stands on it both, once they cover the view. A field of the forecast
