@@ -63,10 +63,10 @@ typedef struct {
 	XsdkDepthStencilState depth_on;
 	XsdkDepthStencilState depth_off;
 	XsdkBlendState opaque;
-	// The meshes' memory, in units of 4 KB, and which of them are taken.
+	// The meshes' memory, in units of 4 KB, and whose each unit is: a mesh's place and one, or 0 for nobody's.
 	volatile uint32_t *chunks[EARTH_CHUNKS_MAX];
 	uint32_t chunk_count;
-	uint8_t *unit_taken;
+	uint16_t *unit_owner;
 	uint32_t units;
 	uint32_t units_taken;
 	// The tree of tiles, the first tile set as it arrived, to start the tree again from, and the tree's number,
@@ -96,6 +96,10 @@ typedef struct {
 	uint32_t sets_taken;
 	uint32_t dropped;
 	uint32_t evicted;
+	uint32_t drops_logged;
+	// How many frames running a view with room for the finest tiles has asked for coarser, and the most that was.
+	uint32_t coarse_frames;
+	uint32_t coarse_most;
 	uint32_t prunes;
 	uint32_t pruned;
 	uint32_t restarts;

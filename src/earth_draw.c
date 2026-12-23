@@ -44,6 +44,7 @@ enum {
 	PRUNE_IDLE_FRAMES = 900,
 	PRUNE_FULL_IDLE_FRAMES = 120,
 	PRUNES_LOGGED = 30,
+	DROPS_LOGGED = 20,
 	// xsdk draws at most 65,535 indices a call; this many are whole triangles and whole words.
 	DRAW_INDICES_MOST = 65532,
 };
@@ -109,9 +110,9 @@ void earth_draw_create(EarthDraw *earth)
 		return;
 	}
 	earth->held = calloc(EARTH_HELD_MAX, sizeof *earth->held);
-	earth->unit_taken = calloc((size_t)EARTH_CHUNKS_MAX * CHUNK_UNITS, 1);
+	earth->unit_owner = calloc((size_t)EARTH_CHUNKS_MAX * CHUNK_UNITS, sizeof *earth->unit_owner);
 	earth->remap = malloc((size_t)EARTH_NODES_MAX * sizeof *earth->remap);
-	if (!earth->held || !earth->unit_taken || !earth->remap ||
+	if (!earth->held || !earth->unit_owner || !earth->remap ||
 		!earth_tree_create(&earth->tree, EARTH_NODES_MAX, EARTH_NAMES_BYTES)) {
 		app_log("earth: no memory for the tree of tiles, so there are none");
 		return;
@@ -181,7 +182,7 @@ void earth_draw_destroy(EarthDraw *earth)
 	if (earth->root.nodes)
 		earth_tree_free(&earth->root);
 	free(earth->held);
-	free(earth->unit_taken);
+	free(earth->unit_owner);
 	free(earth->remap);
 	memset(earth, 0, sizeof *earth);
 }
@@ -194,7 +195,7 @@ static uint32_t find_units(const EarthDraw *earth, uint32_t count)
 	for (uint32_t chunk = 0; chunk < earth->chunk_count; chunk++) {
 		uint32_t run = 0;
 		for (uint32_t i = 0; i < CHUNK_UNITS; i++) {
-			run = earth->unit_taken[chunk * CHUNK_UNITS + i] ? 0 : run + 1;
+			run = earth->unit_owner[chunk * CHUNK_UNITS + i] ? 0 : run + 1;
 			if (run == count)
 				return chunk * CHUNK_UNITS + i + 1 - count;
 		}
@@ -223,7 +224,7 @@ static void bury(EarthDraw *earth)
 		EarthHeld *const held = &earth->held[i];
 		if (held->node == EARTH_NONE || !held->dying || earth->frame - held->dying_frame < FRAMES_BEFORE_REUSE)
 			continue;
-		memset(earth->unit_taken + held->first_unit, 0, held->unit_count);
+		memset(earth->unit_owner + held->first_unit, 0, held->unit_count * sizeof *earth->unit_owner);
 		earth->units_taken -= held->unit_count;
 		earth->held_count--;
 		memset(held, 0, sizeof *held);
@@ -260,6 +261,37 @@ static bool make_room(EarthDraw *earth, uint32_t units, uint32_t places, uint32_
 		earth->evicted++;
 	}
 	return true;
+}
+
+// Gives up the meshes in the first run of so many units, all in one block, that are free or of meshes last drawn
+// `idle` frames ago or longer, so the run is free once the frames queued are through with them. A mesh needs
+// its memory in one piece, and a pool that has been full for a while has its free units scattered: making room
+// by the total alone left meshes waiting for a piece that never came. False if there is no such run.
+static bool free_run(EarthDraw *earth, uint32_t count, uint32_t idle)
+{
+	for (uint32_t chunk = 0; chunk < earth->chunk_count; chunk++) {
+		uint32_t run = 0;
+		for (uint32_t i = 0; i < CHUNK_UNITS; i++) {
+			const uint32_t owner = earth->unit_owner[chunk * CHUNK_UNITS + i];
+			bool goes = owner == 0;
+			if (!goes) {
+				const EarthHeld *const held = &earth->held[owner - 1];
+				goes = held->dying || (!held->pinned && earth->frame - held->last_frame >= idle);
+			}
+			run = goes ? run + 1 : 0;
+			if (run < count)
+				continue;
+			for (uint32_t unit = chunk * CHUNK_UNITS + i + 1 - count; unit <= chunk * CHUNK_UNITS + i; unit++) {
+				const uint32_t in_it = earth->unit_owner[unit];
+				if (in_it == 0 || earth->held[in_it - 1].dying)
+					continue;
+				give_up(earth, &earth->held[in_it - 1]);
+				earth->evicted++;
+			}
+			return true;
+		}
+	}
+	return false;
 }
 
 // Starts the tree again from the first tile set: every mesh goes, and what is on its way for the old tree is
@@ -377,7 +409,7 @@ typedef enum {
 } Placing;
 
 // Puts the mesh that has arrived on the GPU, in a place and memory of its own.
-static Placing place_mesh(EarthDraw *earth, uint32_t node)
+static Placing place_mesh(EarthDraw *earth, uint32_t node, uint32_t *units_wanted)
 {
 	const EarthLoaded *const loaded = &earth->arrived;
 	XsdkTexture pictures[EARTH_PARTS_MAX];
@@ -393,6 +425,7 @@ static Placing place_mesh(EarthDraw *earth, uint32_t node)
 		}
 		units += units_for(mesh_bytes(part)) + units_for(pictures[i].size_bytes);
 	}
+	*units_wanted = units;
 	if (units > CHUNK_UNITS)
 		return REFUSED;
 	uint32_t place = EARTH_NONE;
@@ -442,7 +475,8 @@ static Placing place_mesh(EarthDraw *earth, uint32_t node)
 		xsdk_gpu_invalidate(to->picture.address, to->picture.size_bytes);
 		unit += units_for(to->picture.size_bytes);
 	}
-	memset(earth->unit_taken + first, 1, units);
+	for (uint32_t i = 0; i < units; i++)
+		earth->unit_owner[first + i] = (uint16_t)(place + 1);
 	earth->units_taken += units;
 	earth->held_count++;
 	earth->units_most = earth->units_taken > earth->units_most ? earth->units_taken : earth->units_most;
@@ -501,17 +535,30 @@ static bool take_arrival(EarthDraw *earth)
 		}
 	} else {
 		const double start = seconds_now();
-		const Placing placing = place_mesh(earth, node);
-		if (placing == NO_ROOM && earth->arrival_frames < ARRIVAL_WAIT_FRAMES &&
-			make_room(earth, UNITS_SPARE, 1, KEEP_FRAMES)) {
-			earth->arrival_frames++;
-			return false;
+		uint32_t units = 0;
+		const Placing placing = place_mesh(earth, node, &units);
+		// With no place or no piece of memory for it, the meshes drawn longest ago go, and it waits the few
+		// frames until their memory is free: first those not drawn for a while, then any not in the frame.
+		if (placing == NO_ROOM && earth->arrival_frames < ARRIVAL_WAIT_FRAMES) {
+			const bool asked = earth->arrival_frames % (FRAMES_BEFORE_REUSE + 2) != 0;
+			if (asked || (make_room(earth, 0, 1, KEEP_FRAMES) &&
+				(free_run(earth, units, IDLE_FRAMES) || free_run(earth, units, KEEP_FRAMES)))) {
+				earth->arrival_frames++;
+				return false;
+			}
 		}
 		if (placing == PLACED) {
 			const float ms = (float)((seconds_now() - start) * 1000.0);
 			earth->slowest_take_ms = ms > earth->slowest_take_ms ? ms : earth->slowest_take_ms;
 		} else {
 			// Everything held is in the frame, or the mesh is like none of Google's: the view asks for less.
+			if (earth->drops_logged < DROPS_LOGGED) {
+				earth->drops_logged++;
+				app_log("earth: a mesh of %u KB was dropped for want of room after %u frames, with %u MB of %u "
+					"taken and %u meshes held; the view asks for tiles wrong by %.0f pixels", (unsigned)(units * 4),
+					(unsigned)earth->arrival_frames, (unsigned)(earth->units_taken / 256),
+					(unsigned)(earth->units / 256), (unsigned)earth->held_count, (double)earth->most_error);
+			}
 			earth->dropped++;
 			fail_node(earth, node, placing == REFUSED ? GONE_FRAMES : RETRY_FRAMES);
 			earth->most_error = fminf(earth->most_error * 1.15f, ERROR_MOST);
@@ -561,16 +608,31 @@ void earth_draw_prepare(EarthDraw *earth, const Camera *camera, uint32_t frame, 
 	};
 	EarthChosen *const chosen = &earth->chosen;
 	earth_select(&earth->tree, &view, frame, chosen);
+	// What the frame's own tiles take of the memory: the rest is of tiles drawn before, kept while there is room.
+	uint32_t drawn_units = 0;
 	for (uint32_t i = 0; i < chosen->drawn_count; i++) {
 		const uint32_t held = earth->tree.nodes[chosen->drawn[i]].held;
-		if (held < EARTH_HELD_MAX)
+		if (held < EARTH_HELD_MAX) {
 			earth->held[held].last_frame = frame;
+			drawn_units += earth->held[held].unit_count;
+		}
 	}
-	// More tiles than a frame draws: the view asks for less. With room again, it goes back to asking for all.
+	// More tiles than a frame draws, or tiles that take most of the memory: the view asks for less. With room
+	// again it goes back to asking for all. The room is counted by what the frame draws, not by what is held:
+	// the memory is full of tiles drawn before whenever the app has run for a while, and counting those kept
+	// a view that once asked for less asking for less ever after, which the console showed as places that
+	// never sharpened again.
 	if (chosen->too_many)
 		earth->most_error = fminf(earth->most_error * 1.05f, ERROR_MOST);
-	else if (chosen->drawn_count < EARTH_DRAWN_MAX / 2 && earth->units_taken < earth->units / 2)
-		earth->most_error = fmaxf(earth->most_error * 0.995f, ERROR_BASE);
+	else if (drawn_units > earth->units / 4 * 3)
+		earth->most_error = fminf(earth->most_error * 1.02f, ERROR_MOST);
+	else if (chosen->drawn_count < EARTH_DRAWN_MAX / 2 && drawn_units < earth->units / 2)
+		earth->most_error = fmaxf(earth->most_error * 0.99f, ERROR_BASE);
+	// For the app to check: how long a view with room for the finest tiles went on asking for coarser ones.
+	const bool with_room = !chosen->too_many && chosen->drawn_count < EARTH_DRAWN_MAX / 2 &&
+		drawn_units < earth->units / 2;
+	earth->coarse_frames = with_room && earth->most_error > ERROR_BASE * 2.0f ? earth->coarse_frames + 1 : 0;
+	earth->coarse_most = earth->coarse_frames > earth->coarse_most ? earth->coarse_frames : earth->coarse_most;
 	earth->shown = earth->shown || (chosen->whole && chosen->drawn_count > 0);
 
 	static EarthWant wants[EARTH_WANTS_MAX];

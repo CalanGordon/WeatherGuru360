@@ -8,10 +8,11 @@
 
 #include "vecmath.h"
 
-// The nearest and furthest the camera goes from the place it looks at, in Earth radii: about 300 m, where a
-// building of a few storeys stands tall on the screen, and 76,000 km. The finest tiles of the ground cover a
-// pixel of the screen each from about 10 km, and are stretched from nearer.
+// The nearest and furthest the camera goes from the place it looks at, in Earth radii: about 300 m over the
+// app's own ground, where a building of a few storeys stands tall on the screen and the finest tiles are
+// stretched already, and 40 m over Google's, whose finest meshes are of single houses; and 76,000 km.
 #define CAMERA_ALTITUDE_MIN 0.00005f
+#define CAMERA_ALTITUDE_MIN_EARTH 0.000006f
 #define CAMERA_ALTITUDE_MAX 12.0f
 // The latitude stops short of the poles, where north has no direction on screen.
 #define CAMERA_LAT_MAX (85.0f * APP_DEGREES)

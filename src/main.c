@@ -366,7 +366,8 @@ static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float se
 	if (camera->lon < -WHOLE_TURN / 2.0)
 		camera->lon += WHOLE_TURN;
 	camera->lat = fmin(fmax(camera->lat, -(double)CAMERA_LAT_MAX), (double)CAMERA_LAT_MAX);
-	camera->altitude = fminf(fmaxf(camera->altitude, CAMERA_ALTITUDE_MIN), CAMERA_ALTITUDE_MAX);
+	const float lowest = app->with_earth ? CAMERA_ALTITUDE_MIN_EARTH : CAMERA_ALTITUDE_MIN;
+	camera->altitude = fminf(fmaxf(camera->altitude, lowest), CAMERA_ALTITUDE_MAX);
 
 	const bool later = buttons & INPUT_GAMEPAD_DPAD_RIGHT;
 	const bool earlier = buttons & INPUT_GAMEPAD_DPAD_LEFT;
@@ -1097,6 +1098,10 @@ int main(void)
 			(unsigned)earth->triangles_most, (unsigned)earth->finest_most, (unsigned)app.earth_frames,
 			(unsigned)app.earth_sharp_frames);
 		app_check("app: Google's 3D tiles reached the screen", app.earth_frames > 0 && earth->triangles_most > 0);
+		app_log("app: a view with room for the finest tiles asked for coarser ones for %u frames running at most",
+			(unsigned)earth->coarse_most);
+		app_check("app: a view with room for the finest tiles went back to asking for them within 600 frames",
+			earth->coarse_most < 600);
 		app_check("app: every tile of Google's in view came to be as fine as the view asked",
 			app.earth_sharp_frames > 0);
 	}
