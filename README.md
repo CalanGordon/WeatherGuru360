@@ -99,8 +99,11 @@ ahead of it, so the rest of the view is filled from the nearest photographs that
 those taken just behind, which have in them the walls beside the car, and is
 whole where somebody drove a 360-degree camera. Where the photographs end, where
 there are none, or when the left stick is clicked, the car is on Google's ground again and drives freely.
-**Yellow lines** on the ground show which roads have photographs, from up to 6 km over them, faint where a
-building is in the way: drive the car onto one and along it and it joins the photographs by itself. While
+**Lines** on the ground show which roads have photographs, from up to 6 km over them, faint where a
+building is in the way: **blue** where somebody drove a 360-degree camera, so the view is whole all the way
+round as in Google's Street View, and **yellow** where the photographs only looked one way, mostly ahead.
+Drive the car onto one and along it and it joins the photographs by itself, a 360-degree one before any
+other. While
 the car is on none, the screen says how far the nearest are and which way.
 A free Mapillary account gives the token.
 

@@ -204,7 +204,12 @@ meshes. Without the token it is as described above, and both ways are kept worki
   three more threads makes ready the photographs the app names, the first first: where a photograph's files
   are, asked for eight at once by name, then its mesh and its picture, the picture packed as DXT1. The
   user's Mapillary token goes in a
-  header. `src/street_draw.c` holds forty photographs on the GPU and draws them with `src/shaders/street.vert`
+  header. A panorama, which a 360-degree camera took and which shows all the way round, is fetched 2,048
+  pixels wide and not 1,024, as a view is a fifth of its width; it is taken before any photograph that
+  looked one way, both where the car joins and for the next along the way (`street_enter`, `street_next`),
+  and is drawn alone, with nothing laid about it.
+  `src/street_draw.c` holds twenty-four photographs on the GPU, each with a texture of 2,048 by 1,024 that a
+  panorama fills and another photograph a quarter or so of, and draws them with `src/shaders/street.vert`
   and `street.frag`: each pixel of a mesh shows the photograph where its camera's lens saw that place, so the
   picture lies on the walls and the ground it is of and they shift as the view moves. **The car is on rails
   along them** (`street_frame`, `rail_plan` and `rail_stand` in `src/main.c`): the view is from where a
@@ -238,14 +243,16 @@ meshes. Without the token it is as described above, and both ways are kept worki
   Mapillary's coverage, a vector tile (a protocol buffer) of the line each run of photographs was taken
   along, a map of the web's tiles of level 13, 3 to 5 km a side. A city's middle is 550 KB of them packed
   and 56,000 pieces of line, most over one another, as a busy street was driven many times: each line is cut
-  into pieces of 40 m or so and a piece left out where one of its direction has been before, by cells of 24
+  into pieces of 40 m or so, the lines of panoramas first (the tag `is_pano`), so that a street both kinds
+  ran is the panoramas', and a piece left out where one of its direction has been before, by cells of 24
   of a tile's 4,096 units, or coarser until 12,288 fit; the pieces are kept in order of place. A thread of
   `src/street_loader.c` keeps the tile under the place looked at and the two nearest it; a tile's address
   has the token in it, as the server takes it no other way, so it is made where it is used, wiped, and never
   logged. `src/roads_draw.c` holds each piece as a ribbon in 4 MB of GPU memory, at the height the ground
   has at its ends, written 320 a frame round and round, as the ground changes while finer meshes arrive:
   the road of the car's own map where that reaches, else the finest mesh's skin, else the land's heights.
-  `src/globe.c` draws them with `src/shaders/road.vert` and `line.frag`, each from its tile's middle: once
+  `src/globe.c` draws them with `src/shaders/road.vert` and `road.frag`, yellow, or blue where the photographs
+  are panoramas, which a ribbon's corners say by being numbered 3 and 4, each from its tile's middle: once
   through everything, faint, and once whole where nothing stands in front, their depths 3% nearer than the
   ground's so a line a little under the mesh still shows. A piece that goes behind the camera is cut off
   in front of it, where a border's ribbon would be put away. They show from under 6 km, while the street's
@@ -447,7 +454,8 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   ahead and empty beside and behind, and with the view tipped 10 degrees down a third of that run's frame was
   empty under the photograph. So the view is level, and what is beside comes from the photographs taken
   behind: a rig's side cameras 6 m back gave a shop's front that can be read (`previews/preview_39.jpg`).
-- **The console has 252 MB free before Google's blocks are taken.** The street's forty photographs take 39
+- **The console has 252 MB free before Google's blocks are taken.** The street's forty photographs took 39
+  (24 now, with textures twice as wide for panoramas, take 35)
   of them, and are taken first, so that Google's pool, which takes 8 MB at a time while enough would stay
   free (`MEMORY_LEFT_MB`), leaves that whole: 15 blocks in place of 18. With the pool sized first and
   72 MB left, the street's memory left 69, and build a9fe1fe's run stopped without a word 13 s in, as the
@@ -476,6 +484,13 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   and the words on screen that say how far the nearest photographs are.
 - **Mapillary's coverage tiles want the token in the address,** not in a header, which got a 403; and a level
   14 tile of a city's middle is 7 MB packed, where level 13 is 550 KB.
+- **Most of Mapillary is photographs that looked one way; a street in seven has a panorama.** Of a city's
+  middle, 181 of 6,715 runs were of panoramas (`is_pano` in the coverage tile, `camera_type` "spherical" or
+  "equirectangular" in the list), over 15% of the ground any run went over. A panorama comes 1,024 or 2,048
+  pixels wide or as it was taken, 5,760 or more, which is 50 MB decoded and more than the console has to
+  spare: at 2,048 a view of it is a third as sharp as the screen. Google's own Street View is another API
+  (Map Tiles, Street View Tiles: 512-pixel tiles of a panorama at six levels), which wants a key of a project
+  with billing on, which the user's demo key isn't, and has no mesh to it.
 
 ## Where to look in xsdk
 

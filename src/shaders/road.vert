@@ -6,10 +6,10 @@
 // that goes behind the camera, as the one under it does, is cut off in front of it and the rest drawn.
 layout(location = 0) in vec3 a_from;
 // xyz: the piece's other end. w: which corner of the ribbon this is: its sign the side of the line, and 1 at
-// a_from's end or 2 at the other.
+// a_from's end or 2 at the other, or 3 and 4 where the photographs along the piece are panoramas.
 layout(location = 2) in vec4 a_to;
-// x: across the ribbon, -1 to 1. y: 1 where it shows.
-layout(location = 0) out vec2 v_look;
+// x: across the ribbon, -1 to 1. y: 1 where it shows. z: 1 where the photographs are panoramas.
+layout(location = 0) out vec3 v_look;
 layout(push_constant) uniform Push {
 	// Positions from the camera into clip space, its depths a little nearer than the ground's (src/roads.c).
 	mat4 ground_projection;
@@ -32,7 +32,8 @@ void main()
 	float b_moved = clamp((cut - b.w) / max(a.w - b.w, 0.000000000001), 0.0, 1.0);
 	vec4 from = mix(a, b, a_moved);
 	vec4 to = mix(b, a, b_moved);
-	float end = abs(a_to.w) - 1.0;
+	float all_round = step(2.5, abs(a_to.w));
+	float end = abs(a_to.w) - 1.0 - all_round * 2.0;
 	float side = step(0.0, a_to.w) * 2.0 - 1.0;
 	vec2 along = (to.xy / max(to.w, 0.000000000001) - from.xy / max(from.w, 0.000000000001)) * pc.screen.xy;
 	vec2 across = vec2(-along.y, along.x) / max(sqrt(dot(along, along)), 0.0001);
@@ -43,5 +44,5 @@ void main()
 	// one of them, as a float of 2 less a millionth is good to no more.
 	float hidden = 1.0 - shown;
 	gl_Position = corner * shown + vec4(2.0, 2.0, 2.0, 1.0) * hidden;
-	v_look = vec2(side, shown);
+	v_look = vec3(side, shown, all_round);
 }

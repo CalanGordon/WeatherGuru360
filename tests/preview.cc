@@ -2225,7 +2225,9 @@ static bool check_roads()
 			roads_towards(&grid, piece[0], piece[1], ends[0], &lat, &lon);
 			roads_towards(&grid, piece[2], piece[3], ends[1], &lat, &lon);
 			float vertices[ROADS_RIBBON_VERTICES][ROADS_VERTEX_FLOATS];
-			roads_ribbon(&grid, ends[0], height, ends[1], height, vertices);
+			// Every other piece is of panoramas, which has its corners numbered 3 and 4.
+			const bool all_round = (piece_number & 1) != 0;
+			roads_ribbon(&grid, ends[0], height, ends[1], height, all_round, vertices);
 			// Each end as the camera has it, in doubles, with the camera's own projection: the nearer depths
 			// are only the lines'.
 			double clip[2][4];
@@ -2261,12 +2263,12 @@ static bool check_roads()
 				glsl::road_vert::a_to = vec4(v[3], v[4], v[5], v[6]);
 				glsl::road_vert::main();
 				const vec4 at = glsl::gl_Position;
-				const vec2 look = glsl::road_vert::v_look;
+				const vec3 look = glsl::road_vert::v_look;
 				if (behind[0] && behind[1]) {
 					aways = aways && at.x == 2.0f && at.y == 2.0f && at.w == 1.0f && look.y == 0.0f;
 					continue;
 				}
-				const int end = fabsf(v[6]) > 1.5f ? 1 : 0;
+				const int end = fabsf(v[6]) - (all_round ? 2.0f : 0.0f) > 1.5f ? 1 : 0;
 				const double side = v[6] > 0.0f ? 1.0 : -1.0;
 				const double wanted_x = pixel[end][0] - along[1] / length * side * (double)half_width;
 				const double wanted_y = pixel[end][1] + along[0] / length * side * (double)half_width;
@@ -2287,7 +2289,8 @@ static bool check_roads()
 				const double m14 = (double)camera.ground_projection.m[14];
 				const double closer_depth = ((shown[end][2] - m14) * 0.95 + m14) / (shown[end][3] * 0.95);
 				const double depth = (double)at.z / (double)at.w;
-				looks = looks && look.y == 1.0f && (double)look.x == side && (double)at.w >= cut * 0.999;
+				looks = looks && look.y == 1.0f && (double)look.x == side && (double)at.w >= cut * 0.999 &&
+					look.z == (all_round ? 1.0f : 0.0f);
 				depths = depths && depth < ground_depth && depth > closer_depth;
 			}
 			whole += !behind[0] && !behind[1];

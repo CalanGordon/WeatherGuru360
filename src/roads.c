@@ -13,6 +13,14 @@ enum {
 	TILE_LAYERS = 3,
 	LAYER_NAME = 1,
 	LAYER_FEATURES = 2,
+	// A layer's names of what its features are tagged with, and the values; a feature's tags, a name's number
+	// and a value's by turns; and a value that is true or false.
+	LAYER_KEYS = 3,
+	LAYER_VALUES = 4,
+	FEATURE_TAGS = 2,
+	VALUE_BOOL = 7,
+	// The most of a layer's values that are a plain "true": an encoder keeps one.
+	ROUND_VALUES = 8,
 	LAYER_EXTENT = 5,
 	FEATURE_KIND = 3,
 	FEATURE_GEOMETRY = 4,
@@ -31,10 +39,14 @@ enum {
 
 static const uint32_t CELLS[COARSER] = { ROADS_CELL_LEAST, 32, 48, 64 };
 static const char LAYER[] = "sequence";
+// The tag of a line whose photographs are panoramas.
+static const char ROUND_KEY[] = "is_pano";
 static const double PI = 3.14159265358979323846;
 static const double AROUND_M = 40075016.686;
-// The line: yellow, with an edge this dark, and its light part this share of its width.
+// The line: yellow, or blue where the photographs are panoramas, with an edge this dark, and its light part
+// this share of its width.
 static const float COLOR[3] = { 1.0f, 0.84f, 0.08f };
+static const float ROUND_COLOR[3] = { 0.25f, 0.7f, 1.0f };
 static const float EDGE_DARK = 0.55f;
 static const float LIGHT_SHARE = 0.55f;
 
@@ -179,6 +191,12 @@ typedef struct {
 	uint32_t cells;
 	// A layer's units to the tile's own.
 	double scale;
+	// Which of a layer's names is the tag of panoramas, or none of them, and which of its values are true.
+	uint64_t round_key;
+	uint64_t round_values[ROUND_VALUES];
+	uint32_t round_value_count;
+	// Whether the lines now read are those of panoramas, or the others.
+	bool rounds;
 } Reading;
 
 // Which of four ways a line goes, a way and its opposite being one.
@@ -242,6 +260,7 @@ static void line(Reading *reading, double x0, double y0, double x1, double y1)
 		lines->pieces[lines->count++] = (RoadsPiece){
 			{ (int16_t)lround(fmin(fmax(ax, low), high)), (int16_t)lround(fmin(fmax(ay, low), high)) },
 			{ (int16_t)lround(fmin(fmax(bx, low), high)), (int16_t)lround(fmin(fmax(by, low), high)) },
+			reading->rounds ? 1 : 0,
 		};
 	}
 }
@@ -277,6 +296,21 @@ static bool geometry(Reading *reading, Run run)
 	return !run.bad;
 }
 
+// Whether a feature's tags say its photographs are panoramas.
+static bool tagged_round(const Reading *reading, Run tags)
+{
+	while (tags.at < tags.end && !tags.bad) {
+		const uint64_t key = varint(&tags);
+		const uint64_t value = varint(&tags);
+		if (tags.bad || key != reading->round_key)
+			continue;
+		for (uint32_t i = 0; i < reading->round_value_count; i++)
+			if (reading->round_values[i] == value)
+				return true;
+	}
+	return false;
+}
+
 static bool feature(Reading *reading, Run run)
 {
 	uint32_t number = 0;
@@ -284,15 +318,24 @@ static bool feature(Reading *reading, Run run)
 	Run bytes;
 	uint64_t kind = 0;
 	Run shape = { NULL, NULL, false };
+	Run tags = { NULL, NULL, false };
 	while (field(&run, &number, &value, &bytes)) {
 		if (number == FEATURE_KIND)
 			kind = value;
+		if (number == FEATURE_TAGS)
+			tags = bytes;
 		if (number == FEATURE_GEOMETRY)
 			shape = bytes;
 	}
 	if (run.bad)
 		return false;
-	return kind != KIND_LINE || !shape.at || geometry(reading, shape);
+	if (kind != KIND_LINE || !shape.at)
+		return true;
+	// The panoramas' lines are read before the others', so that where both run a street it is theirs.
+	const bool all_round = tags.at != NULL && tagged_round(reading, tags);
+	if (all_round != reading->rounds)
+		return true;
+	return geometry(reading, shape);
 }
 
 static bool layer(Reading *reading, Run run)
@@ -300,12 +343,32 @@ static bool layer(Reading *reading, Run run)
 	uint32_t number = 0;
 	uint64_t value = 0;
 	Run bytes;
-	// The name and the units first, wherever in the layer they are.
+	// The name, the units and which tag and values say a panorama first, wherever in the layer they are.
 	bool named = false;
 	uint64_t extent = ROADS_EXTENT;
+	uint64_t keys = 0;
+	uint64_t values = 0;
+	reading->round_key = UINT64_MAX;
+	reading->round_value_count = 0;
 	for (Run look = run; field(&look, &number, &value, &bytes);) {
 		if (number == LAYER_NAME)
 			named = (size_t)(bytes.end - bytes.at) == sizeof LAYER - 1 && memcmp(bytes.at, LAYER, sizeof LAYER - 1) == 0;
+		if (number == LAYER_KEYS) {
+			if ((size_t)(bytes.end - bytes.at) == sizeof ROUND_KEY - 1 &&
+				memcmp(bytes.at, ROUND_KEY, sizeof ROUND_KEY - 1) == 0)
+				reading->round_key = keys;
+			keys++;
+		}
+		if (number == LAYER_VALUES) {
+			uint32_t inner_number = 0;
+			uint64_t inner_value = 0;
+			Run inner;
+			for (Run one = bytes; field(&one, &inner_number, &inner_value, &inner);) {
+				if (inner_number == VALUE_BOOL && inner_value != 0 && reading->round_value_count < ROUND_VALUES)
+					reading->round_values[reading->round_value_count++] = values;
+			}
+			values++;
+		}
 		if (number == LAYER_EXTENT)
 			extent = value;
 	}
@@ -314,16 +377,22 @@ static bool layer(Reading *reading, Run run)
 	if (extent == 0 || extent > 1u << 20)
 		return false;
 	reading->scale = (double)ROADS_EXTENT / (double)extent;
+	for (uint32_t pass = 0; pass < 2; pass++) {
+		reading->rounds = pass == 0;
+		for (Run features = run; field(&features, &number, &value, &bytes);) {
+			if (number == LAYER_FEATURES && !feature(reading, bytes))
+				return false;
+		}
+	}
 	while (field(&run, &number, &value, &bytes)) {
-		if (number == LAYER_FEATURES && !feature(reading, bytes))
-			return false;
 	}
 	return !run.bad;
 }
 
 static bool read_by(const uint8_t *bytes, size_t size_bytes, uint32_t cell, RoadsLines *lines, uint8_t *seen)
 {
-	Reading reading = { lines, seen, cell, ROADS_EXTENT / cell + 1, 1.0 };
+	Reading reading = { .lines = lines, .seen = seen, .cell = cell, .cells = ROADS_EXTENT / cell + 1, .scale = 1.0,
+		.round_key = UINT64_MAX };
 	memset(seen, 0, ROADS_SEEN_BYTES);
 	lines->count = 0;
 	lines->pieces_read = 0;
@@ -344,6 +413,7 @@ bool roads_read(const uint8_t *bytes, size_t size_bytes, RoadsTile tile, RoadsLi
 {
 	lines->tile = tile;
 	lines->count = 0;
+	lines->round_count = 0;
 	for (uint32_t i = 0; i < COARSER; i++) {
 		if (!read_by(bytes, size_bytes, CELLS[i], lines, scratch->seen)) {
 			lines->count = 0;
@@ -373,6 +443,9 @@ bool roads_read(const uint8_t *bytes, size_t size_bytes, RoadsTile tile, RoadsLi
 	memcpy(next, lines->square_first, ROADS_SQUARE_COUNT * sizeof next[0]);
 	for (uint32_t i = 0; i < lines->count; i++)
 		lines->pieces[next[scratch->square[i]]++] = scratch->pieces[i];
+	lines->round_count = 0;
+	for (uint32_t i = 0; i < lines->count; i++)
+		lines->round_count += lines->pieces[i].round != 0;
 	return true;
 }
 
@@ -439,7 +512,7 @@ float roads_square(const RoadsGrid *grid, uint32_t square, double towards[3])
 }
 
 void roads_ribbon(const RoadsGrid *grid, const double from[3], float from_height, const double to[3],
-	float to_height, float vertices[ROADS_RIBBON_VERTICES][ROADS_VERTEX_FLOATS])
+	float to_height, bool all_round, float vertices[ROADS_RIBBON_VERTICES][ROADS_VERTEX_FLOATS])
 {
 	// The corners of a ribbon: which side of the line, and which end.
 	static const float CORNERS[ROADS_RIBBON_VERTICES] = { 1.0f, -1.0f, 2.0f, -2.0f };
@@ -448,7 +521,8 @@ void roads_ribbon(const RoadsGrid *grid, const double from[3], float from_height
 			vertices[i][axis] = (float)(from[axis] * (1.0 + (double)from_height) - grid->middle[axis]);
 			vertices[i][3 + axis] = (float)(to[axis] * (1.0 + (double)to_height) - grid->middle[axis]);
 		}
-		vertices[i][6] = CORNERS[i];
+		// A panorama's corners are 3 and 4, as the others' are 1 and 2.
+		vertices[i][6] = CORNERS[i] + (all_round ? (CORNERS[i] < 0.0f ? -2.0f : 2.0f) : 0.0f);
 	}
 }
 
@@ -494,4 +568,8 @@ void roads_pixel_constants(float shown, float half_width, float constants[ROADS_
 	constants[5] = half_width * LIGHT_SHARE;
 	constants[6] = EDGE_DARK;
 	constants[7] = 0.0f;
+	constants[8] = ROUND_COLOR[0];
+	constants[9] = ROUND_COLOR[1];
+	constants[10] = ROUND_COLOR[2];
+	constants[11] = 0.0f;
 }

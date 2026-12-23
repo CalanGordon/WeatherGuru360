@@ -99,6 +99,8 @@ static const uint32_t TEXT_ARGB = 0xFFD8E4F0;
 static const uint32_t DIM_ARGB = 0xFF8098B0;
 // What is said of the yellow lines is as yellow.
 static const uint32_t YELLOW_ARGB = 0xFFFFD840;
+// The blue of a line of panoramas (src/roads.c), for the words about them.
+static const uint32_t ROUND_ARGB = 0xFF40B4FF;
 // A place's name stands over a shadow of itself; and how far the app's text at the top left and the logos at
 // the top right reach across the frame, in pixels, where no name goes.
 // A status line with fewer frames a second than this counts as slow: the display takes 60, and 30 when a frame
@@ -266,6 +268,10 @@ typedef struct {
 	bool hint_known;
 	float hint_m;
 	float hint_turn;
+	// The same of the nearest panorama, if the list has one.
+	bool hint_round;
+	float hint_round_m;
+	float hint_round_turn;
 	bool hint_settled;
 	bool hint_joining;
 	uint32_t hint_frames;
@@ -1051,10 +1057,18 @@ static void street_frame(App *app, float seconds)
 			double nearest = -1.0;
 			double north_m = 0.0;
 			double east_m = 0.0;
+			double nearest_round = -1.0;
+			double round_north_m = 0.0;
+			double round_east_m = 0.0;
 			for (uint32_t i = 0; i < street_list_count; i++) {
 				const double north = (street_list[i].lat - ask_lat) * radius_m;
 				const double east = (street_list[i].lon - ask_lon) * cos_lat * radius_m;
 				const double away = north * north + east * east;
+				if (street_list[i].spherical && (nearest_round < 0.0 || away < nearest_round)) {
+					nearest_round = away;
+					round_north_m = north;
+					round_east_m = east;
+				}
 				if (nearest < 0.0 || away < nearest) {
 					nearest = away;
 					north_m = north;
@@ -1067,6 +1081,11 @@ static void street_frame(App *app, float seconds)
 			double turn = atan2(east_m, north_m) - ask_heading;
 			turn -= 2.0 * (double)APP_PI * floor((turn + (double)APP_PI) / (2.0 * (double)APP_PI));
 			app->hint_turn = (float)turn;
+			app->hint_round = nearest_round >= 0.0;
+			app->hint_round_m = app->hint_round ? (float)sqrt(nearest_round) : 0.0f;
+			double round_turn = atan2(round_east_m, round_north_m) - ask_heading;
+			round_turn -= 2.0 * (double)APP_PI * floor((round_turn + (double)APP_PI) / (2.0 * (double)APP_PI));
+			app->hint_round_turn = (float)round_turn;
 			app->hint_settled = street_loader_settled(app->earth_view ? earth_latitude(ask_lat) : ask_lat, ask_lon,
 				RAIL_LIST_M);
 		}
@@ -1494,7 +1513,7 @@ static void draw_owners(const App *app, int32_t left, int32_t bottom)
 	// What isn't Google's is named apart from what is, as their terms ask.
 	(void)snprintf(text, sizeof text, "Clouds: NOAA nowCOAST.   Time: Open-Meteo.%s%s",
 		app->atlas_on ? "   Borders and names: Natural Earth." : "",
-		lines_drawn(app) ? "   Yellow lines: Mapillary, CC BY-SA." : "");
+		lines_drawn(app) ? "   Yellow and blue lines: Mapillary, CC BY-SA." : "");
 	xsdk_text_draw(left, bottom, 1, DIM_ARGB, text);
 	// The car is somebody's too, and is said so wherever it shows.
 	if (app->car.placed)
@@ -1671,22 +1690,31 @@ static void draw_hud(const App *app, time_t utc)
 	const int32_t help = bottom - (globe->earth_drawn && app->car.placed ? line : 0);
 	// A car that the street's photographs are on for, and that is on none: where the nearest are.
 	if (app->driving && app->with_street && app->street_on && !app->street_view) {
-		const float turn = app->hint_turn;
+		// A panorama, which shows all the way round, is what is pointed to if the list has one.
+		const float turn = app->hint_round ? app->hint_round_turn : app->hint_turn;
 		const char *const way = fabsf(turn) < APP_PI / 4.0f ? "ahead" : fabsf(turn) > APP_PI * 3.0f / 4.0f ? "behind"
 			: turn > 0.0f ? "to the right" : "to the left";
 		if (app->hint_joining)
 			(void)snprintf(text, sizeof text, "Street view: joining, its photographs are on their way");
+		else if (app->hint_round && app->hint_round_m < (float)RAIL_JOIN_M)
+			(void)snprintf(text, sizeof text, "360 street view: here. Drive along the blue line to join it");
+		else if (app->hint_round)
+			(void)snprintf(text, sizeof text, "360 street view: %.0f m %s. Drive onto a blue line and along it to join",
+				(double)app->hint_round_m, way);
 		else if (app->hint_known && app->hint_m < (float)RAIL_JOIN_M)
 			(void)snprintf(text, sizeof text, "Street view: here, but none of it goes on the way the car faces. "
 				"Turn along a yellow line");
 		else if (app->hint_known)
-			(void)snprintf(text, sizeof text, "Street view: %.0f m %s. Drive onto a yellow line and along it to join",
+			(void)snprintf(text, sizeof text, "No 360 photos within 300 m. Forward-only street view: %.0f m %s, "
+				"along a yellow line",
 				(double)app->hint_m, way);
 		else if (app->hint_settled)
-			(void)snprintf(text, sizeof text, "Street view: none within 300 m. The yellow lines are where there is some");
+			(void)snprintf(text, sizeof text, "Street view: none within 300 m. Blue lines have 360 photos, yellow "
+				"ones forward photos");
 		else
 			(void)snprintf(text, sizeof text, "Street view: looking for photographs about the car");
-		xsdk_text_draw(left, help - line * 11 / 2, 1, YELLOW_ARGB, text);
+		xsdk_text_draw(left, help - line * 11 / 2, 1, app->hint_round && !app->hint_joining ? ROUND_ARGB : YELLOW_ARGB,
+			text);
 	}
 	xsdk_text_draw(left, help - line * 9 / 2, 1, DIM_ARGB,
 		app->driving ?
@@ -1714,7 +1742,7 @@ static void draw_hud(const App *app, time_t utc)
 			"Buildings: OpenFreeMap \xC2\xA9 OpenMapTiles Data from OpenStreetMap");
 	if (lines_drawn(app))
 		xsdk_text_draw(left, bottom - line * 4, 1, DIM_ARGB,
-			"Yellow lines: where Mapillary (mapillary.com) has street photographs, CC BY-SA 4.0.");
+			"Yellow lines: where Mapillary (mapillary.com) has street photographs; blue: 360 ones. CC BY-SA 4.0.");
 	if (app->atlas_on)
 		xsdk_text_draw(left, bottom - line * 5 / 2, 1, DIM_ARGB, "Borders and names: Natural Earth.");
 	// EOX's licence asks for these words; with Google's tiles on the way, none of EOX's are fetched or shown.
@@ -2200,9 +2228,10 @@ static void run(App *app)
 		if (now - status_at >= STATUS_SECONDS && app->lines_shown > 0.0f) {
 			StreetLoaderCounts lines;
 			street_loader_counts(&lines);
-			app_log("app: the lines of where photographs are: %u tiles asked for and %u answered, %u pieces held; %u "
-				"tiles taken, %u ribbons made of them, %u drawn last frame, %u written so far",
+			app_log("app: the lines of where photographs are: %u tiles asked for and %u answered, %u pieces held, %u "
+				"of them of panoramas; %u tiles taken, %u ribbons made of them, %u drawn last frame, %u written so far",
 				(unsigned)lines.lines_asked, (unsigned)lines.lines_answered, (unsigned)lines.lines_pieces,
+				(unsigned)lines.lines_round,
 				(unsigned)app->globe.roads.taken, (unsigned)roads_draw_built(&app->globe.roads),
 				(unsigned)app->globe.roads.drawn, (unsigned)app->globe.roads.written);
 		}

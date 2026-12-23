@@ -69,7 +69,7 @@ void street_draw_create(StreetDraw *draw)
 	}
 	draw->floor_address = xsdk_gpu_address(draw->floor_memory);
 	for (uint32_t i = 0; i < STREET_SHOWN_MAX; i++) {
-		status = xsdk_texture_create(&draw->held[i].picture, XSDK_FORMAT_DXT1, STREET_PICTURE_SIDE,
+		status = xsdk_texture_create(&draw->held[i].picture, XSDK_FORMAT_DXT1, STREET_PICTURE_ACROSS,
 			STREET_PICTURE_SIDE, 1, true);
 		if (!NT_SUCCESS(status)) {
 			app_log("street: no texture for a photograph, so there is no street: 0x%08X", (unsigned)status);
@@ -203,14 +203,14 @@ bool street_draw_place(StreetDraw *draw, const StreetLoaded *loaded, float eye_m
 	held->origin[2] = cos(lat) * cos(lon) * lift;
 	held->vertex_count = mesh->vertex_count;
 	held->index_count = mesh->index_count;
-	held->across = (float)loaded->width / (float)STREET_PICTURE_SIDE;
+	held->across = (float)loaded->width / (float)STREET_PICTURE_ACROSS;
 	held->down = (float)loaded->height / (float)STREET_PICTURE_SIDE;
 	const uint32_t block = slot / STREET_HELD_TOGETHER;
 	const uint32_t at_bytes = slot % STREET_HELD_TOGETHER * HELD_BYTES;
 	write_mesh(draw->memory[block], at_bytes, mesh->vertices, mesh->vertex_count, at_bytes + HELD_VERTEX_BYTES,
 		mesh->indices, mesh->index_count);
 	xsdk_gpu_invalidate(draw->memory_address[block] + at_bytes, HELD_BYTES);
-	xsdk_texture_upload(&held->picture, 0, loaded->blocks, STREET_PICTURE_SIDE / 4 * 8);
+	xsdk_texture_upload(&held->picture, 0, loaded->blocks, STREET_PICTURE_ACROSS / 4 * 8);
 	xsdk_gpu_invalidate(held->picture.address, held->picture.size_bytes);
 	held->used = true;
 	draw->placed++;

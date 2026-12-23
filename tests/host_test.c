@@ -3736,6 +3736,30 @@ static void check_street(void)
 				const bool round = street_next(cross, 6, &cross[2], 0.0, STREET_BACK, radius_m, &to, &way);
 				check("street: at the street's end there is nothing ahead, and the way back is the photograph before",
 					!street_next(cross, 6, &cross[2], 0.0, STREET_AHEAD, radius_m, &to, &way) && round && to == 1);
+				// A street of panoramas with a photograph that looked along it, north, between the first two: the
+				// panoramas are taken before it, further off though they are, both to go on and to join at.
+				static StreetPhoto mixed[4];
+				memset(mixed, 0, sizeof mixed);
+				for (uint32_t i = 0; i < 4; i++) {
+					snprintf(mixed[i].id, sizeof mixed[i].id, "m%u", (unsigned)i);
+					mixed[i].spherical = i != 1;
+				}
+				mixed[1].lat = 4.0 / radius_m;
+				// A camera level and looking north: a quarter turn about the east.
+				mixed[1].rotation[0] = pi / 2.0;
+				mixed[2].lat = 12.0 / radius_m;
+				mixed[3].lat = 20.0 / radius_m;
+				const bool to_round = street_next(mixed, 4, &mixed[0], 0.0, STREET_AHEAD, radius_m, &to, &way) && to == 2;
+				const double beside[3] = { 0.0, sin(5.0 / radius_m), cos(5.0 / radius_m) };
+				uint32_t joined = 4;
+				const bool join_round = street_enter(mixed, 4, beside, 0.0, radius_m, 25.0, &joined, &way) && joined == 0;
+				// With no panorama on the way, the photograph that looked along it is the next as before.
+				mixed[2].spherical = mixed[3].spherical = false;
+				mixed[2].rotation[0] = mixed[3].rotation[0] = pi / 2.0;
+				const bool to_plain = street_next(mixed, 4, &mixed[0], 0.0, STREET_AHEAD, radius_m, &to, &way) && to == 1;
+				check("street: a panorama is taken before a nearer photograph that looked one way, to go on to and to "
+					"join at, and without one the nearest is", fabs(street_facing(&mixed[1])) < 1e-9 && to_round &&
+					join_round && to_plain);
 			}
 			check("street: with no photographs there is nowhere to go",
 				!street_next(photos, 0, found[0], ahead, STREET_AHEAD, radius_m, &next, &after) &&
@@ -4074,8 +4098,10 @@ static uint64_t zig(int32_t value)
 	return ((uint32_t)value << 1) ^ (uint32_t)(value >> 31);
 }
 
-// A feature of a layer: of a kind, its geometry a move to the first point and a line to each of the others.
-static void put_feature(TileBytes *layer, uint32_t kind, const int32_t (*points)[2], uint32_t count)
+// A feature of a layer: of a kind, tagged as of panoramas or not (the layer's first name, and its second value
+// or its first), its geometry a move to the first point and a line to each of the others.
+static void put_feature(TileBytes *layer, uint32_t kind, bool all_round, const int32_t (*points)[2],
+	uint32_t count)
 {
 	static TileBytes geometry;
 	static TileBytes feature;
@@ -4091,6 +4117,8 @@ static void put_feature(TileBytes *layer, uint32_t kind, const int32_t (*points)
 	}
 	feature.size = 0;
 	put_number(&feature, 1, 7);
+	const uint8_t tags[2] = { 0, all_round ? 1 : 0 };
+	put_bytes(&feature, 2, tags, sizeof tags);
 	put_number(&feature, 3, kind);
 	put_bytes(&feature, 4, geometry.bytes, geometry.size);
 	put_bytes(layer, 2, feature.bytes, feature.size);
@@ -4099,6 +4127,12 @@ static void put_feature(TileBytes *layer, uint32_t kind, const int32_t (*points)
 static void put_layer(TileBytes *tile, TileBytes *layer, const char *name, uint32_t extent)
 {
 	put_bytes(layer, 1, (const uint8_t *)name, strlen(name));
+	// The names and the values the features are tagged with, after the features as an encoder puts them.
+	static const uint8_t NO[2] = { 7 << 3, 0 };
+	static const uint8_t YES[2] = { 7 << 3, 1 };
+	put_bytes(layer, 3, (const uint8_t *)"is_pano", 7);
+	put_bytes(layer, 4, NO, sizeof NO);
+	put_bytes(layer, 4, YES, sizeof YES);
 	put_number(layer, 5, extent);
 	put_number(layer, 15, 2);
 	put_bytes(tile, 3, layer->bytes, layer->size);
@@ -4153,25 +4187,26 @@ static void check_roads(void)
 		by_side[0].x == tile.x && by_side[1].x == tile.x + 1 && by_side[1].y == tile.y);
 
 	// A tile whose layer counts 8,192 units a side: a street from west to east, the same street driven again
-	// two units beside it, a street across it that starts north of the tile, a point, and a layer of another
-	// name. The street is 21 pieces, its second run none; the cross street 7, its other two being the next
-	// tile's.
+	// two units beside it and with a camera that sees all round, a street across it that starts north of the
+	// tile, a point, and a layer of another name. The street is 21 pieces, those of the panoramas though they
+	// come second, and none of the other run; the cross street 7, its other two being the next tile's.
 	bytes.size = layer.size = 0;
 	const int32_t street[2][2] = { { 200, 200 }, { 2200, 200 } };
 	const int32_t again[2][2] = { { 200, 204 }, { 2200, 204 } };
 	const int32_t across[2][2] = { { 1200, -200 }, { 1200, 600 } };
 	const int32_t point[1][2] = { { 900, 900 } };
 	const int32_t other[2][2] = { { 3000, 3000 }, { 5000, 5000 } };
-	put_feature(&layer, 2, other, 2);
+	put_feature(&layer, 2, false, other, 2);
 	put_layer(&bytes, &layer, "image", 8192);
-	put_feature(&layer, 2, street, 2);
-	put_feature(&layer, 2, again, 2);
-	put_feature(&layer, 1, point, 1);
-	put_feature(&layer, 2, across, 2);
+	put_feature(&layer, 2, false, street, 2);
+	put_feature(&layer, 2, true, again, 2);
+	put_feature(&layer, 1, true, point, 1);
+	put_feature(&layer, 2, false, across, 2);
 	put_layer(&bytes, &layer, "sequence", 8192);
 	const bool read = roads_read(bytes.bytes, bytes.size, tile, &lines, &scratch);
 	double along = 0.0;
 	double down = 0.0;
+	bool kinds = true;
 	bool in_order = lines.square_first[0] == 0 && lines.square_first[ROADS_SQUARE_COUNT] == lines.count;
 	for (uint32_t square = 0; square < ROADS_SQUARE_COUNT; square++) {
 		in_order = in_order && lines.square_first[square] <= lines.square_first[square + 1];
@@ -4180,6 +4215,9 @@ static void check_roads(void)
 			const int32_t x = (piece->from[0] + piece->to[0]) / 2 * ROADS_SQUARES / ROADS_EXTENT;
 			const int32_t y = (piece->from[1] + piece->to[1]) / 2 * ROADS_SQUARES / ROADS_EXTENT;
 			in_order = in_order && (uint32_t)(y * ROADS_SQUARES + x) == square;
+			// The street's pieces are the panoramas', which ran at 204 of the layer's units, 102 of the tile's.
+			kinds = kinds && (piece->from[1] == piece->to[1] ? piece->round == 1 && piece->from[1] == 102 :
+				piece->round == 0);
 			if (piece->from[1] == piece->to[1])
 				along += piece->to[0] - piece->from[0];
 			else
@@ -4193,6 +4231,8 @@ static void check_roads(void)
 		"across another kept, and what is past the tile's edge left to the next tile",
 		read && lines.count == 28 && lines.pieces_read == 49 && lines.cell == ROADS_CELL_LEAST && lines.no_room == 0 &&
 		fabs(along - 1000.0) < 2.0 && fabs(down - 311.0) < 3.0 && lines.tile.x == tile.x);
+	check("roads: where panoramas and other photographs run one street its line is the panoramas', and the tile "
+		"says how many of its pieces are", read && kinds && lines.round_count == 21);
 	check("roads: the pieces are in order of the square of the tile each is in", in_order);
 
 	// Cut short, the same bytes are no tile; and no bytes at all are a tile of no lines.
@@ -4207,7 +4247,7 @@ static void check_roads(void)
 	bytes.size = layer.size = 0;
 	for (int32_t i = 1; i <= 157; i++) {
 		const int32_t wide[2][2] = { { 0, 26 * i }, { 4095, 26 * i } };
-		put_feature(&layer, 2, wide, 2);
+		put_feature(&layer, 2, false, wide, 2);
 	}
 	put_layer(&bytes, &layer, "sequence", 4096);
 	const bool many = roads_read(bytes.bytes, bytes.size, tile, &lines, &scratch);
@@ -4259,7 +4299,7 @@ static void check_roads(void)
 	roads_towards(&grid, 1040, 1010, to, &square_lat, &square_lon);
 	float vertices[ROADS_RIBBON_VERTICES][ROADS_VERTEX_FLOATS];
 	const float high = 200.0f / 6371000.0f;
-	roads_ribbon(&grid, from, high, to, high * 2.0f, vertices);
+	roads_ribbon(&grid, from, high, to, high * 2.0f, false, vertices);
 	bool ribbon = vertices[0][6] == 1.0f && vertices[1][6] == -1.0f && vertices[2][6] == 2.0f && vertices[3][6] == -2.0f;
 	for (uint32_t i = 0; i < ROADS_RIBBON_VERTICES; i++) {
 		for (int axis = 0; axis < 3; axis++) {
@@ -4269,6 +4309,10 @@ static void check_roads(void)
 				fabs((double)vertices[i][3 + axis] - there) < 1e-10;
 		}
 	}
+	float round_vertices[ROADS_RIBBON_VERTICES][ROADS_VERTEX_FLOATS];
+	roads_ribbon(&grid, from, high, to, high * 2.0f, true, round_vertices);
+	ribbon = ribbon && round_vertices[0][6] == 3.0f && round_vertices[1][6] == -3.0f &&
+		round_vertices[2][6] == 4.0f && round_vertices[3][6] == -4.0f && round_vertices[3][5] == vertices[3][5];
 	uint16_t indices[2 * ROADS_RIBBON_INDICES];
 	roads_ribbon_indices(indices, 2);
 	check("roads: a ribbon's corners each have the piece's two ends from the tile's middle, at their heights",
@@ -4293,7 +4337,7 @@ static void check_roads(void)
 	roads_pixel_constants(0.5f, 3.0f, pixel);
 	check("roads: the shader is given depths a little nearer than the ground's, the tile's middle from the camera, "
 		"and a yellow line", given && pixel[0] > 0.9f && pixel[1] > 0.7f && pixel[2] < 0.3f && pixel[3] == 0.5f &&
-		pixel[4] == 3.0f && pixel[5] > 0.5f && pixel[5] < 3.0f);
+		pixel[4] == 3.0f && pixel[5] > 0.5f && pixel[5] < 3.0f && pixel[10] > 0.9f && pixel[8] < 0.4f);
 }
 
 int main(void)

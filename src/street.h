@@ -72,6 +72,9 @@ typedef struct {
 typedef struct {
 	char id[STREET_ID_MAX];
 	char picture_url[STREET_URL_MAX];
+	// The same picture twice as wide, 2,048 pixels, or empty: what a panorama is shown from, as its width is all
+	// the way round and a view takes a fifth of it.
+	char sharp_url[STREET_URL_MAX];
 	char mesh_url[STREET_URL_MAX];
 } StreetAddresses;
 

@@ -60,6 +60,7 @@ typedef struct {
 	XsdkShader line_vertex;
 	XsdkShader line_pixel;
 	XsdkShader road_vertex;
+	XsdkShader road_pixel;
 	XsdkTexture day;
 	XsdkTexture night;
 	// The clouds: the satellites' map on a cube, the noise that gives them billows, and the frame they are drawn

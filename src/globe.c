@@ -119,7 +119,7 @@ enum {
 _Static_assert(LINE_VERT_PUSH_REGISTERS * 4 == ATLAS_VERTEX_CONSTANTS, "line.vert takes a mat4 and four vec4");
 _Static_assert(LINE_FRAG_PUSH_REGISTERS * 4 == ATLAS_PIXEL_CONSTANTS, "line.frag takes two vec4");
 _Static_assert(ROAD_VERT_PUSH_REGISTERS * 4 == ROADS_VERTEX_CONSTANTS, "road.vert takes a mat4 and two vec4");
-_Static_assert((int)ROADS_PIXEL_CONSTANTS == (int)ATLAS_PIXEL_CONSTANTS, "the roads' lines are drawn by line.frag");
+_Static_assert(ROAD_FRAG_PUSH_REGISTERS * 4 == ROADS_PIXEL_CONSTANTS, "road.frag takes three vec4");
 _Static_assert(ROADS_RIBBON_BYTES == 4 * ATLAS_VERTEX_BYTES, "a road's ribbon has a border's layout");
 _Static_assert(ATLAS_VERTEX_BYTES == 28, "line_layout is of a vec3 and a vec4");
 _Static_assert(LINE_INDICES_BYTES % 4 == 0, "GPU memory is written a word at a time");
@@ -198,6 +198,7 @@ static bool make_shaders(Globe *globe)
 		load_shader(&globe->line_vertex, &line_vert, "line.vert") &&
 		load_shader(&globe->line_pixel, &line_frag, "line.frag") &&
 		load_shader(&globe->road_vertex, &road_vert, "road.vert") &&
+		load_shader(&globe->road_pixel, &road_frag, "road.frag") &&
 		set_layout(&globe->road_vertex, line_layout, 2, (const uint32_t[]){ ATLAS_VERTEX_BYTES }, "road.vert") &&
 		set_layout(&globe->tile_vertex, tile_layout, 3, (const uint32_t[]){ TILE_STRIDE_BYTES, RELIEF_STRIDE_BYTES },
 			"tile.vert") &&
@@ -978,14 +979,14 @@ static void draw_roads(Globe *globe, const Camera *camera, const GlobeFrame *fra
 	if (!roads->ready || frame->roads <= 0.0f)
 		return;
 	xsdk_gpu_set_blend(&globe->blend_cover);
-	xsdk_gpu_set_shaders(&globe->road_vertex, &globe->line_pixel);
+	xsdk_gpu_set_shaders(&globe->road_vertex, &globe->road_pixel);
 	xsdk_built_shader_set_literals(&road_vert);
-	xsdk_built_shader_set_literals(&line_frag);
+	xsdk_built_shader_set_literals(&road_frag);
 	for (uint32_t pass = 0; pass < 2; pass++) {
 		xsdk_gpu_set_depth_stencil(pass == 0 ? &globe->depth_off : &globe->depth_read);
 		float pixel_constants[ROADS_PIXEL_CONSTANTS];
 		roads_pixel_constants(frame->roads * (pass == 0 ? ROADS_THROUGH : 1.0f), ROADS_HALF_WIDTH, pixel_constants);
-		xsdk_gpu_set_pixel_constants(LINE_FRAG_PUSH, pixel_constants, LINE_FRAG_PUSH_REGISTERS);
+		xsdk_gpu_set_pixel_constants(ROAD_FRAG_PUSH, pixel_constants, ROAD_FRAG_PUSH_REGISTERS);
 		for (uint32_t place = 0; place < ROADS_TILES; place++) {
 			const RoadsHeld *const held = &roads->held[place];
 			if (!held->held || held->built == 0)
@@ -1560,6 +1561,8 @@ void globe_destroy(Globe *globe)
 	xsdk_gpu_free(globe->star_vertices);
 	xsdk_gpu_free(globe->tile_meshes);
 	xsdk_shader_free(&globe->line_pixel);
+	xsdk_shader_free(&globe->road_pixel);
+	xsdk_shader_free(&globe->road_vertex);
 	xsdk_shader_free(&globe->line_vertex);
 	xsdk_shader_free(&globe->over_pixel);
 	xsdk_shader_free(&globe->cloud_pixel);

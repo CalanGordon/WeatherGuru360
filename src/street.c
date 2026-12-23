@@ -152,6 +152,11 @@ static bool read_addresses(Json element, StreetAddresses *addresses)
 	if (!json_member(element, "thumb_1024_url", &value) ||
 		!json_string(value, addresses->picture_url, sizeof addresses->picture_url))
 		return false;
+	// The wider picture is taken if the server names one.
+	if (!json_member(element, "thumb_2048_url", &value) ||
+		!json_string(value, addresses->sharp_url, sizeof addresses->sharp_url) ||
+		strncmp(addresses->sharp_url, "https://", 8) != 0)
+		addresses->sharp_url[0] = 0;
 	if (!json_member(element, "mesh", &value) || !json_member(value, "url", &inner) ||
 		!json_string(inner, addresses->mesh_url, sizeof addresses->mesh_url))
 		return false;
@@ -223,7 +228,7 @@ void street_cell_query(char query[STREET_QUERY_MAX], int32_t row, int32_t column
 void street_addresses_query(char query[STREET_QUERY_MAX], const char ids[][STREET_ID_MAX], uint32_t count)
 {
 	static const char START[] = "https://graph.mapillary.com/images?image_ids=";
-	static const char END[] = "&fields=id,thumb_1024_url,mesh";
+	static const char END[] = "&fields=id,thumb_1024_url,thumb_2048_url,mesh";
 	memcpy(query, START, sizeof START);
 	size_t length = sizeof START - 1;
 	uint32_t named = 0;
@@ -637,6 +642,8 @@ bool street_next_from(const StreetPhoto *photos, uint32_t count, const StreetPho
 		turn == STREET_BACK ? PI : 0.0);
 	const double off_most = turn == STREET_AHEAD ? OFF_AHEAD_MOST : OFF_TURN_MOST;
 	bool found = false;
+	// A panorama, which shows all the way round, is taken before any photograph that looked one way.
+	bool found_round = false;
 	double best = 0.0;
 	const double cos_lat = cos(from->lat);
 	for (uint32_t i = 0; i < count; i++) {
@@ -679,8 +686,9 @@ bool street_next_from(const StreetPhoto *photos, uint32_t count, const StreetPho
 			score *= 0.5;
 		else if (apart < ONE_VISIT_S && apart > -ONE_VISIT_S)
 			score *= 0.7;
-		if (!found || score < best) {
+		if (!found || (to->spherical && !found_round) || (to->spherical == found_round && score < best)) {
 			found = true;
+			found_round = to->spherical;
 			best = score;
 			*next = i;
 			*heading_after = after;
@@ -693,6 +701,8 @@ bool street_enter(const StreetPhoto *photos, uint32_t count, const double toward
 	double radius_m, double reach_m, uint32_t *entry, double *heading_after)
 {
 	bool found = false;
+	// A panorama, which shows all the way round, is taken before any photograph that looked one way.
+	bool found_round = false;
 	double best = 0.0;
 	const double lat = asin(fmin(fmax(towards[1], -1.0), 1.0));
 	const double lon = atan2(towards[0], towards[2]);
@@ -711,8 +721,10 @@ bool street_enter(const StreetPhoto *photos, uint32_t count, const double toward
 		const double off = fabs(within_turn(facing - heading));
 		// The nearest, a camera that looked the car's way before one that looked across it or back.
 		const double score = away + off * 12.0;
-		if (!found || score < best) {
+		const bool all_round = photos[i].spherical;
+		if (!found || (all_round && !found_round) || (all_round == found_round && score < best)) {
 			found = true;
+			found_round = all_round;
 			best = score;
 			*entry = i;
 			*heading_after = facing;

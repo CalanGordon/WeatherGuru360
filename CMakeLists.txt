@@ -109,6 +109,7 @@ xsdk_add_shaders(app
 	src/shaders/globe.frag
 	src/shaders/line.frag
 	src/shaders/line.vert
+	src/shaders/road.frag
 	src/shaders/road.vert
 	src/shaders/over.frag
 	src/shaders/star.frag

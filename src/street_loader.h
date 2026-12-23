@@ -18,15 +18,18 @@ enum {
 	STREET_TOKEN_MAX = 128,
 	// The photographs held on the GPU at once, and so the most the app names as wanted; and the most the list
 	// holds, 180 bytes each.
-	STREET_SHOWN_MAX = 40,
+	STREET_SHOWN_MAX = 24,
 	STREET_KNOWN_MAX = 12000,
-	// A picture's texture is this many texels a side, the picture in its top left.
+	// A picture's texture is this many texels down and twice as many across, the picture in its top left: a
+	// panorama, 2,048 by 1,024, fills it, and a photograph that looked one way is 1,024 at the most either way.
 	STREET_PICTURE_SIDE = 1024,
+	STREET_PICTURE_ACROSS = 2048,
 	STREET_TROUBLE_MAX = 96,
 };
 
 // A photograph ready for the GPU: its mesh, for a camera at the level of the sea, and its picture as DXT1
-// blocks of a texture STREET_PICTURE_SIDE a side, four words each, the picture width by height in its top left.
+// blocks of a texture STREET_PICTURE_ACROSS by STREET_PICTURE_SIDE, four words each, the picture width by height
+// in its top left.
 typedef struct {
 	StreetPhoto photo;
 	StreetMesh mesh;
@@ -53,6 +56,8 @@ typedef struct {
 	uint32_t lines_asked;
 	uint32_t lines_answered;
 	uint32_t lines_pieces;
+	// And how many of those pieces are of panoramas.
+	uint32_t lines_round;
 	// What the last failure was, or empty.
 	char trouble[STREET_TROUBLE_MAX];
 } StreetLoaderCounts;

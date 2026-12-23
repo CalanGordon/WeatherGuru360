@@ -492,7 +492,9 @@ static bool make(CURL *curl, const StreetPhoto *photo, const StreetAddresses *ad
 		trouble("a photograph's mesh was no mesh", NULL);
 		return false;
 	}
-	if (!http_fetch_quick(curl, addresses->picture_url, FETCH_TIMEOUT_S, &answer)) {
+	// A panorama from the wider picture, where the server has one.
+	const bool sharp = photo->spherical && addresses->sharp_url[0] != 0;
+	if (!http_fetch_quick(curl, sharp ? addresses->sharp_url : addresses->picture_url, FETCH_TIMEOUT_S, &answer)) {
 		trouble("a photograph couldn't be fetched", &answer);
 		free(answer.bytes);
 		street_mesh_free(&loaded->mesh);
@@ -501,11 +503,14 @@ static bool make(CURL *curl, const StreetPhoto *photo, const StreetAddresses *ad
 	Image picture = { 0 };
 	const bool decoded = image_decode(&picture, answer.bytes, answer.size_bytes, "a street photograph");
 	free(answer.bytes);
-	const bool fits = decoded && image_fit_blocks(&picture, STREET_PICTURE_SIDE);
+	// As wide as the texture for a panorama, and no taller than it; half as wide for the rest, which is as
+	// they come.
+	const bool fits = decoded && image_fit_blocks(&picture, sharp ? STREET_PICTURE_ACROSS : STREET_PICTURE_SIDE) &&
+		(picture.height <= STREET_PICTURE_SIDE || image_fit_blocks(&picture, STREET_PICTURE_SIDE));
 	uint16_t *const own = fits ? malloc((size_t)picture.width * picture.height / 4 * sizeof *own) : NULL;
 	// The whole texture's blocks, the picture's in their top left.
-	enum { ACROSS = STREET_PICTURE_SIDE / 4 };
-	loaded->blocks = own ? calloc((size_t)ACROSS * ACROSS * 4, sizeof *loaded->blocks) : NULL;
+	enum { ACROSS = STREET_PICTURE_ACROSS / 4, DOWN = STREET_PICTURE_SIDE / 4 };
+	loaded->blocks = own ? calloc((size_t)ACROSS * DOWN * 4, sizeof *loaded->blocks) : NULL;
 	if (loaded->blocks) {
 		image_to_dxt1(&picture, own);
 		const uint32_t across = picture.width / 4;
@@ -714,12 +719,17 @@ static void *lines_work(void *context)
 			lines_number[place]++;
 			totals.lines_answered++;
 			totals.lines_pieces = 0;
+			totals.lines_round = 0;
 			for (uint32_t s = 0; s < ROADS_TILES; s++)
 				totals.lines_pieces += lines_have[s] ? lines_held[s].count : 0;
+			for (uint32_t s = 0; s < ROADS_TILES; s++)
+				totals.lines_round += lines_have[s] ? lines_held[s].round_count : 0;
 			pthread_mutex_unlock(&lock);
 			if (logged++ < ANSWERS_LOGGED)
-				app_log("street: a tile of the lines of where photographs are has %u pieces of %u, left out by cells "
+				app_log("street: a tile of the lines of where photographs are has %u pieces, %u of them of panoramas, "
+					"of %u, left out by cells "
 					"of %u units, %u with no room; %u KB packed, %u unpacked, in %.1f s", (unsigned)incoming.count,
+					(unsigned)incoming.round_count,
 					(unsigned)incoming.pieces_read, (unsigned)incoming.cell, (unsigned)incoming.no_room,
 					(unsigned)(answer.packed_bytes / 1024), (unsigned)(none ? 0 : answer.size_bytes / 1024),
 					answer.seconds);

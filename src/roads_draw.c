@@ -111,7 +111,7 @@ static uint32_t write_ribbons(RoadsDraw *roads, uint32_t place, const RoadsGroun
 		const float to_height =
 			under(held, ground, context, piece->to[0], piece->to[1], piece->from[0], piece->from[1], to);
 		float vertices[ROADS_RIBBON_VERTICES][ROADS_VERTEX_FLOATS];
-		roads_ribbon(&held->grid, from, from_height + LIFT, to, to_height + LIFT, vertices);
+		roads_ribbon(&held->grid, from, from_height + LIFT, to, to_height + LIFT, piece->round != 0, vertices);
 		uint32_t words[RIBBON_WORDS];
 		memcpy(words, vertices, sizeof words);
 		for (uint32_t word = 0; word < RIBBON_WORDS; word++)

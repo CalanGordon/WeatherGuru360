@@ -38,8 +38,8 @@ enum {
 	ROADS_RIBBON_BYTES = ROADS_RIBBON_VERTICES * ROADS_VERTEX_FLOATS * 4,
 	// What road.vert takes: a mat4 and two vec4.
 	ROADS_VERTEX_CONSTANTS = 24,
-	// What line.frag takes: two vec4.
-	ROADS_PIXEL_CONSTANTS = 8,
+	// What road.frag takes: three vec4.
+	ROADS_PIXEL_CONSTANTS = 12,
 	// A tile's part of its address, "13/4400/2840".
 	ROADS_PATH_MAX = 24,
 	// The cells a piece is left out by are no finer than this many of a tile's units, and the bits that say
@@ -58,6 +58,8 @@ typedef struct {
 typedef struct {
 	int16_t from[2];
 	int16_t to[2];
+	// 1 if the photographs taken along it are panoramas, which show all the way round; else 0.
+	int16_t round;
 } RoadsPiece;
 
 typedef struct {
@@ -68,6 +70,8 @@ typedef struct {
 	uint32_t pieces_read;
 	uint32_t cell;
 	uint32_t no_room;
+	// How many of the pieces are of panoramas.
+	uint32_t round_count;
 	// Where each square's pieces start, the squares row by row from the north-west, and after the last, the
 	// count.
 	uint16_t square_first[ROADS_SQUARE_COUNT + 1];
@@ -114,9 +118,10 @@ void roads_grid(RoadsTile tile, bool squashed, RoadsGrid *grid);
 void roads_towards(const RoadsGrid *grid, int32_t x, int32_t y, double towards[3], double *lat, double *lon);
 // The middle of a square of a tile, and how far from it, in Earth radii, the ends of its pieces may be.
 float roads_square(const RoadsGrid *grid, uint32_t square, double towards[3]);
-// A piece's ribbon: each end from the tile's middle, the end being so far above the sphere, in Earth radii.
+// A piece's ribbon: each end from the tile's middle, the end being so far above the sphere, in Earth radii,
+// and whether it is of panoramas, which road.vert knows by a corner's number being 3 or 4 and not 1 or 2.
 void roads_ribbon(const RoadsGrid *grid, const double from[3], float from_height, const double to[3],
-	float to_height, float vertices[ROADS_RIBBON_VERTICES][ROADS_VERTEX_FLOATS]);
+	float to_height, bool all_round, float vertices[ROADS_RIBBON_VERTICES][ROADS_VERTEX_FLOATS]);
 void roads_ribbon_indices(uint16_t *indices, uint32_t count);
 
 // What road.vert takes for a tile's ribbons: the camera's projection with every depth brought nearer by the
@@ -125,7 +130,8 @@ void roads_ribbon_indices(uint16_t *indices, uint32_t count);
 // pixels.
 void roads_vertex_constants(const Camera *camera, const RoadsGrid *grid, float width, float height,
 	float half_width, float nearer, float constants[ROADS_VERTEX_CONSTANTS]);
-// What line.frag takes for them: a yellow line with a dark edge, `shown` of it.
+// What road.frag takes for them: a line with a dark edge, `shown` of it, yellow where the photographs look one
+// way and blue where they are panoramas.
 void roads_pixel_constants(float shown, float half_width, float constants[ROADS_PIXEL_CONSTANTS]);
 
 #endif
