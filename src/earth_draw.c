@@ -36,7 +36,7 @@ enum {
 	// How long a mesh waits for memory before it is dropped, and how long before a file that failed, or a mesh
 	// dropped, is asked for again; a file the server no longer has is never asked for again.
 	ARRIVAL_WAIT_FRAMES = 30,
-	RETRY_FRAMES = 600,
+	RETRY_FRAMES = 240,
 	GONE_FRAMES = 0x40000000,
 	// xsdk draws at most 65,535 indices a call; this many are whole triangles and whole words.
 	DRAW_INDICES_MOST = 65532,
@@ -44,8 +44,9 @@ enum {
 
 static const float TAKE_BUDGET_MS = 4.0f;
 // How many pixels a tile may be wrong by before the tiles under it are wanted, and the most that goes up to while
-// the view asks for more than can be held. Google's tiles have about ten texels to the length they are wrong by.
-static const float ERROR_BASE = 24.0f;
+// the view asks for more than can be held. Google's tiles have about fourteen texels to the length they are wrong
+// by, so at sixteen pixels a texel of a tile's picture is about a pixel of the screen.
+static const float ERROR_BASE = 16.0f;
 static const float ERROR_MOST = 128.0f;
 // In Earth radii: a tile wider than the first is of a whole region and stays held, and one wider than the second
 // is too coarse to stand the camera on.

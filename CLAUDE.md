@@ -199,6 +199,16 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   mesh is made in parts of at most 16,384 vertices (`src/city.h`), each drawn by itself with 16-bit indices.
   A tile of a real city, `tests/osm_sample.pbf.gz`, is what showed a single part to be far too few.
 
+- **A tile's mesh is a glTF, whose world has y up; the tiles' boxes are in the Earth's own axes, z up.** Whoever
+  draws 3D Tiles turns the glTF's world (x, y, z) to (x, -z, y); Google's matrix in each file is the turn back.
+  The first build left that out, so the camera chose the tiles for the place it looked at and they were drawn a
+  quarter turn away, the Earth lying on its side and nothing sharpening where one looked. `tests/host_test.c`
+  now holds a real tile's mesh to its own box.
+- **Six TLS handshakes at once, at start-up, were too many:** four went unanswered for 13 s until Google hung
+  up. `src/earth_loader.c`'s threads make their first connection one after another.
+- **Google's tiles are light for the console:** 100 tiles of 19,000 triangles drew at 58 frames a second with the
+  clouds on, and 500 meshes from far out took 18 MB.
+
 ## Where to look in xsdk
 
 Don't guess an API. Clone xsdk into a temporary folder outside this repository, as a read-only reference, at the

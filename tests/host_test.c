@@ -2225,20 +2225,21 @@ static void check_earth_mesh(void)
 	float vertices[3 * EARTH_VERTEX_FLOATS];
 	EarthSpan span = { 0 };
 	earth_mesh_vertices(&mesh, 0, vertices, &span);
-	// Google's matrix stands the mesh's own y up out of the equator's plane and its z south: 100 m along the
-	// mesh's x is 100 m out from the Earth's centre here, and 50 m up y and 200 m back along z is 200 m west
-	// and 50 m south.
+	// The mesh's own axes are the Earth's: x out through 0 north 0 east, y through 90 east, z through the north
+	// pole. Google's matrix turns them to glTF's, y up, and reading a tile turns them back: 100 m along the
+	// mesh's x is 100 m out from the Earth's centre here, and 50 m along y and 200 m back along z is 50 m east
+	// and 200 m south.
 	check("earth: the mesh's middle and its vertices are where its matrix puts them, in the app's axes",
 		fabs(origin[0]) < 1e-12 && fabs(origin[1]) < 1e-12 && fabs(origin[2] - 1.0) < 1e-12 &&
 		near(vertices[0], 0.0f, 1e-12f) && near(vertices[2], 0.0f, 1e-12f) &&
 		near(vertices[5], 0.0f, 1e-12f) && near(vertices[6], 0.0f, 1e-12f) && near(vertices[7], 100.0f * metre, 1e-11f) &&
-		near(vertices[10], -200.0f * metre, 1e-11f) && near(vertices[11], (float)(-50.0 * stretch) * metre, 1e-11f) &&
+		near(vertices[10], 50.0f * metre, 1e-11f) && near(vertices[11], (float)(-200.0 * stretch) * metre, 1e-11f) &&
 		near(vertices[12], 0.0f, 1e-12f));
 	check("earth: each vertex has its place in the picture", near(vertices[3], 0.0f, 1e-6f) &&
 		near(vertices[8], 1.0f, 1e-6f) && near(vertices[9], 0.0f, 1e-6f) && near(vertices[13], 0.25f, 1e-6f) &&
 		near(vertices[14], 0.75f, 1e-6f));
-	check("earth: what the vertices span is counted: the highest 100 m up, the furthest 206 m from the middle",
-		span.count == 3 && near((span.highest - 1.0f) / metre, 100.0f, 1.0f) && near(span.reach / metre, 206.2f, 0.5f) &&
+	check("earth: what the vertices span is counted: the highest 100 m up, the furthest 207 m from the middle",
+		span.count == 3 && near((span.highest - 1.0f) / metre, 100.0f, 1.0f) && near(span.reach / metre, 206.8f, 0.5f) &&
 		span.radius_sum > 3.0 && span.radius_sum < 3.0 + 110.0 / EARTH_RADIUS_M);
 
 	size = make_glb(glb, sizeof glb, "", 2);
@@ -2246,9 +2247,27 @@ static void check_earth_mesh(void)
 	span = (EarthSpan){ 0 };
 	if (plain)
 		earth_mesh_vertices(&mesh, 0, vertices, &span);
-	// With no matrix the mesh's axes are Google's own: its x is the app's z, its y the app's x.
-	check("earth: a mesh with no matrix is left where it is", plain && mesh.origin[0] == 0.0 &&
-		near(vertices[7], 100.0f * metre, 1e-11f) && near(vertices[10], 50.0f * metre, 1e-11f));
+	// With no matrix the mesh's axes are glTF's: y up, which is north, and z the other way from 90 east.
+	check("earth: a mesh with no matrix is turned from glTF's axes to the Earth's", plain && mesh.origin[0] == 0.0 &&
+		near(vertices[7], 100.0f * metre, 1e-11f) && near(vertices[10], 200.0f * metre, 1e-11f) &&
+		near(vertices[11], (float)(50.0 * stretch) * metre, 1e-11f));
+	// A tile of Google's as it came, over the south-east Pacific: its box's middle in its tile set, and its
+	// mesh's matrix, both to the metre. The console drew the first build's meshes a quarter turn from their
+	// boxes, the Earth lying on its side, as nothing here held the one to the other.
+	static const char real_place[] =
+		"\"matrix\":[1,0,0,0,0,0,-1,0,0,1,0,0,-2537678,-2730416,6126498,1],";
+	static const double real_box[3] = { -2069622.0, -4996509.0, -2294802.0 };
+	size = make_glb(glb, sizeof glb, real_place, 2);
+	double over = 0.0;
+	if (earth_mesh_read(glb, size, &mesh, why)) {
+		double box[3];
+		earth_mesh_origin(&mesh, origin);
+		earth_place(real_box, box);
+		over = (origin[0] * box[0] + origin[1] * box[1] + origin[2] * box[2]) /
+			sqrt((origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]) *
+				(box[0] * box[0] + box[1] * box[1] + box[2] * box[2]));
+	}
+	check("earth: a real tile's mesh is over the middle of its own box, within a degree or two", over > 0.9995);
 	size = make_glb(glb, sizeof glb, google_place, 3);
 	check("earth: a triangle that names a vertex its part hasn't is refused, with the reason",
 		!earth_mesh_read(glb, size, &mesh, why) && strstr(why, "vertex") != NULL);

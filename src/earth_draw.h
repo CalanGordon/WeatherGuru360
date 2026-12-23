@@ -16,7 +16,7 @@
 
 enum {
 	// The meshes held at once, and the blocks their memory comes in.
-	EARTH_HELD_MAX = 768,
+	EARTH_HELD_MAX = 2048,
 	EARTH_CHUNKS_MAX = 12,
 	// Whose the meshes' pictures are: so many names, each so long with its end.
 	EARTH_OWNERS_MAX = 32,

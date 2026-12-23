@@ -667,6 +667,17 @@ bool earth_mesh_read(const uint8_t *glb, size_t size_bytes, EarthMesh *mesh, cha
 		return fail(why, "it has no mesh");
 	if (!read_place(node, mesh, why))
 		return false;
+	// A glTF's world has y up, and a tile's world, the Earth's own, has z up, through the north pole: whoever draws
+	// 3D Tiles turns the one into the other, x to x, y to z and z to y's other way (3D Tiles 1.0, "glTF
+	// transforms"). Google's matrix is the turn back, so its meshes' own axes are the Earth's.
+	for (uint32_t column = 0; column < 3; column++) {
+		const double up = mesh->turn[column][1];
+		mesh->turn[column][1] = -mesh->turn[column][2];
+		mesh->turn[column][2] = up;
+	}
+	const double up = mesh->origin[1];
+	mesh->origin[1] = -mesh->origin[2];
+	mesh->origin[2] = up;
 
 	Json meshes = { 0 };
 	Json found = { 0 };

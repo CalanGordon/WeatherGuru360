@@ -19,6 +19,8 @@ enum {
 	DONE_MAX = 12,
 	FETCH_TIMEOUT_S = 30,
 	IDLE_MS = 15,
+	// How long after the thread before it a thread makes its first connection.
+	FIRST_APART_MS = 600,
 	STOP_WAIT_MS = 3000,
 	// A session that can't be opened is tried again after this long, and one whose requests Google refuses is
 	// opened anew, but no sooner than this after it was opened: a session lasts some hours, and each is one of the
@@ -479,6 +481,10 @@ static void *work(void *context)
 	EarthWant *const want = malloc(sizeof *want);
 	EarthLoaded *const loaded = malloc(sizeof *loaded);
 	char *const url = malloc(URL_MAX);
+	// A thread's first connection is a TLS handshake, which takes the console's processor a second or so: six at
+	// once, while the maps were still being made ready, left four of them unanswered for so long that Google hung
+	// up after 13 s. So the threads make their first one after another.
+	bool first = worker > 0;
 	while (want && loaded && url && !http_stopping()) {
 		if (!http_online()) {
 			(void)http_sleep(1);
@@ -489,7 +495,8 @@ static void *work(void *context)
 		pthread_mutex_lock(&lock);
 		const bool open_now = curl && !session_open && !session_opening && time(NULL) >= session_retry_at;
 		session_opening = session_opening || open_now;
-		const bool fetch = curl && session_open && next_wanted(worker, want);
+		const bool wait_turn = first && session_open;
+		const bool fetch = curl && session_open && !wait_turn && next_wanted(worker, want);
 		pthread_mutex_unlock(&lock);
 		if (open_now) {
 			const bool opened = open_session(curl);
@@ -498,6 +505,12 @@ static void *work(void *context)
 			if (!opened)
 				session_retry_at = time(NULL) + SESSION_RETRY_S;
 			pthread_mutex_unlock(&lock);
+			continue;
+		}
+		if (wait_turn) {
+			first = false;
+			for (uint32_t waited = 0; waited < worker * FIRST_APART_MS && !http_stopping(); waited += IDLE_MS)
+				nanosleep(&(struct timespec){ .tv_nsec = IDLE_MS * 1000 * 1000 }, NULL);
 			continue;
 		}
 		if (!fetch) {
