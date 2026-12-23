@@ -363,6 +363,7 @@ Commit first; only commits ship.
 | `mac/toolchain.sh [--force]` | starts and follows the Toolchain workflow (template repository only) |
 | `mac/setup-keychain.sh` | once: stores the console's FTP password in the Keychain |
 | `mac/setup-ion-token.sh` | once: stores a Cesium ion access token in the Keychain |
+| `mac/setup-mapillary-token.sh` | once: stores a Mapillary access token in the Keychain, for the street photographs the app is to show next; nothing reads it yet |
 | `mac/push-ion-token.sh [--remove] [ip]` | copies that token to the console as `ion.token`, or takes it off again |
 
 Aurora's FTP server only runs while Aurora is on screen, so deploy and read the log with the app closed. A running
