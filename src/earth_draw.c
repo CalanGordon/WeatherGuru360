@@ -19,8 +19,11 @@ enum {
 	UNIT_BYTES = 4096,
 	CHUNK_BYTES = 8 * 1024 * 1024,
 	CHUNK_UNITS = CHUNK_BYTES / UNIT_BYTES,
-	// What is left of the console's memory for everything else, after the blocks are taken.
-	MEMORY_LEFT_MB = 72,
+	// What is left of the console's memory for everything else, after the blocks are taken: the maps and the
+	// clouds as they are decoded, the tree of tiles, every thread's pictures on their way to the GPU. 72 left
+	// 69 once the street's photographs had theirs, and that run stopped without a word as the clouds' map
+	// was decoded; the street's memory is now taken before this is measured.
+	MEMORY_LEFT_MB = 88,
 	VERTEX_BYTES = EARTH_VERTEX_FLOATS * 4,
 	COORDS_OFFSET_BYTES = 12,
 	// A mesh's memory is another's only this many frames after it was last drawn: the frames queued still read it.
@@ -677,7 +680,7 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 		look->shadows, look->shadow_height, CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR),
 		(float)(EARTH_RADIUS_M / EARTH_GRAIN_GONE_M), (float)(EARTH_RADIUS_M / EARTH_GRAIN_FINE_GONE_M),
 		(float)EARTH_GRAIN_FINER, (float)EARTH_GRAIN_STRENGTH,
-		look->grain_middle, 0.0f, 0.0f, 0.0f,
+		look->grain_middle, (float)(EARTH_RADIUS_M / EARTH_GLINT_WHOLE_M), 0.0f, 0.0f,
 	};
 	xsdk_gpu_set_blend(&earth->opaque);
 	xsdk_gpu_set_depth_stencil(&earth->depth_on);

@@ -2,6 +2,8 @@
 // Google's photographs of the Earth, on the meshes they were taken of. A photograph has its own day's light in it,
 // so by day it shows as it is, under the clouds' shadows; toward night it dims, reddens at the terminator as the
 // ground does (globe.frag), and is left by night as the land by moonlight, dark and blue.
+// The sea mirrors the sun as the globe's own does: a photograph has no water marked in it, so what is dark and
+// far bluer than it is red is taken for sea, from far enough off that a shadow or a roof isn't.
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_from_eye;
 layout(location = 2) in vec3 v_grain;
@@ -23,7 +25,8 @@ layout(push_constant) uniform Push {
 	// The grain. x: 1 over the distance it is gone by, in Earth radii. y: the same for the fine grain. z: how many
 	// times finer the fine grain is. w: how strong both are.
 	vec4 grain;
-	// x: the noise's middle value, which leaves the ground as light as it was.
+	// x: the noise's middle value, which leaves the ground as light as it was. y: 1 over the distance the sea's
+	// glint is whole from, in Earth radii; it is gone at a quarter of that.
 	vec4 grain_middle;
 } pc;
 
@@ -55,8 +58,16 @@ void main()
 	float over = clamp((texture(u_cover, normal + slant).r - pc.clouds.z) * pc.clouds.w, 0.0, 1.0);
 	float shadow = over * over * (3.0 - 2.0 * over) * pc.clouds.x;
 
+	// The sums are globe.frag's, with a sea that has to be bluer to count, as a city's shadows are bluish too.
+	float water = clamp((photo.b - photo.r) / max(photo.b, 0.04) * 2.5 - 0.75, 0.0, 1.0) *
+		clamp(away * pc.grain_middle.y * 1.3333 - 0.3333, 0.0, 1.0);
+	vec3 look = v_from_eye * (-1.0 / max(away, 0.0000001));
+	float mirror = max(dot(normal, normalize(look + pc.sun.xyz)), 0.0001);
+	float glint = pow(mirror, 120.0) * 0.9 + pow(mirror, 12.0) * 0.12;
+
 	float grey = dot(day, vec3(0.30, 0.50, 0.20));
 	vec3 night = vec3(0.050, 0.068, 0.120) * (grey * 0.8 + 0.05);
 	vec3 color = day * tint * ((1.0 - shadow) * (0.02 + 1.02 * daylight)) + night * (1.0 - daylight);
+	color += vec3(1.0, 0.93, 0.80) * (glint * water * daylight * (1.0 - shadow));
 	o_color = vec4(color, 1.0);
 }

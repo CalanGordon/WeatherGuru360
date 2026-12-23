@@ -33,6 +33,10 @@ place, up its hills and off its roofs, stopped by its walls and whatever else st
 | Y | take a screenshot (`mac/shots.sh` fetches them) |
 | Back | leave, as Xbox Home in the Guide does |
 
+If the app ever stops, a fault in it or a picture that stands still for ten seconds, it starts itself again
+where it was, the view and the car with it, and says so in the corner for a while; `guard.log` beside the
+`.xex` keeps why, and `mac/log.sh` prints it.
+
 It needs the console on a network with a way out to the internet for the clouds, the time, the forecast, the
 satellite tiles, the land's heights and the buildings; without one it still draws the globe from the maps built
 into it, and
@@ -58,6 +62,9 @@ until single houses and trees stand in 3D, from 40 m over the ground at the clos
 are given a fine grain, as they are no sharper than 10 cm. Cesium ion's free Community account streams them,
 with no Google
 account and no card; it is for one person's own use, and counts 1,000 starts of the tiles a month.
+They take the ground over once the camera is under 5,000 km. From further out the globe is the app's own,
+where the sea mirrors the sun and the night side has its cities' lights, and Google's sea is given the
+same glint of the sun below that.
 
 1. Sign up at https://ion.cesium.com/signup, open "Access Tokens" and copy the default token.
 2. `mac/setup-ion-token.sh` once: macOS asks for the token and keeps it in the Keychain.
@@ -235,7 +242,7 @@ Aurora's FTP server only runs while Aurora is on screen, so deploy and read the 
 | `mac/ship.sh [--rebuild] [--no-deploy] [ip]` | push, then follow the build and deploy; `--rebuild` builds the same commit again |
 | `mac/watch-build.sh [--rebuild] [--no-deploy] [ip]` | follow the build of the commit you are on, then deploy |
 | `mac/deploy.sh [ip]` | copy the latest build to the console |
-| `mac/log.sh [ip]` | print the app's log from the console |
+| `mac/log.sh [ip]` | print the app's log from the console, and what it kept of runs that stopped |
 | `mac/shots.sh [ip]` | fetch the screenshots the last run took into `shots/` |
 | `mac/previews.sh` | fetch the frames the latest build drew with the app's shaders into `previews/` |
 | `mac/toolchain.sh [--force]` | start and follow the Toolchain workflow |

@@ -553,7 +553,7 @@ bool globe_make_clouds_frame(Globe *globe, uint32_t width, uint32_t height)
 	return size_clouds_frame(globe, CLOUDS_SIZES[0][0], CLOUDS_SIZES[0][1]);
 }
 
-bool globe_create(Globe *globe, bool with_earth)
+bool globe_create(Globe *globe, bool with_earth, bool with_street)
 {
 	memset(globe, 0, sizeof *globe);
 	globe->with_earth = with_earth;
@@ -566,6 +566,8 @@ bool globe_create(Globe *globe, bool with_earth)
 		return false;
 	make_borders(globe);
 	car_draw_create(&globe->car);
+	if (with_street)
+		street_draw_create(&globe->street);
 	// Without its buildings, or without Google's tiles, the globe still shows: the reason is logged.
 	if (with_earth)
 		earth_draw_create(&globe->earth);
@@ -1148,10 +1150,15 @@ void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 			frame->height);
 		take_logos(globe);
 	}
+	// From far out the ground stays the globe's own, and between the two heights it stays what it was.
+	if (camera->height < GLOBE_EARTH_UNDER || globe->street_drawn)
+		globe->earth_near = true;
+	else if (camera->height > GLOBE_EARTH_OVER)
+		globe->earth_near = false;
 	// Google's tiles are the ground and what stands on it both, once they cover the view. A field of the forecast
 	// is painted on the globe's own ground, as their terms keep other maps off them.
 	globe->earth_drawn =
-		globe->with_earth && !frame->plain && frame->field < 0 && earth_draw_shows(&globe->earth);
+		globe->with_earth && !frame->plain && frame->field < 0 && globe->earth_near && earth_draw_shows(&globe->earth);
 	take_maps(globe, frame);
 	if (globe->earth_drawn) {
 		// The globe's own ground isn't drawn then, and none of it is chosen or made.

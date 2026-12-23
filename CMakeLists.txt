@@ -46,6 +46,8 @@ add_executable(app
 	src/files.c
 	src/forecast.c
 	src/globe.c
+	src/guard.c
+	src/guard_watch.c
 	src/gzip.c
 	src/http.c
 	src/image.c
@@ -67,7 +69,9 @@ add_executable(app
 	src/weather.c
 )
 set_target_properties(app PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
-target_compile_options(app PRIVATE -Wall -Wextra -Werror)
+# -fstack-usage writes how much stack each function takes beside its object file, which the build lists the
+# largest of: a stack that runs out hangs the console, and no handler can catch it (src/guard_watch.c).
+target_compile_options(app PRIVATE -Wall -Wextra -Werror -fstack-usage)
 # Other people's headers: no warnings from them.
 target_include_directories(app SYSTEM PRIVATE third_party/stb "${APP_DEPS}/include")
 # libcurl is static.

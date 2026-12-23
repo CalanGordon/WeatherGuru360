@@ -24,6 +24,8 @@
 #include "earth_loader.h"
 #include "forecast.h"
 #include "globe.h"
+#include "guard.h"
+#include "guard_watch.h"
 #include "http.h"
 #include "net.h"
 #include "shot.h"
@@ -62,6 +64,8 @@ enum {
 	OWNERS_MAX = 100,
 	// How long the network is silent, with requests waiting, before the screen says so.
 	SILENCE_SHOWN_S = 5,
+	// How long the screen says that the app stopped and started itself again.
+	RESUMED_SHOWN_S = 40,
 	EARTH_RADIUS_KM = 6371,
 	EARTH_AROUND_M = 40075017,
 	// The heights below which a screenshot is taken by itself, the first time the ground there is sharp.
@@ -130,6 +134,12 @@ static const float CLOCK_RATE = 3600.0f;
 static const float CLOCK_SPEED_UP = 1.5f;
 // When the screenshots that need no button are taken, in seconds: after the start, and after the clouds arrive.
 static const float SHOT_AT_SECONDS = 4.0f;
+// How long the buttons that try the guard are held, and how long a car waits for its ground after the
+// guard has started the app again.
+static const float GUARD_TRY_SECONDS = 1.0f;
+static const double RESUME_CAR_SECONDS = 25.0;
+// How long the camera has to have been low enough for Google's tiles before a run is asked whether they came.
+static const float EARTH_NEAR_CHECKED_SECONDS = 20.0f;
 static const float SHOT_AFTER_CLOUDS_SECONDS = 5.0f;
 // And once a field of the forecast has shown in full this long, once for each field.
 static const float SHOT_AFTER_FIELD_SECONDS = 1.5f;
@@ -296,6 +306,20 @@ typedef struct {
 	uint32_t earth_sharp_frames;
 	bool shot_earth;
 	bool shot_earth_low[LOW_SHOTS];
+	// How long the camera has been low enough for Google's tiles; and the frames from higher than that,
+	// and those of them that drew the tiles all the same, which should be none.
+	float earth_near_seconds;
+	uint32_t far_frames;
+	uint32_t far_earth_frames;
+	// The guard: how long the buttons that try it have been held; until when the screen says that the app
+	// stopped and started itself again; and the car the run before had, to be put back, by when and where.
+	float guard_held;
+	double resumed_until;
+	bool resume_car;
+	double resume_car_by;
+	double resume_car_lat;
+	double resume_car_lon;
+	float resume_car_heading;
 } App;
 
 static double seconds_now(void)
@@ -326,10 +350,14 @@ static INPUT_GAMEPAD read_pads(uint16_t *buttons)
 // Whether Back was pressed to end the app. It counts only once it has been seen up with the Guide closed, so the
 // press that closes the Guide, or one held as the app starts, doesn't end it: a title that ends while the Guide is
 // open hangs (xsdk:docs/PITFALLS.md, "Ending under the Guide").
+// Whether the Guide was open when the pad was last read, for the guard.
+static bool guide_open_now;
+
 static bool exit_pressed(uint16_t buttons)
 {
 	static bool armed;
 	const bool guide_open = xsdk_system_ui_open();
+	guide_open_now = guide_open;
 	const bool down = buttons & EXIT_BUTTONS;
 	if (guide_open || !down) {
 		armed = !guide_open;
@@ -1353,6 +1381,9 @@ static void draw_hud(const App *app, time_t utc)
 		earth_loader_counts(&counts);
 		if (app->field_drawn >= 0)
 			(void)snprintf(text, sizeof text, "Ground: NASA Blue Marble, under the forecast");
+		else if (!globe->earth_near)
+			(void)snprintf(text, sizeof text, "Ground: NASA Blue Marble; Google's 3D tiles from under %u km",
+				(unsigned)(GLOBE_EARTH_UNDER * EARTH_RADIUS_KM) / 100 * 100);
 		else if (silent_s > 0)
 			(void)snprintf(text, sizeof text, "Ground: NASA Blue Marble. Google's 3D tiles are asked for, but the "
 				"network has been silent for %u s", silent_s);
@@ -1386,6 +1417,11 @@ static void draw_hud(const App *app, time_t utc)
 	(void)snprintf(text, sizeof text, "%.0f fps", app->frame_seconds > 0.0f ? 1.0f / app->frame_seconds : 0.0f);
 	xsdk_text_measure(text, 1, &text_width, &text_height);
 	xsdk_text_draw((int32_t)(app->width - text_width) - left, top, 1, DIM_ARGB, text);
+	if (app->seconds < app->resumed_until) {
+		static const char notice[] = "The app stopped, and has started itself again";
+		xsdk_text_measure(notice, 1, &text_width, &text_height);
+		xsdk_text_draw((int32_t)(app->width - text_width) - left, top + line * 3 / 2, 1, TEXT_ARGB, notice);
+	}
 
 	const int32_t bottom = (int32_t)app->height - top - line;
 	// With Google's tiles the car's credit is over their lines, and the help a line higher for it.
@@ -1592,6 +1628,111 @@ static void stand_on_land(App *app, float seconds, bool checking)
 	camera->under = under;
 }
 
+// Tells the guard where the view is and what is on, for the run that would follow this one if it stopped.
+static void tell_guard(const App *app)
+{
+	GuardPlace place = {
+		.lat = map_latitude(app),
+		.lon = app->camera.lon,
+		.clock_offset = app->playing ? 0.0 : app->clock_offset,
+		.altitude = app->camera.altitude,
+		.tilt = app->camera.tilt,
+		.heading = app->camera.heading,
+		.field = app->field,
+		.hud = app->hud,
+		.atlas_on = app->atlas_on,
+		.clouds_on = app->clouds_on,
+		.street_on = app->street_on,
+		.car = app->car.placed && app->driving,
+	};
+	if (place.car) {
+		const double lat = asin(fmin(fmax(app->car.towards[1], -1.0), 1.0));
+		place.car_lat = app->earth_view ? earth_latitude(lat) : lat;
+		place.car_lon = atan2(app->car.towards[0], app->car.towards[2]);
+		place.car_heading = app->car.heading;
+	}
+	const uint32_t showing = (app->globe.earth_drawn ? GUARD_SHOWING_EARTH : 0) |
+		(app->globe.street_drawn ? GUARD_SHOWING_STREET : 0) | (place.car ? GUARD_SHOWING_CAR : 0);
+	guard_frame(guide_open_now, &place, (uint32_t)(app->camera.height * EARTH_RADIUS_KM), showing);
+}
+
+// The view a run starts with when the guard started it: where the run before was, and less of that the more
+// often the app has stopped in a row, as the place may be what stops it.
+static void resume(App *app)
+{
+	GuardCarry carry;
+	if (!guard_resumed(&carry))
+		return;
+	app->resumed_until = app->seconds + RESUMED_SHOWN_S;
+	const GuardPlace *const place = &carry.place;
+	const uint32_t trust = guard_place_trust(carry.restarts);
+	// A run that stopped before its first frames were checked had no place yet.
+	if (trust == 0 || place->altitude <= 0.0f) {
+		app_log("guard: the view starts where it always does");
+		return;
+	}
+	app->camera.lat = place->lat;
+	app->camera.lon = place->lon;
+	app->hud = place->hud;
+	app->atlas_on = place->atlas_on;
+	app->clouds_on = place->clouds_on;
+	app->street_on = place->street_on;
+	if (trust == 1) {
+		app_log("guard: the view is over the place it was at, from high up and with no car");
+		return;
+	}
+	app->camera.altitude = place->altitude;
+	app->camera.tilt = place->tilt;
+	app->camera.heading = place->heading;
+	app->field = place->field;
+	app->clock_offset = place->clock_offset;
+	// The car is put back once the ground it stood on has arrived, or after a while without it.
+	app->resume_car = place->car;
+	app->resume_car_by = app->seconds + RESUME_CAR_SECONDS;
+	app->resume_car_lat = place->car_lat;
+	app->resume_car_lon = place->car_lon;
+	app->resume_car_heading = place->car_heading;
+	app_log("guard: the view is back where it was, %.2f km from the place looked at%s",
+		(double)place->altitude * EARTH_RADIUS_KM, place->car ? ", and the car comes back once its ground has" : "");
+}
+
+// Puts the car back where the run before had it.
+static void resume_car(App *app)
+{
+	app->resume_car = false;
+	if (!app->globe.car.ready)
+		return;
+	const double lat = app->earth_view ? earth_sphere_latitude(app->resume_car_lat) : app->resume_car_lat;
+	const double cos_lat = cos(lat);
+	const double towards[3] = { cos_lat * sin(app->resume_car_lon), sin(lat), cos_lat * cos(app->resume_car_lon) };
+	car_place(&app->car, &app->globe.car.model, towards, app->resume_car_heading, sphere_radius_m(app), car_ground,
+		app);
+	app->driving = true;
+	app->fly_across = app->fly_ahead = app->turn = app->tip = app->zoom = 0.0f;
+	app->levelling = false;
+	app->chase_turn = 0.0f;
+	app->chase_tilt = CHASE_TILT;
+	app->chase_far = false;
+	app->cars_placed++;
+	app_log("guard: the car is back where it was");
+}
+
+// Trying the guard on the console: both shoulder buttons held with both sticks clicked, for a second, is a
+// store to no address; with Start held too it is a frame that never ends. Either should bring the app back
+// by itself, where it was.
+static void try_guard(App *app, uint16_t buttons, float seconds)
+{
+	const uint16_t all = INPUT_GAMEPAD_LEFT_SHOULDER | INPUT_GAMEPAD_RIGHT_SHOULDER | INPUT_GAMEPAD_LEFT_THUMB |
+		INPUT_GAMEPAD_RIGHT_THUMB;
+	app->guard_held = (buttons & all) == all ? app->guard_held + seconds : 0.0f;
+	if (app->guard_held < GUARD_TRY_SECONDS)
+		return;
+	if (buttons & INPUT_GAMEPAD_START)
+		guard_try_stall();
+	else
+		guard_try_fault();
+}
+
 // Each frame: read the pads, move the camera, draw the globe and the text into eDRAM, then resolve eDRAM into the next
 // front buffer and show it. A resolve undoes the target and the draws' state, so everything is set again every frame.
 static void run(App *app)
@@ -1608,10 +1749,12 @@ static void run(App *app)
 	double names_seconds = 0.0;
 	double wait_seconds = 0.0;
 	for (uint32_t frame = 0;; frame++) {
+		guard_mark(GUARD_INPUT);
 		uint16_t buttons = 0;
 		const INPUT_GAMEPAD pad = read_pads(&buttons);
 		if (exit_pressed(buttons)) {
 			app_log("app: Back pressed after %u frames", (unsigned)frame);
+			guard_mark(GUARD_LEAVING);
 			return;
 		}
 		const double now = seconds_now();
@@ -1624,6 +1767,9 @@ static void run(App *app)
 
 		const bool checking = frame <= CHECK_FRAME;
 		const bool shot_button = buttons & (uint16_t)~app->buttons_before & INPUT_GAMEPAD_Y;
+		guard_mark(GUARD_STEER);
+		if (!checking)
+			try_guard(app, buttons, seconds);
 		if (!checking) {
 			if (frame == CHECK_FRAME + 1) {
 				// From the check's view to the start's.
@@ -1633,12 +1779,14 @@ static void run(App *app)
 				app->camera.lat = START_LAT;
 				app->camera.lon = sun_lon + START_FROM_SUN;
 				app->camera.altitude = START_ALTITUDE;
+				resume(app);
 				app->buttons_before = buttons;
 			}
 			follow_forecast(app);
 			steer(app, &pad, buttons, seconds);
 			globe_advance(&app->globe, seconds);
 		}
+		guard_mark(GUARD_CLOUDS);
 		CloudsCube clouds;
 		if (net_take_clouds(&clouds)) {
 			const double start = seconds_now();
@@ -1671,6 +1819,7 @@ static void run(App *app)
 				app->car.radius_m = sphere_radius_m(app);
 			}
 		}
+		guard_mark(GUARD_CAR);
 		if (!checking)
 			street_frame(app, seconds);
 		stand_on_land(app, seconds, checking);
@@ -1679,6 +1828,8 @@ static void run(App *app)
 		else if (app->driving && !checking)
 			chase(app, seconds);
 		camera_update(&app->camera, aspect);
+		if (!checking)
+			tell_guard(app);
 		const time_t utc = shown_time(app);
 		GlobeFrame globe_frame = {
 			.utc = utc,
@@ -1700,20 +1851,31 @@ static void run(App *app)
 		};
 		if (app->hud && !checking)
 			legend_place(app, globe_frame.legend);
+		guard_mark(GUARD_PREPARE);
 		globe_prepare(&app->globe, &app->camera, &globe_frame);
 		const EarthDraw *const earth = &app->globe.earth;
 		const bool earth_drawn = app->globe.earth_drawn;
 		const bool earth_sharp = earth_drawn && earth->chosen.wanted == 0 && earth->chosen.whole;
 		app->earth_frames += earth_drawn;
 		app->earth_sharp_frames += earth_sharp;
+		// From far out the ground is the globe's own, with the sea's glint and the night's lights.
+		if (!checking && app->with_earth && app->globe.earth_near)
+			app->earth_near_seconds += seconds;
+		if (!checking && app->with_earth && app->camera.height > GLOBE_EARTH_OVER) {
+			app->far_frames++;
+			app->far_earth_frames += earth_drawn;
+		}
 		const bool sharp =
 			!checking && !app->with_earth && app->globe.patches_sharp == app->globe.patch_count;
 		app->sharp_frames += sharp;
+		if (app->resume_car && !checking && (earth_sharp || sharp || app->seconds >= app->resume_car_by))
+			resume_car(app);
 		if (app->globe.finest_shown > app->finest_shown)
 			app->finest_shown = app->globe.finest_shown;
 		if (app->globe.patch_count > app->patches_most)
 			app->patches_most = app->globe.patch_count;
 
+		guard_mark(GUARD_PRESENT);
 		uint32_t address;
 		const double waiting = seconds_now();
 		work_seconds += waiting - now;
@@ -1722,6 +1884,10 @@ static void run(App *app)
 		wait_seconds += drawing - waiting;
 		if (!NT_SUCCESS(status)) {
 			app_log("app: xsdk_present_begin failed at frame %u: 0x%08X", (unsigned)frame, (unsigned)status);
+			// The GPU has hung (xsdk:docs/PITFALLS.md): nothing draws again in this run, so the app starts
+			// again, unless the Guide is open, under which it can only end.
+			guard_restart("the GPU stopped answering");
+			guard_mark(GUARD_LEAVING);
 			return;
 		}
 		if (frame == 0) {
@@ -1731,9 +1897,12 @@ static void run(App *app)
 			xsdk_gpu_resolve(address, app->width, app->height, SPACE_ARGB);
 		}
 		// The clouds go into a frame of their own first, which the frame then lays over its ground.
+		guard_mark(GUARD_DRAW_CLOUDS);
 		globe_draw_clouds(&app->globe, &app->camera, &globe_frame);
 		xsdk_gpu_set_target(app->width, app->height);
+		guard_mark(GUARD_DRAW);
 		globe_draw(&app->globe, &app->camera, &globe_frame);
+		guard_mark(GUARD_TEXT);
 		const CityDraw *const city = &app->globe.city;
 		if (city->triangles_drawn > app->city_triangles_most)
 			app->city_triangles_most = city->triangles_drawn;
@@ -1742,6 +1911,13 @@ static void run(App *app)
 		// Every so often the log says how the app is doing, so a run that ends without a word still says how far it
 		// got, and how fast it drew what.
 		status_frames++;
+		if (now - status_at >= STATUS_SECONDS) {
+			GuardCounts guard;
+			guard_counts(&guard);
+			app_log("app: %u MB of memory are free, %u at the least; a frame has stood for %u s or more %u times, and %u "
+				"faults outside the app's own code were passed on", (unsigned)guard.free_mb, (unsigned)guard.lowest_mb,
+				(unsigned)GUARD_SAY_SECONDS, (unsigned)guard.said, (unsigned)guard.passed_on);
+		}
 		if (now - status_at >= STATUS_SECONDS && app->driving)
 			app_log("app: the car is %.0f m on at %.0f km/h, its ground %.0f m up; something stopped it %u times; "
 				"of %u heights asked for it and its camera, the grids of Google's meshes gave %u, and %u meshes "
@@ -1829,6 +2005,7 @@ static void run(App *app)
 					(int32_t)app->height - (int32_t)(app->height / 18) - (int32_t)XSDK_TEXT_CELL_HEIGHT);
 		}
 		work_seconds += seconds_now() - drawing;
+		guard_mark(GUARD_CHECK);
 		// The resolve copies eDRAM into the front buffer, then clears eDRAM for the next frame.
 		xsdk_gpu_resolve(address, app->width, app->height, SPACE_ARGB);
 		if (frame == CHECK_FRAME)
@@ -1897,6 +2074,7 @@ static void run(App *app)
 		}
 		if (why)
 			(void)shot_take(address, app->width, app->height, why);
+		guard_mark(GUARD_PRESENT_END);
 		xsdk_present_end();
 	}
 }
@@ -1936,6 +2114,8 @@ int main(void)
 		return 1;
 	}
 	threads_init();
+	// From here a fault or a frame that stands still is logged, and the app starts itself again.
+	guard_start();
 	// With the user's access token for Google's Photorealistic 3D Tiles beside the .xex (mac/push-ion-token.sh),
 	// those are the ground and what stands on it, and the ground's own tiles and the buildings aren't fetched.
 	static char token[EARTH_TOKEN_MAX];
@@ -1981,12 +2161,10 @@ int main(void)
 	app.frame_seconds = 1.0f / 60.0f;
 	app.camera = (Camera){ .lat = CHECK_LAT, .lon = CHECK_LON, .altitude = CHECK_ALTITUDE };
 	const double start = seconds_now();
-	if (!globe_create(&app.globe, with_earth)) {
+	if (!globe_create(&app.globe, with_earth, with_street)) {
 		stop_network();
 		return 1;
 	}
-	if (with_street)
-		street_draw_create(&app.globe.street);
 	app_log("app: the globe was ready in %.2f s", seconds_now() - start);
 
 	status = xsdk_present_open(XSDK_DISPLAY_720P, BUFFERS, SWAP_INTERVAL, &app.width, &app.height);
@@ -1999,6 +2177,7 @@ int main(void)
 	if (!globe_make_clouds_frame(&app.globe, app.width, app.height))
 		app_log("app: no clouds will be drawn");
 	run(&app);
+	guard_mark(GUARD_LEAVING);
 	// The clouds come over HTTPS, so this is also the whole of the network working: an address, a name looked up, a
 	// certificate checked, a picture decoded. It fails when the app is left before they arrive, about ten seconds.
 	app_check("app: the live clouds map reached the globe", app.clouds_at >= 0.0);
@@ -2097,13 +2276,19 @@ int main(void)
 			"frames drew them, %u with every tile as fine as the view asked", (unsigned)earth->tiles_most,
 			(unsigned)earth->triangles_most, (unsigned)earth->finest_most, (unsigned)app.earth_frames,
 			(unsigned)app.earth_sharp_frames);
-		app_check("app: Google's 3D tiles reached the screen", app.earth_frames > 0 && earth->triangles_most > 0);
+		// Only a run that came down to where they are drawn can say.
+		if (app.earth_near_seconds > EARTH_NEAR_CHECKED_SECONDS)
+			app_check("app: Google's 3D tiles reached the screen", app.earth_frames > 0 && earth->triangles_most > 0);
+		if (app.far_frames > 0)
+			app_check("app: from far out the ground was the globe's own, with the sea's glint and the night's lights",
+				app.far_earth_frames == 0);
 		app_log("app: a view with room for the finest tiles asked for coarser ones for %u frames running at most",
 			(unsigned)earth->coarse_most);
 		app_check("app: a view with room for the finest tiles went back to asking for them within 600 frames",
 			earth->coarse_most < 600);
-		app_check("app: every tile of Google's in view came to be as fine as the view asked",
-			app.earth_sharp_frames > 0);
+		if (app.earth_near_seconds > EARTH_NEAR_CHECKED_SECONDS)
+			app_check("app: every tile of Google's in view came to be as fine as the view asked",
+				app.earth_sharp_frames > 0);
 	}
 
 	// And for the forecast: three fields fetched or read from the cache, read as numbers, painted as maps and made
@@ -2159,13 +2344,28 @@ int main(void)
 	app_log("app: %u frames shown in %.1f s, %u vblanks missed", (unsigned)stats.flips, app.seconds,
 		(unsigned)stats.missed);
 	stop_network();
+	guard_mark(GUARD_LEAVING);
 	shot_finish();
+	guard_mark(GUARD_LEAVING);
 	xsdk_present_close();
 	globe_destroy(&app.globe);
 	xsdk_text_close();
 	status = xsdk_gpu_close();
 	if (!NT_SUCCESS(status))
 		app_log("app: xsdk_gpu_close failed: 0x%08X", (unsigned)status);
+	// The guard's own account: its handler was set at the start; here, that its watch found the frames coming
+	// and kept the run's record, which fails when a frame stood, and that memory never ran low.
+	guard_stop();
+	GuardCounts guard;
+	guard_counts(&guard);
+	app_log("guard: a frame stood for %u s or more %u times; %u faults outside the app's own code were passed on; "
+		"the run's record was written %u times; %u MB of memory were free at the least", (unsigned)GUARD_SAY_SECONDS,
+		(unsigned)guard.said, (unsigned)guard.passed_on, (unsigned)guard.beats, (unsigned)guard.lowest_mb);
+	app_check("guard: no frame stood for 3 s or more", guard.said == 0);
+	if (app.seconds > 12.0)
+		app_check("guard: the watch kept the run's record on disk", guard.beats > 0);
+	if (guard.lowest_mb != 0)
+		app_check("guard: 24 MB of memory or more stayed free", guard.lowest_mb >= 24);
 	app_log("app: done");
 	app_log_checks();
 	return 0;

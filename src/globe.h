@@ -141,6 +141,8 @@ typedef struct {
 	// logos their terms ask for wherever they show, each a texture once it has arrived.
 	bool with_earth;
 	bool earth_drawn;
+	// Whether the camera is low enough for them: from far out the ground is the globe's own (GLOBE_EARTH_UNDER).
+	bool earth_near;
 	EarthDraw earth;
 	// The car, which the app places and drives (src/car.h): its model on the GPU.
 	CarDraw car;
@@ -187,10 +189,19 @@ typedef struct {
 	float clouds;
 } GlobeFrame;
 
+// The camera's height, in Earth radii, under which Google's tiles take the place of the globe's own ground,
+// and over which they give it back. From far out the globe's own is the better picture: the sea mirrors
+// the sun, the night has its cities' lights and the land its relief, none of which a photograph has, and
+// Google's from there show nothing more. The day map has a pixel to 10 km, which is a pixel of the screen
+// from 9,700 km, so under 5,000 km it is twice too coarse and the tiles are the sharper.
+#define GLOBE_EARTH_UNDER 0.80f
+#define GLOBE_EARTH_OVER 0.90f
+
 // Loads the shaders, builds the meshes and decodes the maps built into the .xex into textures. The GPU open; drawing
 // thread. False, with the reason logged, if anything fails. With Google's tiles, the memory the ground's own tiles
-// and the buildings would take is theirs.
-bool globe_create(Globe *globe, bool with_earth);
+// and the buildings would take is theirs. With the street's photographs, their memory is taken first, so
+// that Google's tiles, which take all but a share of what is free, leave that share whole.
+bool globe_create(Globe *globe, bool with_earth, bool with_street);
 // Once the display's size is known: makes the frame the clouds are drawn into, which lies past the display's own in
 // eDRAM. Drawing thread. False if its texture can't be made; where eDRAM has no room for it, true, and no clouds
 // are drawn.

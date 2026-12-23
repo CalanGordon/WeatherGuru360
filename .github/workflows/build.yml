@@ -263,7 +263,8 @@ jobs:
           cc -std=gnu17 -O2 -w -Ithird_party/stb -c src/stb_impl.c -o "$RUNNER_TEMP/stb_impl.o"
           cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tests/host_test.c src/app_log.c \
             src/atlas.c src/camera.c src/car.c src/city.c src/clouds.c src/earth.c src/files.c src/forecast.c \
-            src/gzip.c src/image.c src/json.c src/mesh.c src/street.c src/sun.c src/terrain.c src/tiles.c \
+            src/guard.c src/gzip.c src/image.c src/json.c src/mesh.c src/street.c src/sun.c src/terrain.c \
+            src/tiles.c \
             "$RUNNER_TEMP/stb_impl.o" -lm -pthread -o "$RUNNER_TEMP/host_test"
           "$RUNNER_TEMP/host_test"
 
@@ -337,6 +338,10 @@ jobs:
             -DXSDK_TOOLCHAIN="$XSDK_HOME/xsdk-gcc" -DAPP_DEPS="$XSDK_HOME/cache/deps" \
             -DAPP_ATLAS="$XSDK_HOME/cache/atlas" -DCMAKE_BUILD_TYPE=RelWithDebInfo
           cmake --build build
+          # The functions that take the most stack, largest first (CMakeLists.txt, -fstack-usage): a thread has
+          # 1 MB, and one that runs out of it hangs the console with nothing in the log.
+          echo "The largest stack frames of the app's own code, in bytes:"
+          find build -name '*.su' -exec cat {} + | sort -t "$(printf '\t')" -k2,2nr | head -n 30 || true
 
       - name: Collect what the release holds
         env:
@@ -350,6 +355,15 @@ jobs:
           fi
           mkdir -p out
           cp "$1" out/default.xex
+          # Where each of the app's functions starts, for the addresses the guard logs of a fault
+          # (src/guard_watch.c): kept beside the .xex it is of.
+          elf="$(find build -maxdepth 1 -type f \( -name app -o -name app.elf \) | head -n 1)"
+          if [ -n "$elf" ] && "$XSDK_HOME/xsdk-gcc/bin/powerpc-xsdk-elf-nm" -n "$elf" > out/symbols.txt; then
+            echo "symbols.txt: $(wc -l < out/symbols.txt) symbols of $elf"
+          else
+            echo "::warning::No symbols.txt: the app's ELF or the toolchain's nm wasn't where expected"
+            echo "none" > out/symbols.txt
+          fi
           # What mac/deploy.sh checks the download against, and says it is deploying.
           {
             echo "commit=$GITHUB_SHA"
@@ -405,11 +419,13 @@ jobs:
             # The release stays, so nobody is told of a new one at every push; its tag moves to this commit.
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null ||
               gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/latest -f sha="$GITHUB_SHA" >/dev/null
-            gh release upload latest out/default.xex out/build.txt out/NOTICES.txt "$RUNNER_TEMP"/previews/*.jpg \
+            gh release upload latest out/default.xex out/build.txt out/NOTICES.txt out/symbols.txt \
+              "$RUNNER_TEMP"/previews/*.jpg \
               --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit latest --repo "$GITHUB_REPOSITORY" --title "Latest build" --notes-file out/notes.md --latest
           else
-            gh release create latest out/default.xex out/build.txt out/NOTICES.txt "$RUNNER_TEMP"/previews/*.jpg \
+            gh release create latest out/default.xex out/build.txt out/NOTICES.txt out/symbols.txt \
+              "$RUNNER_TEMP"/previews/*.jpg \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" --title "Latest build" --notes-file out/notes.md --latest
           fi

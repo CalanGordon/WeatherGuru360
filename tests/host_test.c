@@ -26,6 +26,7 @@
 #include "../src/earth.h"
 #include "../src/files.h"
 #include "../src/forecast.h"
+#include "../src/guard.h"
 #include "../src/gzip.h"
 #include "../src/image.h"
 #include "../src/json.h"
@@ -3715,6 +3716,144 @@ static void check_street(void)
 	free(json);
 }
 
+// The guard against the app stopping without a word (src/guard.h): what a frame that stands calls for, which
+// faults are the app's own, and what a run leaves the next.
+static void check_guard(void)
+{
+	check("guard: a frame that has stood for under 3 s calls for nothing",
+		guard_judge(GUARD_DRAW, 2.9, false, false) == GUARD_WAIT);
+	check("guard: a frame that has stood for 3 s is said once, and at 10 s the app is started again",
+		guard_judge(GUARD_DRAW, 3.0, false, false) == GUARD_SAY && guard_judge(GUARD_DRAW, 5.0, false, true) == GUARD_WAIT &&
+		guard_judge(GUARD_DRAW, 9.9, false, true) == GUARD_WAIT &&
+		guard_judge(GUARD_DRAW, 10.0, false, true) == GUARD_RESTART &&
+		guard_judge(GUARD_PRESENT, 10.0, false, false) == GUARD_RESTART);
+	check("guard: with the Guide open a frame that stands is said, and nothing is started again or ended",
+		guard_judge(GUARD_DRAW, 60.0, true, false) == GUARD_SAY && guard_judge(GUARD_DRAW, 60.0, true, true) == GUARD_WAIT &&
+		guard_judge(GUARD_LEAVING, 600.0, true, true) == GUARD_WAIT);
+	check("guard: starting up is only ever said, and an app that has ended is left alone",
+		guard_judge(GUARD_STARTING, 29.0, false, false) == GUARD_WAIT &&
+		guard_judge(GUARD_STARTING, 31.0, false, false) == GUARD_SAY &&
+		guard_judge(GUARD_STARTING, 3600.0, false, true) == GUARD_WAIT &&
+		guard_judge(GUARD_ENDED, 3600.0, false, false) == GUARD_WAIT);
+	check("guard: an app that doesn't finish ending is ended, not started again",
+		guard_judge(GUARD_LEAVING, 14.0, false, false) == GUARD_WAIT &&
+		guard_judge(GUARD_LEAVING, 16.0, false, false) == GUARD_SAY &&
+		guard_judge(GUARD_LEAVING, 44.0, false, true) == GUARD_WAIT &&
+		guard_judge(GUARD_LEAVING, 46.0, false, true) == GUARD_END);
+	bool named = true;
+	for (uint32_t i = 0; i < GUARD_STAGES; i++)
+		named = named && guard_stage_name((GuardStage)i) && strcmp(guard_stage_name((GuardStage)i), "somewhere unknown") != 0;
+	check("guard: every stage of a frame has a name, and no other number has",
+		named && strcmp(guard_stage_name(GUARD_STAGES), "somewhere unknown") == 0);
+
+	check("guard: a store to no address, a number at a wrong address and no instruction in the app's code end the run",
+		guard_fault_fatal(0xC0000005u, 0x82012340u) && guard_fault_fatal(0x80000002u, 0x82400000u) &&
+		guard_fault_fatal(0xC000001Du, 0x82001000u));
+	check("guard: a fault in the kernel's code or XAM's is passed on, and so is what is no error",
+		!guard_fault_fatal(0xC0000005u, 0x80071234u) && !guard_fault_fatal(0xC0000005u, 0x81A01234u) &&
+		!guard_fault_fatal(0xC0000005u, 0x8C000000u) && !guard_fault_fatal(0x40010006u, 0x82012340u) &&
+		!guard_fault_fatal(0x80000003u, 0x82012340u));
+
+	check("guard: runs that stop soon after they start count up, and one that lasted starts the count again",
+		guard_restarts_next(0, 15.0) == 1 && guard_restarts_next(1, 15.0) == 2 && guard_restarts_next(2, 119.0) == 3 &&
+		guard_restarts_next(3, 30.0) > GUARD_RESTARTS_MAX && guard_restarts_next(3, 120.0) == 1);
+	check("guard: the place is given up bit by bit as the app stops again and again",
+		guard_place_trust(1) == 2 && guard_place_trust(2) == 1 && guard_place_trust(3) == 0);
+
+	GuardCarry carry;
+	memset(&carry, 0, sizeof carry);
+	carry.restarts = 2;
+	carry.ran_seconds = 73;
+	carry.free_mb = 61;
+	carry.lowest_mb = 44;
+	carry.stage = GUARD_DRAW;
+	carry.caller_count = 2;
+	carry.callers[0] = 0x82012340u;
+	carry.callers[1] = 0x82045678u;
+	carry.place = (GuardPlace){ .lat = 0.84, .lon = 0.286, .clock_offset = 3600.0, .car_lat = 0.8401, .car_lon = 0.2861,
+		.altitude = 0.0003f, .tilt = 1.2f, .heading = 2.5f, .car_heading = 0.7f, .field = 1, .hud = 1, .atlas_on = 1,
+		.clouds_on = 0, .street_on = 1, .car = 1 };
+	(void)snprintf(carry.reason, sizeof carry.reason, "a fault on a thread of the app's, C0000005");
+	guard_carry_seal(&carry);
+	static uint8_t bytes[GUARD_CARRY_MAX];
+	memset(bytes, 0xA5, sizeof bytes);
+	memcpy(bytes, &carry, sizeof carry);
+	GuardCarry read;
+	check("guard: what a run carries to the next arrives whole, in the 1020 bytes XAM gives",
+		guard_carry_read(&read, bytes, sizeof bytes) && read.restarts == 2 && read.ran_seconds == 73 &&
+		read.lowest_mb == 44 && read.stage == GUARD_DRAW && read.caller_count == 2 && read.callers[1] == 0x82045678u &&
+		read.place.lat == 0.84 && read.place.car_lon == 0.2861 && read.place.altitude == 0.0003f &&
+		read.place.field == 1 && read.place.car == 1 && read.place.clouds_on == 0 &&
+		strcmp(read.reason, carry.reason) == 0);
+	static char line[GUARD_LINE_MAX];
+	const size_t carry_line = guard_carry_describe(line, sizeof line, &carry);
+	const bool carry_said = carry_line == strlen(line) && strstr(line, "the 2nd in a row") && strstr(line, "73 s") &&
+		strstr(line, "C0000005") && strstr(line, "drawing the ground") && strstr(line, "44 at the least");
+	const size_t callers_line = guard_carry_callers(line, sizeof line, &carry);
+	check("guard: a run the guard started says why, after how long and from where",
+		carry_said && callers_line == strlen(line) && strcmp(line, "called from 82012340 82045678") == 0);
+	// The longest there can be still fits a line of the log, which is 512 bytes with "guard: " before it.
+	GuardCarry longest = carry;
+	memset(longest.reason, 'x', sizeof longest.reason - 1);
+	longest.reason[sizeof longest.reason - 1] = 0;
+	longest.restarts = 3;
+	longest.ran_seconds = longest.free_mb = longest.lowest_mb = 4000000000u;
+	longest.stage = GUARD_CAR;
+	longest.caller_count = GUARD_CALLERS_MAX;
+	const size_t longest_line = guard_carry_describe(line, sizeof line, &longest);
+	const size_t longest_callers = guard_carry_callers(line, sizeof line, &longest);
+	check("guard: the longest of those lines fits a line of the log",
+		longest_line < GUARD_LINE_MAX - 1 && longest_callers == 11 + GUARD_CALLERS_MAX * 9 && GUARD_LINE_MAX + 8 <= 512);
+	carry.caller_count = 0;
+	check("guard: a run that stopped with no fault has no line of return addresses",
+		guard_carry_callers(line, sizeof line, &carry) == 0 && line[0] == 0);
+	static uint8_t changed[GUARD_CARRY_MAX];
+	memcpy(changed, bytes, sizeof changed);
+	changed[offsetof(GuardCarry, place) + 3] ^= 1;
+	static uint8_t nothing[GUARD_CARRY_MAX];
+	check("guard: a carry with a bit changed, one cut short, and launch data that is another's aren't taken",
+		!guard_carry_read(&read, changed, sizeof changed) && !guard_carry_read(&read, bytes, sizeof carry - 1) &&
+		!guard_carry_read(&read, nothing, sizeof nothing) && !guard_carry_read(&read, bytes, 0));
+	GuardCarry nowhere = carry;
+	nowhere.place.lat = (double)NAN;
+	guard_carry_seal(&nowhere);
+	GuardCarry far = carry;
+	far.place.lat = 2.0;
+	guard_carry_seal(&far);
+	check("guard: a carry whose place can't be isn't taken", !guard_carry_read(&read, &nowhere, sizeof nowhere) &&
+		!guard_carry_read(&read, &far, sizeof far) && guard_place_sound(&carry.place));
+
+	GuardBeat beat;
+	memset(&beat, 0, sizeof beat);
+	beat.seconds = 315;
+	beat.frames = 18000;
+	beat.stage = GUARD_PREPARE;
+	beat.free_mb = 58;
+	beat.lowest_mb = 31;
+	beat.height_km = 12;
+	beat.showing = GUARD_SHOWING_EARTH | GUARD_SHOWING_CAR;
+	guard_beat_seal(&beat);
+	GuardBeat beat_read;
+	GuardBeat beat_changed = beat;
+	beat_changed.seconds = 316;
+	check("guard: a run's record reads back, and not with a number changed or cut short",
+		guard_beat_read(&beat_read, &beat, sizeof beat) && beat_read.seconds == 315 && beat_read.lowest_mb == 31 &&
+		!beat_read.ended && !guard_beat_read(&beat_read, &beat_changed, sizeof beat_changed) &&
+		!guard_beat_read(&beat_read, &beat, sizeof beat - 1));
+	const size_t coming = guard_beat_describe(line, sizeof line, &beat);
+	const bool coming_said = coming == strlen(line) && strstr(line, "315 s in") && strstr(line, "frames still coming") &&
+		strstr(line, "choosing what to draw") && strstr(line, "31 at the least") && strstr(line, "on Google's tiles") &&
+		strstr(line, "with a car") && !strstr(line, "street");
+	beat.stood_tenths = 47;
+	(void)guard_beat_describe(line, sizeof line, &beat);
+	const bool stood_said = strstr(line, "with a frame standing") && strstr(line, "4.7 s into frame 18000");
+	beat.stood_tenths = 0;
+	beat.guide_open = 1;
+	(void)guard_beat_describe(line, sizeof line, &beat);
+	check("guard: a record's line says whether a frame stood, the Guide was open or frames still came",
+		coming_said && stood_said && strstr(line, "the Guide open") && coming < GUARD_LINE_MAX - 1);
+}
+
 int main(void)
 {
 	check_axes();
@@ -3745,6 +3884,7 @@ int main(void)
 	check_earth_grid();
 	check_car();
 	check_street();
+	check_guard();
 	app_log_checks();
 	return failed ? 1 : 0;
 }

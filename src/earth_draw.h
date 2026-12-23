@@ -129,6 +129,9 @@ typedef struct {
 #define EARTH_GRAIN_FINER 6.0
 #define EARTH_GRAIN_FINE_GONE_M 60.0
 #define EARTH_GRAIN_STRENGTH 0.3
+// The sea's glint on the photographs (earth.frag): the distance from the camera it is whole from, metres; it
+// is gone at a quarter of that, as from close by what is dark and blue is as likely a shadow as water.
+#define EARTH_GLINT_WHOLE_M 120000.0
 
 // What the meshes are lit with besides the sun: the clouds' map on a cube and its sampler, how dark their shadows
 // are and how high the clouds stand (globe.frag takes the same).

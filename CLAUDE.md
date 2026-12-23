@@ -136,9 +136,15 @@ meshes. Without the token it is as described above, and both ways are kept worki
   (`EarthGrid` in `src/earth.h`), each the highest of the mesh over the cell, made on the loader's thread and
   kept with the mesh: the mesh itself is on the GPU and too many triangles to ask, and the car and its
   camera stand on those grids.
-  `src/globe.c` draws them in place of its own ground once they cover the view, with the
+  `src/globe.c` draws them in place of its own ground once they cover the view and the camera is under
+  5,000 km (`GLOBE_EARTH_UNDER`), with the
   clouds and the air over them, and the logos Cesium and Google ask for; `src/main.c` writes whose the
-  pictures in view are. **What their terms ask** (Cesium ion's Community plan and Google's Map Tiles API
+  pictures in view are. From further out the ground stays the globe's own, which is the better picture
+  there: its sea mirrors the sun, its night has the cities' lights and its land the relief, none of which
+  a photograph has, and the tiles from there show nothing more; `earth.frag` gives Google's sea the same
+  glint from under that height, taking for sea what is far bluer than it is red and 30 km or more from
+  the camera, as nearer than that a shadow is as blue. **What their terms ask** (Cesium ion's Community
+  plan and Google's Map Tiles API
   policies): nothing of Google's is kept on disk, only in memory while it shows; the logos and the names show
   wherever the tiles do; no other map is drawn on or beside them, so a field of the forecast is painted on the
   globe's own maps and the tiles come back when it is put away; the borders and the names are an overlay of
@@ -230,6 +236,29 @@ meshes. Without the token it is as described above, and both ways are kept worki
   it on a thread, a field after another, from `cache/wx/` beside the `.xex` or from PacIOOS, gzipped
   (`src/gzip.c`), and again when the next three hours start. `src/globe.c` holds each step as a texture and
   `src/shaders/globe.frag` paints the field between the two steps about the moment shown.
+- `src/guard.c`: the guard against the app stopping without a word, with no xsdk call in it: what a frame
+  that stands still calls for, which faults are the app's own, what a run that the guard starts again takes
+  with it, and the record a run keeps of itself. `src/guard_watch.c` is the part on the console. A handler
+  for faults, set as xsdk's probe found the kernel takes one (`RtlSetVectoredExceptionHandler`, ordinal
+  0x36D): for a fault in the app's own code it logs the code, the address and the return addresses up the
+  stack, then starts the app again; one in the kernel's code or XAM's is logged and passed on, as they may
+  catch their own. A thread on the drawing thread's other hardware thread watches the frames, which
+  `src/main.c` marks stage by stage (`guard_mark`): one that stands for 3 s is logged with its stage,
+  and at 10 s the app is started again; an app that takes 45 s to end is ended. Starting again is
+  `XamLoaderSetLaunchData` and `XamLoaderLaunchTitle` on `game:\default.xex`, with the GPU and the
+  display as they are, and nothing that asks for memory or a lock, as the thread that stopped may hold
+  one. The next run reads what was carried (`GuardCarry`, launch data): why the run stopped, and the
+  view, what was on and the car, which it goes back to; a second stop in a row within two minutes brings
+  back only the place, from high up, a third none of it, and after the third the app ends rather than
+  start again. Nothing is ended or started under the open Guide, which hangs the console. Every 5 s the
+  watch writes the run's record, `guard.dat` beside the `.xex`: how far in, the stage, free memory, what
+  was on screen. A run that finds a record that never ended, or that the guard started, says so in the
+  log and adds the line to `guard.log`, which stays from run to run and `mac/log.sh` prints the end of.
+  **To try it:** both shoulder buttons held with both sticks clicked for a second is a store to no
+  address; with Start held too, a frame that never ends. Either should bring the app back by itself.
+  The build keeps `symbols.txt` on the release beside the `.xex`, `nm`'s list of where each function
+  starts, for the addresses a fault's lines give, and lists the functions that take the most stack
+  (`mac/build-log.sh "stack frames"`), as a stack that runs out hangs the console past any handler.
 - `src/shot.c`: screenshots, written beside the `.xex` (see "The console is the real test").
 - `assets/`: the day and night maps and the whole Earth's heights, built into the `.xex` with `#embed`;
   `assets/README.md` says where each came from
@@ -374,8 +403,21 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   ahead and empty beside and behind, and with the view tipped 10 degrees down a third of that run's frame was
   empty under the photograph. So the view is level, and what is beside comes from the photographs taken
   behind: a rig's side cameras 6 m back gave a shop's front that can be read (`previews/preview_39.jpg`).
-- **The console has 115 MB free once Google's 144 MB are taken,** of which the street's forty photographs
-  take 40.
+- **The console has 252 MB free before Google's blocks are taken.** The street's forty photographs take 39
+  of them, and are taken first, so that Google's pool, which takes 8 MB at a time while 88 MB would stay
+  free (`MEMORY_LEFT_MB`), leaves those 88 whole: 15 blocks in place of 18. With the pool sized first and
+  72 MB left, the street's memory left 69, and build a9fe1fe's run stopped without a word 13 s in, as the
+  clouds' map was being decoded, which takes 40 MB or more for a while.
+- **A new run overwrites the log,** as xsdk opens it afresh (`FILE_OVERWRITE_IF`): a run that froze and was
+  started again by hand left nothing to read. So the app keeps its own word of how a run ended,
+  `guard.dat` and `guard.log` (`src/guard_watch.c`), and the status lines say how much memory is free.
+- **The app freezes now and then, and a log that just stops doesn't say why.** What xsdk's docs give as
+  ways to that: a fault with no handler set, which on xsdk's own console ended the title and on the
+  user's may not; a stack that runs out, which hangs the console and reaches no handler
+  (xsdk:docs/HARDWARE.md, "How the kernel hands a title its faults"); the GPU hanging, which
+  `xsdk_present_begin` reports as `0xC00000B5`; and a drawing thread that waits for something that
+  never comes. The guard answers all but the stack, and its lines say which it was: read `guard.log`
+  first after any report of a freeze.
 
 ## Where to look in xsdk
 
@@ -428,7 +470,7 @@ Commit first; only commits ship.
 | `mac/ship.sh [--rebuild] [--no-deploy] [ip]` | `git push`, then `watch-build.sh` |
 | `mac/watch-build.sh [--rebuild] [--no-deploy] [ip]` | follows the build of `HEAD` (`--rebuild` starts a new one first), prints a failed build's log up to its first error, runs `deploy.sh` on success, notifies |
 | `mac/deploy.sh [ip]` | downloads `latest`'s `default.xex`, checks its SHA-256, FTPs it to `Hdd1/Apps/<repo>/default.xex` |
-| `mac/log.sh [ip]` | prints `default.log` from the console |
+| `mac/log.sh [ip]` | prints `default.log` from the console, and the end of `guard.log`: the runs that stopped or were left without a word |
 | `mac/shots.sh [ip]` | fetches the screenshots the last run took into `shots/`, which git ignores |
 | `mac/previews.sh` | fetches the frames the latest build drew with the app's shaders into `previews/`, which git ignores |
 | `mac/build-log.sh [text]` | prints the newest build's log, or its lines that hold the text: what the build's tools and checks said |
@@ -453,6 +495,9 @@ emulator in the loop, and Xenia has no display controller and gets much else wro
   last lines; a log without `exit: status <n>` at its end hung or crashed where it stops, or the app was left
   by the Guide or the power button. The app adds a line every 15 seconds, `app: <n> s in, ...`, with the frame
   rate, the camera's height and what it drew, so such a log still says how long the run was and how it went.
+  A new run overwrites the log, so the app keeps `guard.log` too: a line for every run that the guard
+  started again, with why, and for every run whose record says it never ended, with how far in it was,
+  what the drawing thread was at and whether its frames were still coming. `mac/log.sh` prints its end.
 - **Screenshots are how you see the picture.** The app writes a frame as `shot_<n>.jpg` beside the `.xex` when Y is
   pressed, and by itself a few seconds after it starts, after the clouds arrive, the first time the ground is
   sharp from under 300 km and from under 25 km, the first time each field of the forecast shows, and the
