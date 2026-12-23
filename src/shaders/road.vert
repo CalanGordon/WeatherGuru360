@@ -39,6 +39,9 @@ void main()
 	vec4 here = mix(from, to, end);
 	vec2 moved = here.xy + across * pc.screen.zw * (side * here.w);
 	vec4 corner = vec4(moved.x, moved.y, here.z, here.w);
-	gl_Position = mix(vec4(2.0, 2.0, 2.0, 1.0), corner, shown);
+	// Not a mix: close to the ground these numbers are millionths, and a mix with 2 would leave a quarter of
+	// one of them, as a float of 2 less a millionth is good to no more.
+	float hidden = 1.0 - shown;
+	gl_Position = corner * shown + vec4(2.0, 2.0, 2.0, 1.0) * hidden;
 	v_look = vec2(side, shown);
 }

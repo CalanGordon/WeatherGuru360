@@ -22,8 +22,10 @@ enum {
 	// What is left of the console's memory for everything else, after the blocks are taken: the maps and the
 	// clouds as they are decoded, the tree of tiles, every thread's pictures on their way to the GPU. 72 left
 	// 69 once the street's photographs had theirs, and that run stopped without a word as the clouds' map
-	// was decoded; the street's memory is now taken before this is measured.
-	MEMORY_LEFT_MB = 88,
+	// was decoded; the street's memory is now taken before this is measured. With 88 there were 93 after the
+	// blocks and never under 58 in a run; the lines of where photographs are then took 5 MB before this, which
+	// at 88 would have cost a block of 8, so it is 84, and 87 are left.
+	MEMORY_LEFT_MB = 84,
 	VERTEX_BYTES = EARTH_VERTEX_FLOATS * 4,
 	COORDS_OFFSET_BYTES = 12,
 	// A mesh's memory is another's only this many frames after it was last drawn: the frames queued still read it.

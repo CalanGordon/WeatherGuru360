@@ -2170,6 +2170,14 @@ static bool check_roads()
 	uint32_t whole = 0;
 	uint32_t cut_off = 0;
 	uint32_t put_away = 0;
+	// The corner furthest from where it should be, for the line a failure prints.
+	int worst_piece = -1;
+	int worst_corner = -1;
+	double worst_got[2] = { 0.0, 0.0 };
+	double worst_wanted[2] = { 0.0, 0.0 };
+	bool looks = true;
+	bool depths = true;
+	bool aways = true;
 	for (int squashed = 0; squashed < 2; squashed++) {
 		// On the sphere under Google's tiles the camera's latitude is that sphere's, and a tile's are a map's.
 		const double map_lat = squashed ? earth_latitude(camera.lat) : camera.lat;
@@ -2208,7 +2216,9 @@ static bool check_roads()
 			{ x + (int32_t)lround(back_x * 30.0), y + (int32_t)lround(back_y * 30.0),
 				x + (int32_t)lround(back_x * 60.0) + 8, y + (int32_t)lround(back_y * 60.0) },
 		};
+		int piece_number = squashed * 100 - 1;
 		for (const auto &piece : pieces) {
+			piece_number++;
 			double ends[2][3];
 			double lat = 0.0;
 			double lon = 0.0;
@@ -2253,7 +2263,7 @@ static bool check_roads()
 				const vec4 at = glsl::gl_Position;
 				const vec2 look = glsl::road_vert::v_look;
 				if (behind[0] && behind[1]) {
-					all = all && at.x == 2.0f && at.y == 2.0f && at.w == 1.0f && look.y == 0.0f;
+					aways = aways && at.x == 2.0f && at.y == 2.0f && at.w == 1.0f && look.y == 0.0f;
 					continue;
 				}
 				const int end = fabsf(v[6]) > 1.5f ? 1 : 0;
@@ -2262,15 +2272,23 @@ static bool check_roads()
 				const double wanted_y = pixel[end][1] + along[0] / length * side * (double)half_width;
 				const double off_x = (double)at.x / (double)at.w * WIDTH / 2.0 - wanted_x;
 				const double off_y = (double)at.y / (double)at.w * HEIGHT / 2.0 - wanted_y;
-				worst = std::max(worst, sqrt(off_x * off_x + off_y * off_y));
+				if (sqrt(off_x * off_x + off_y * off_y) > worst) {
+					worst = sqrt(off_x * off_x + off_y * off_y);
+					worst_piece = piece_number;
+					worst_corner = (int)i;
+					worst_got[0] = (double)at.x / (double)at.w * WIDTH / 2.0;
+					worst_got[1] = (double)at.y / (double)at.w * HEIGHT / 2.0;
+					worst_wanted[0] = wanted_x;
+					worst_wanted[1] = wanted_y;
+				}
 				// The depth: nearer than the ground's there, and no nearer than a place a twentieth of the way
 				// closer along the same look would have.
 				const double ground_depth = shown[end][2] / shown[end][3];
 				const double m14 = (double)camera.ground_projection.m[14];
 				const double closer_depth = ((shown[end][2] - m14) * 0.95 + m14) / (shown[end][3] * 0.95);
 				const double depth = (double)at.z / (double)at.w;
-				all = all && look.y == 1.0f && (double)look.x == side && depth < ground_depth && depth > closer_depth &&
-					(double)at.w >= cut * 0.999;
+				looks = looks && look.y == 1.0f && (double)look.x == side && (double)at.w >= cut * 0.999;
+				depths = depths && depth < ground_depth && depth > closer_depth;
 			}
 			whole += !behind[0] && !behind[1];
 			cut_off += behind[0] != behind[1];
@@ -2279,7 +2297,13 @@ static bool check_roads()
 	}
 	// The floats a ribbon is given in are good to a third of a millimetre, which a metre from the camera is a
 	// fifth of a pixel.
+	all = looks && depths && aways;
 	const bool placed = all && worst < 0.5 && whole == 10 && cut_off == 4 && put_away == 2;
+	if (!placed)
+		printf("preview: road.vert: the worst corner is %d of piece %d, at (%.2f, %.2f) for (%.2f, %.2f); the looks "
+			"%s, the depths %s, those put away %s\n", worst_corner, worst_piece, worst_got[0], worst_got[1],
+			worst_wanted[0], worst_wanted[1], looks ? "are right" : "are wrong", depths ? "are right" : "are wrong",
+			aways ? "are right" : "are wrong");
 	printf("%s: preview: road.vert puts the ribbons of the lines of where photographs are on their pieces, their "
 		"width across, cuts off the pieces that go behind the camera and puts away those wholly behind it, each "
 		"depth a little nearer than the ground's: %u whole, %u cut off, %u put away, to %.4f pixels\n",

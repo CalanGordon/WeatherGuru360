@@ -448,10 +448,12 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   empty under the photograph. So the view is level, and what is beside comes from the photographs taken
   behind: a rig's side cameras 6 m back gave a shop's front that can be read (`previews/preview_39.jpg`).
 - **The console has 252 MB free before Google's blocks are taken.** The street's forty photographs take 39
-  of them, and are taken first, so that Google's pool, which takes 8 MB at a time while 88 MB would stay
-  free (`MEMORY_LEFT_MB`), leaves those 88 whole: 15 blocks in place of 18. With the pool sized first and
+  of them, and are taken first, so that Google's pool, which takes 8 MB at a time while enough would stay
+  free (`MEMORY_LEFT_MB`), leaves that whole: 15 blocks in place of 18. With the pool sized first and
   72 MB left, the street's memory left 69, and build a9fe1fe's run stopped without a word 13 s in, as the
-  clouds' map was being decoded, which takes 40 MB or more for a while.
+  clouds' map was being decoded, which takes 40 MB or more for a while. With 88 left there were 93 after
+  the blocks and never fewer than 58 free in a run; the yellow lines' 5 MB, taken first too, would have cost
+  a block at 88, so 84 are left now, which on this console is 87.
 - **A new run overwrites the log,** as xsdk opens it afresh (`FILE_OVERWRITE_IF`): a run that froze and was
   started again by hand left nothing to read. So the app keeps its own word of how a run ended,
   `guard.dat` and `guard.log` (`src/guard_watch.c`), and the status lines say how much memory is free.
