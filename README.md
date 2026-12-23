@@ -23,7 +23,7 @@ place, up its hills and off its roofs, stopped by its walls and whatever else st
 | Right stick | tip the view up toward the horizon and turn it; click it to look straight down again, north up |
 | Triggers | right goes down toward the ground, left back out to space |
 | A | put a car on the ground where the camera looks, and get in; A again gets out, and the car stays there |
-| In the car | left stick steers, right trigger goes, left trigger brakes and then backs; right stick looks about the car, and a click of it stands the camera further back |
+| In the car | left stick steers, right trigger goes, left trigger brakes and then backs; right stick looks about the car, and a click of it stands the camera further back; a click of the left stick puts the street photographs away or brings them back |
 | B | hide or show the clouds |
 | LB and RB | go through the forecast's fields painted over the globe: temperature, humidity, rain, and none |
 | Start | play the forecast's 48 hours, from now, again and again; Start or the D-pad stops it |
@@ -72,6 +72,24 @@ over the app's own ground, an overlay Google's policies allow. Nothing of Google
 Google's tiles are streamed and never kept on disk, so the view sharpens as fast as they arrive: the nearer
 the ground, the more of them. When nothing arrives for some seconds the screen says that the network has been
 silent, and the app gives the requests up and asks again.
+
+### The street, from photographs
+
+With a Mapillary token on the console too, the car drives through the street itself wherever somebody has
+photographed it for Mapillary (https://www.mapillary.com): each street-level photograph is laid on the 3D
+mesh Mapillary made of what it saw, so walls, ground and parked cars stand where they are and shift as the
+car moves. The photographs about the car arrive a few seconds after it gets there, ten at a time; where
+there are none, or when the left stick is clicked, the ground is Google's again. A free Mapillary account
+gives the token.
+
+1. Sign in at https://www.mapillary.com/dashboard/developers, register an application and copy its client
+   token (the one that starts with `MLY`), not the client secret.
+2. `mac/setup-mapillary-token.sh` once: macOS asks for the token and keeps it in the Keychain.
+3. `mac/push-mapillary-token.sh` with Aurora on screen: it copies the token beside the app, as
+   `mapillary.token`.
+
+The photographs are their contributors', under CC BY-SA; the app names Mapillary and the contributor on
+screen while they show, and keeps none of them on the console's drive.
 
 Made from [x360-app-template](https://github.com/CalanGordon/x360-app-template), and what follows is the template's
 own account of how it is built and shipped, which holds here too. This app adds two things to the template's build,

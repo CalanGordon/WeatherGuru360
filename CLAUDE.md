@@ -24,7 +24,8 @@ from xsdk's docs, Xenia or libxenon.
   either as a command-line argument, and never ask the user to paste one into the chat.
   The user's Cesium ion access token is in the Keychain too (`mac/setup-ion-token.sh`), goes to the console only
   by `mac/push-ion-token.sh`, as a file beside the `.xex`, and is no more to be printed, logged or committed
-  than the others.
+  than the others. The same holds for the user's Mapillary token (`mac/setup-mapillary-token.sh`,
+  `mac/push-mapillary-token.sh`, `mapillary.token` beside the `.xex`).
 
 ## How the build works
 
@@ -57,6 +58,11 @@ heights, mountains and valleys, with the buildings of the place and the trees of
 standing on it from a few kilometres up, and over it the forecast for the next 48 hours: temperature, humidity
 or rain, and the borders between countries with the names of countries, towns, airports and mountains. The
 graphics are the point of it. And a car to drive over it, anywhere.
+
+**With a Mapillary token on the console** (`mapillary.token` beside the `.xex`, which
+`mac/push-mapillary-token.sh` copies there from the Keychain) the car drives through the street itself
+where anybody has photographed it: Mapillary's street-level photographs, each laid on the mesh Mapillary
+made of what it saw, in place of the ground while the car is among them.
 
 **With a Cesium ion access token on the console** (`ion.token` beside the `.xex`, which `mac/push-ion-token.sh`
 copies there from the Keychain) the ground, the buildings and the trees are instead Google's Photorealistic 3D
@@ -157,6 +163,27 @@ meshes. Without the token it is as described above, and both ways are kept worki
   nearer and steeper where a wall would stand between, and the ground the car asks for: with Google's tiles
   the heights of the meshes on screen (`earth_draw_height`), so roofs, trees and parked cars are ground as
   high as they stand; else the land's own heights. The car's credit shows while there is a car.
+- `src/street.c`: the view from the street, with no xsdk call in it: Mapillary's street-level photographs,
+  each with where its camera stood and looked and a mesh of what it saw, which Mapillary made of the
+  photographs themselves (structure from motion). The server's answer for a place (JSON), a mesh's file (a
+  protocol buffer of vertices in the camera's own frame, x right, y down, z ahead, and triangles), the sums
+  that put a mesh on the app's sphere from the photograph's rotation (an angle about an axis, east-north-up
+  into the camera's frame), and which photographs a place shows: those of one visit, the nearest first.
+  `src/street_loader.c` asks for the photographs within 45 m of the car on a thread, again each 15 m driven,
+  and fetches each one's mesh and picture, the picture packed as DXT1; the user's Mapillary token goes in a
+  header. `src/street_draw.c` holds ten photographs on the GPU and draws them with `src/shaders/street.vert`
+  and `street.frag`: each pixel of a mesh shows the photograph where its camera's lens saw that place, so the
+  picture lies on the walls and the ground it is of and they shift as the view moves. Photographs taken at
+  one spot are a group, and a nearer group hides a further one by the stencil, a bit a group, as where two
+  show the same wall the nearer's picture of it is the better. `src/globe.c` draws them in place of the ground
+  while the car is driven and one was taken within 22 m of it, with the air's own sky where they show none
+  and no cloud; none of Google's tiles are drawn then, nor their logos, and they come back 32 m from the last
+  photograph or when the left stick is clicked. The car then drives on level ground about each photograph, at
+  the lowest of the app's heights about where it was taken (`street_ground` in `src/main.c`), and nothing
+  stops it. **What Mapillary's terms ask**: the photographs are their contributors', CC BY-SA, so Mapillary,
+  the licence and the nearest photograph's contributor are named on screen wherever they show, X or no X;
+  nothing of them is kept on disk; and the token, and a photograph's address, which is signed, are never
+  logged.
 - `src/atlas.c`: the borders and the names, with no xsdk call in it: the file `tools/atlas.c` makes of Natural
   Earth's GeoJSON on GitHub's machine, built into the `.xex` (`src/atlas.h` has its format); each piece of a
   border as a ribbon of four vertices that hold both its ends, which `src/shaders/line.vert` widens across the
@@ -197,9 +224,12 @@ meshes. Without the token it is as described above, and both ways are kept worki
   the build if a ribbon is anywhere but on its line, on either sphere. The car it draws through `car.vert`
   and `car.frag` in frames of its own, on level ground under an empty sky, and fails the build if a vertex
   is anywhere but where the car's place and its axes have it, a wheel's as it has rolled and is steered, if
-  the car isn't red by day, or if its lamps aren't lit by night. The shaders it takes, `cloud.frag`,
+  the car isn't red by day, or if its lamps aren't lit by night. The street it draws through `street.vert`
+  and `street.frag`, from four of Mapillary's photographs of one spot and their meshes (`tests/street/`),
+  and fails the build unless, seen from a photograph's own camera, the frame is the photograph as its lens
+  saw it, whatever the mesh's shape. The shaders it takes, `cloud.frag`,
   `globe.frag`, `atmo.frag`, `over.frag`, `tile.vert`, `city.vert`, `city.frag`, `line.vert`, `line.frag`,
-  `car.vert` and `car.frag`,
+  `car.vert`, `car.frag`, `street.vert` and `street.frag`,
   keep to what GLSL and C++
   both take:
   of swizzles only `.xy`, `.zw`, `.xyz` and `.rgb`, read and never stored to.
@@ -363,8 +393,9 @@ Commit first; only commits ship.
 | `mac/toolchain.sh [--force]` | starts and follows the Toolchain workflow (template repository only) |
 | `mac/setup-keychain.sh` | once: stores the console's FTP password in the Keychain |
 | `mac/setup-ion-token.sh` | once: stores a Cesium ion access token in the Keychain |
-| `mac/setup-mapillary-token.sh` | once: stores a Mapillary access token in the Keychain, for the street photographs the app is to show next; nothing reads it yet |
-| `mac/push-ion-token.sh [--remove] [ip]` | copies that token to the console as `ion.token`, or takes it off again |
+| `mac/setup-mapillary-token.sh` | once: stores a Mapillary access token in the Keychain |
+| `mac/push-ion-token.sh [--remove] [ip]` | copies the Cesium ion token to the console as `ion.token`, or takes it off again |
+| `mac/push-mapillary-token.sh [--remove] [ip]` | copies the Mapillary token to the console as `mapillary.token`, or takes it off again |
 
 Aurora's FTP server only runs while Aurora is on screen, so deploy and read the log with the app closed. A running
 `.xex` can't be replaced.
