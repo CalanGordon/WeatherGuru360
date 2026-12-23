@@ -26,6 +26,8 @@ static const double SPHERE_M = 6378137.0;
 static const double ABOUT_REACH = 14.0 / 6378137.0;
 static const double ABOUT_APART = 40.0 * 3.14159265358979323846 / 180.0;
 static const double FLOOR_AGAIN_M = 150.0;
+// Or once its height is this far from what it was laid at, metres.
+static const float FLOOR_AGAIN_UP_M = 0.15f;
 
 // The vertex shader's inputs, by location: 0 a position, 2 and 3 the texture coordinates.
 static const XsdkVertexElement layout[] = {
@@ -243,7 +245,7 @@ void street_draw_floor(StreetDraw *draw, const double towards[3], float ground_m
 	const double moved[3] = { towards[0] - draw->floor_towards[0], towards[1] - draw->floor_towards[1],
 		towards[2] - draw->floor_towards[2] };
 	const double moved_m = sqrt(moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]) * radius_m;
-	if (draw->floor_made && moved_m < FLOOR_AGAIN_M && ground_m == draw->floor_m)
+	if (draw->floor_made && moved_m < FLOOR_AGAIN_M && fabsf(ground_m - draw->floor_m) < FLOOR_AGAIN_UP_M)
 		return;
 	static float vertices[STREET_FLOOR_VERTICES * STREET_VERTEX_FLOATS];
 	static uint16_t indices[STREET_FLOOR_INDICES];

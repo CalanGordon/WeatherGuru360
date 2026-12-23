@@ -845,20 +845,26 @@ static void street_frame(App *app, float seconds)
 	} else {
 		rail_wanted_count = 0;
 		rail_route_count = 0;
-		if (street_enter(street_list, street_list_count, app->car.towards, (double)app->car.heading, radius_m,
-			RAIL_JOIN_M, &entry, &entry_heading) && !rail_bad(app, street_list[entry].id)) {
-			// Only a photograph with somewhere to go on to is joined: the last of a street is no rail.
+		// Only a photograph that can be had and has somewhere to go on to is joined: the last of a street is no
+		// rail. One that isn't such is taken off the list, and the next best looked for.
+		for (uint32_t tries = 0; tries < 6 && !entering; tries++) {
+			if (!street_enter(street_list, street_list_count, app->car.towards, (double)app->car.heading, radius_m,
+				RAIL_JOIN_M, &entry, &entry_heading))
+				break;
 			const StreetPhoto first = street_list[entry];
 			uint32_t next = 0;
 			double after = 0.0;
-			entering = rail_next(app, &first, entry_heading, STREET_AHEAD, RAIL_STRIDE_M, &next, &after);
+			entering = !rail_bad(app, first.id) &&
+				rail_next(app, &first, entry_heading, STREET_AHEAD, RAIL_STRIDE_M, &next, &after);
 			if (entering) {
 				rail_want(&first, true, radius_m);
 				rail_want(&street_list[next], false, radius_m);
 			}
 			// The list may have lost a photograph to the search: the first is found again by its name.
-			for (entry = 0; entering && entry < street_list_count && strcmp(street_list[entry].id, first.id) != 0;)
+			for (entry = 0; entry < street_list_count && strcmp(street_list[entry].id, first.id) != 0;)
 				entry++;
+			if (!entering && entry < street_list_count)
+				street_list[entry] = street_list[--street_list_count];
 			entering = entering && entry < street_list_count;
 		}
 	}

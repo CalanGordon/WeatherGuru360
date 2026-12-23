@@ -853,6 +853,9 @@ bool street_behind(const StreetPhoto *photo, const StreetPhoto *of, double radiu
 	const double north_m = (photo->lat - of->lat) * radius_m;
 	if (north_m > BEHIND_MOST_M || north_m < -BEHIND_MOST_M)
 		return false;
+	const double east_m = (photo->lon - of->lon) * cos(of->lat) * radius_m;
+	if (east_m > BEHIND_MOST_M || east_m < -BEHIND_MOST_M)
+		return false;
 	double bearing;
 	street_way(of, photo, radius_m, &bearing, metres);
 	if (*metres < BEHIND_LEAST_M || *metres > BEHIND_MOST_M)
