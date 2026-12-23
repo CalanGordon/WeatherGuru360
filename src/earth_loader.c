@@ -265,11 +265,11 @@ static bool open_session(CURL *curl)
 		return false;
 	}
 	const uint32_t tiles = loaded.set.count;
-	// What waited from the last session belongs to it.
+	// What waited from the last session belongs to it. The threads still fetching have each a place kept.
 	bool queued = false;
 	while (!queued && !http_stopping()) {
 		pthread_mutex_lock(&lock);
-		if (done_count < DONE_MAX) {
+		if (done_count + busy_count < DONE_MAX) {
 			done[done_count++] = loaded;
 			memcpy(server, found_server, sizeof server);
 			memcpy(key, found_key, sizeof key);

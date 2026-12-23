@@ -510,14 +510,20 @@ void earth_draw_prepare(EarthDraw *earth, const Camera *camera, uint32_t frame, 
 	earth->shown = earth->shown || (chosen->whole && chosen->drawn_count > 0);
 
 	static EarthWant wants[EARTH_WANTS_MAX];
+	uint32_t want_count = 0;
 	for (uint32_t i = 0; i < chosen->want_count; i++) {
 		const uint32_t node = chosen->wants[i];
-		wants[i].node = node;
-		wants[i].generation = earth->generation;
-		wants[i].content = earth->tree.nodes[node].content;
-		(void)snprintf(wants[i].uri, sizeof wants[i].uri, "%s", earth_uri(&earth->tree, node));
+		// What has arrived and waits here for memory isn't asked for again.
+		if (earth->arrival_waits && earth->arrived.kind != EARTH_LOADED_ROOT && earth->arrived.node == node &&
+			earth->arrived.generation == earth->generation)
+			continue;
+		EarthWant *const want = &wants[want_count++];
+		want->node = node;
+		want->generation = earth->generation;
+		want->content = earth->tree.nodes[node].content;
+		(void)snprintf(want->uri, sizeof want->uri, "%s", earth_uri(&earth->tree, node));
 	}
-	earth_loader_want(wants, chosen->want_count);
+	earth_loader_want(wants, want_count);
 }
 
 bool earth_draw_shows(const EarthDraw *earth)
