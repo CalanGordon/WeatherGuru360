@@ -33,6 +33,7 @@
 #include "../src/image.h"
 #include "../src/json.h"
 #include "../src/mesh.h"
+#include "../src/minimap.h"
 #include "../src/street.h"
 #include "../src/sun.h"
 #include "../src/terrain.h"
@@ -2763,6 +2764,253 @@ static void check_earth_mesh(void)
 		!earth_mesh_read(glb, size, &mesh, why));
 }
 
+// The little map (minimap.h): a real tile's roads and names, the window of them about a place, the names
+// written on the map and the roads as ribbons.
+static bool minimap_has_name(const MinimapTile *tile, const char *name)
+{
+	for (uint32_t i = 0; i < tile->name_count; i++)
+		if (strcmp(tile->names[i], name) == 0)
+			return true;
+	return false;
+}
+
+static void check_minimap(void)
+{
+	enum { SAMPLE_X = 8937, SAMPLE_Y = 5681 };
+	double lat = 0.0;
+	double lon = 0.0;
+	double width_m = 0.0;
+	city_tile_middle(SAMPLE_X, SAMPLE_Y, &lat, &lon, &width_m);
+	uint32_t x[MINIMAP_TILES_MAX];
+	uint32_t y[MINIMAP_TILES_MAX];
+	minimap_tile_at(lat, lon, &x[0], &y[0]);
+	check("minimap: a place is in the tile the buildings' tiles have it in", x[0] == SAMPLE_X && y[0] == SAMPLE_Y);
+	const uint32_t alone = minimap_tiles_about(lat, lon, 230.0, x, y);
+	// 60 m from the tile's north-west corner, the square reaches into three more.
+	const double metre = 1.0 / 6371008.8;
+	const double corner_lat = lat + (width_m / 2.0 - 60.0) * metre;
+	const double corner_lon = lon - (width_m / 2.0 - 60.0) * metre / cos(lat);
+	const uint32_t four = minimap_tiles_about(corner_lat, corner_lon, 230.0, x, y);
+	check("minimap: a square in a tile's middle lies over that tile, and one at its corner over four",
+		alone == 1 && four == 4 && x[0] == SAMPLE_X && y[0] == SAMPLE_Y && x[1] == SAMPLE_X - 1 && y[1] == SAMPLE_Y &&
+		x[2] == SAMPLE_X && y[2] == SAMPLE_Y - 1 && x[3] == SAMPLE_X - 1 && y[3] == SAMPLE_Y - 1);
+
+	char name[MINIMAP_NAME_MAX];
+	static const char street[] = "K\xC3\xA4rntner Stra\xC3\x9F" "e";
+	static const char curly[] = "Rue de l\xE2\x80\x99\xC3\x89glise";
+	static const char tokyo[] = "\xE4\xB8\xAD\xE5\xA4\xAE\xE9\x80\x9A\xE3\x82\x8A";
+	static const char moscow[] = "\xD0\xA2\xD0\xB2\xD0\xB5\xD1\x80\xD1\x81\xD0\xBA\xD0\xB0\xD1\x8F";
+	static const char long_one[] =
+		"Stra\xC3\x9F" "e der \xC3\x84ltesten \xC3\x9C" "berlieferungen \xC3\xA4\xC3\xA4\xC3\xA4\xC3\xA4";
+	const bool kept = minimap_name((const uint8_t *)street, sizeof street - 1, name) && strcmp(name, street) == 0;
+	const bool plain = minimap_name((const uint8_t *)curly, sizeof curly - 1, name) &&
+		strcmp(name, "Rue de l'\xC3\x89glise") == 0;
+	const bool cyrillic = minimap_name((const uint8_t *)moscow, sizeof moscow - 1, name) && strcmp(name, moscow) == 0;
+	const bool cut = minimap_name((const uint8_t *)long_one, sizeof long_one - 1, name) &&
+		strlen(name) < MINIMAP_NAME_MAX && strlen(name) >= MINIMAP_NAME_MAX - 3 &&
+		((uint8_t)name[strlen(name) - 1] < 0x80 || (uint8_t)name[strlen(name) - 2] >= 0xC0) &&
+		strncmp(name, long_one, strlen(name)) == 0;
+	check("minimap: a name keeps its accents and its Cyrillic, has its curly quote made a plain one, and is cut "
+		"at a letter",
+		kept && plain && cyrillic && cut);
+	check("minimap: a name the font can't write, or none at all, is no name",
+		!minimap_name((const uint8_t *)tokyo, sizeof tokyo - 1, name) && !minimap_name((const uint8_t *)"", 0, name));
+
+	size_t packed_bytes = 0;
+	uint8_t *const packed = read_file("tests/osm_sample.pbf.gz", &packed_bytes);
+	uint8_t *bytes = NULL;
+	size_t size_bytes = 0;
+	const bool unpacked = packed && gzip_unpack(packed, packed_bytes, &bytes, &size_bytes);
+	free(packed);
+	static MinimapTile tile;
+	const clock_t start = clock();
+	const bool made = unpacked && minimap_tile_read(&tile, bytes, size_bytes, SAMPLE_X, SAMPLE_Y);
+	const double seconds = (double)(clock() - start) / CLOCKS_PER_SEC;
+	if (!made) {
+		check("minimap: the middle of Vienna, as the server sent it, is read", false);
+		free(bytes);
+		return;
+	}
+	app_log("minimap: Vienna's middle: %u pieces of road, %u of named roads, %u names, %u places, %u left out, "
+		"read in %.3f s", (unsigned)tile.road_count, (unsigned)tile.named_count, (unsigned)tile.name_count,
+		(unsigned)tile.place_count, (unsigned)tile.left_out, seconds);
+	bool sound = true;
+	uint32_t kinds[MINIMAP_KINDS] = { 0 };
+	for (uint32_t i = 0; i < tile.road_count && sound; i++) {
+		const MinimapPiece *const piece = &tile.roads[i];
+		sound = piece->kind < MINIMAP_KINDS && piece->name == MINIMAP_NO_NAME &&
+			(piece->from[0] != piece->to[0] || piece->from[1] != piece->to[1]) &&
+			(piece->from[0] + piece->to[0]) / 2 >= -1 && (piece->from[0] + piece->to[0]) / 2 <= MINIMAP_EXTENT &&
+			(piece->from[1] + piece->to[1]) / 2 >= -1 && (piece->from[1] + piece->to[1]) / 2 <= MINIMAP_EXTENT;
+		kinds[piece->kind < MINIMAP_KINDS ? piece->kind : 0]++;
+	}
+	for (uint32_t i = 0; i < tile.named_count && sound; i++)
+		sound = tile.named[i].kind < MINIMAP_KINDS && tile.named[i].name < tile.name_count;
+	check("minimap: the middle of Vienna has thousands of pieces of road, every one in the tile and of a kind, "
+		"with room for them all",
+		sound && tile.road_count > 1000 && tile.left_out == 0 && kinds[MINIMAP_STREET] > 200 &&
+		kinds[MINIMAP_MAIN] > 20 && kinds[MINIMAP_LANE] > 50);
+	check("minimap: its streets have their names, accents and all, and the place has its own",
+		tile.name_count > 60 && minimap_has_name(&tile, "Graben") && minimap_has_name(&tile, "Kohlmarkt") &&
+		minimap_has_name(&tile, street) && minimap_has_name(&tile, "Wollzeile") && tile.place_count >= 1);
+	static MinimapTile cut_short;
+	check("minimap: a tile cut short is refused, and no bytes at all are a tile with nothing in it",
+		!minimap_tile_read(&cut_short, bytes, size_bytes / 2, SAMPLE_X, SAMPLE_Y) &&
+		minimap_tile_read(&cut_short, bytes, 0, SAMPLE_X, SAMPLE_Y) && cut_short.road_count == 0);
+	minimap_tile_free(&cut_short);
+	free(bytes);
+
+	// The window about the tile's middle, which is by the cathedral.
+	static MinimapWindow window;
+	const MinimapTile *const tiles[1] = { &tile };
+	const float reach = 230.0f;
+	minimap_window(&window, tiles, 1, lat, lon, reach);
+	bool ordered = window.known;
+	bool near = true;
+	for (uint32_t i = 0; i < window.road_count; i++) {
+		const MinimapShown *const piece = &window.roads[i];
+		ordered = ordered && (i == 0 || window.roads[i - 1].kind <= piece->kind);
+		near = near && fminf(fabsf(piece->from[0]), fabsf(piece->to[0])) <= reach &&
+			fminf(fabsf(piece->from[1]), fabsf(piece->to[1])) <= reach;
+	}
+	bool named = true;
+	for (uint32_t i = 0; i < window.named_count; i++)
+		named = named && window.named[i].name < window.name_count;
+	app_log("minimap: the window: %u pieces, %u of named roads, %u names, the place \"%s\"",
+		(unsigned)window.road_count, (unsigned)window.named_count, (unsigned)window.name_count, window.place);
+	check("minimap: the window about a place has the roads within reach of it, the least first, and their names",
+		ordered && near && named && window.road_count > 100 && window.road_count < tile.road_count &&
+		window.name_count >= 5 && window.left_out == 0 && window.place[0] != '\0');
+	// Where the tile's pieces are in the window: one's end, by the tile's own arithmetic, to a few centimetres.
+	const MinimapPiece *const first = &tile.roads[0];
+	const double unit = width_m / MINIMAP_EXTENT;
+	float east = 0.0f;
+	float north = 0.0f;
+	minimap_place(&window, lat, lon, &east, &north);
+	const bool middle = fabsf(east) < 0.01f && fabsf(north) < 0.01f;
+	minimap_place(&window, lat + 100.0 * metre, lon + 50.0 * metre / cos(lat), &east, &north);
+	check("minimap: a place is in the window where it is on the ground, metres east and north of its middle",
+		middle && fabsf(east - 50.0f) < 0.5f && fabsf(north - 100.0f) < 0.5f);
+	bool placed = false;
+	for (uint32_t i = 0; i < window.road_count && !placed; i++)
+		placed = fabs((double)window.roads[i].from[0] - ((double)first->from[0] - MINIMAP_EXTENT / 2) * unit) < 0.6 &&
+			fabs((double)window.roads[i].from[1] + ((double)first->from[1] - MINIMAP_EXTENT / 2) * unit) < 0.6;
+	const bool first_near = fabs(((double)first->from[0] - MINIMAP_EXTENT / 2) * unit) < reach &&
+		fabs(((double)first->from[1] - MINIMAP_EXTENT / 2) * unit) < reach &&
+		fabs(((double)first->to[0] - MINIMAP_EXTENT / 2) * unit) < reach &&
+		fabs(((double)first->to[1] - MINIMAP_EXTENT / 2) * unit) < reach;
+	check("minimap: a piece of the tile is in the window where the tile has it, or is out of its reach",
+		placed || !first_near);
+	minimap_tile_free(&tile);
+
+	// A window made by hand: a main road along the east, a street across it to the north, and a lane.
+	static MinimapWindow made_up;
+	memset(&made_up, 0, sizeof made_up);
+	made_up.known = true;
+	made_up.road_count = 3;
+	made_up.roads[0] = (MinimapShown){ { 20.0f, 20.0f }, { 60.0f, 20.0f }, MINIMAP_LANE, 0xFF };
+	made_up.roads[1] = (MinimapShown){ { 0.0f, -100.0f }, { 0.0f, 100.0f }, MINIMAP_STREET, 0xFF };
+	made_up.roads[2] = (MinimapShown){ { -100.0f, 0.0f }, { 100.0f, 0.0f }, MINIMAP_MAIN, 0xFF };
+	made_up.named_count = 5;
+	made_up.named[0] = (MinimapShown){ { -100.0f, 0.0f }, { -40.0f, 0.0f }, MINIMAP_MAIN, 0 };
+	made_up.named[1] = (MinimapShown){ { -40.0f, 0.0f }, { 100.0f, 0.0f }, MINIMAP_MAIN, 0 };
+	made_up.named[2] = (MinimapShown){ { 0.0f, -100.0f }, { 0.0f, 0.0f }, MINIMAP_STREET, 1 };
+	made_up.named[3] = (MinimapShown){ { 0.0f, 0.0f }, { 0.0f, 100.0f }, MINIMAP_STREET, 1 };
+	made_up.named[4] = (MinimapShown){ { 20.0f, 20.0f }, { 60.0f, 20.0f }, MINIMAP_LANE, 2 };
+	made_up.name_count = 3;
+	(void)snprintf(made_up.names[0], MINIMAP_NAME_MAX, "Main Road");
+	(void)snprintf(made_up.names[1], MINIMAP_NAME_MAX, "North St");
+	(void)snprintf(made_up.names[2], MINIMAP_NAME_MAX, "Lane");
+	made_up.name_kinds[0] = MINIMAP_MAIN;
+	made_up.name_kinds[1] = MINIMAP_STREET;
+	made_up.name_kinds[2] = MINIMAP_LANE;
+	check("minimap: the car is on the named road nearest it, and on none when none is within reach",
+		minimap_street(&made_up, 40.0f, 4.0f, 18.0f) == 0 && minimap_street(&made_up, 3.0f, 60.0f, 18.0f) == 1 &&
+		minimap_street(&made_up, 40.0f, 14.0f, 18.0f) == 2 && minimap_street(&made_up, -60.0f, 60.0f, 18.0f) == 0xFF);
+
+	MinimapView view = { 0.0f, 0.0f, 0.0f, 120.0f, 120.0f, { 10.0f, 20.0f } };
+	float right = 0.0f;
+	float down = 0.0f;
+	minimap_on_map(&view, 30.0f, 10.0f, &right, &down);
+	const bool north_up = fabsf(right - 30.0f) < 0.01f && fabsf(down + 10.0f) < 0.01f;
+	view.heading = APP_PI / 2.0f;
+	minimap_on_map(&view, 30.0f, 10.0f, &right, &down);
+	const bool east_up = fabsf(right + 10.0f) < 0.01f && fabsf(down + 30.0f) < 0.01f;
+	view.heading = 0.0f;
+	view.east = 30.0f;
+	view.half_px = 60.0f;
+	minimap_on_map(&view, 30.0f, 10.0f, &right, &down);
+	check("minimap: the map has north up for a car that heads north and east up for one that heads east, with "
+		"the car at its middle",
+		north_up && east_up && fabsf(right) < 0.01f && fabsf(down + 5.0f) < 0.01f);
+
+	view = (MinimapView){ 0.0f, 0.0f, 0.0f, 120.0f, 120.0f, { 10.0f, 20.0f } };
+	MinimapLabel labels[MINIMAP_LABELS_MAX];
+	const uint32_t written = minimap_labels(&made_up, &view, 0xFF, NULL, 0, labels);
+	bool apart = written == 3;
+	float boxes[MINIMAP_LABELS_MAX][4];
+	for (uint32_t i = 0; i < written; i++) {
+		apart = apart && minimap_label_box(&made_up, &view, &labels[i], boxes[i]);
+		for (uint32_t j = 0; j < i; j++)
+			apart = apart && (boxes[i][0] >= boxes[j][0] + boxes[j][2] || boxes[j][0] >= boxes[i][0] + boxes[i][2] ||
+				boxes[i][1] >= boxes[j][1] + boxes[j][3] || boxes[j][1] >= boxes[i][1] + boxes[i][3]);
+		// None over the middle, where the car is.
+		apart = apart && !(boxes[i][0] < 10.0f && boxes[i][0] + boxes[i][2] > -10.0f && boxes[i][1] < 10.0f &&
+			boxes[i][1] + boxes[i][3] > -10.0f);
+	}
+	check("minimap: every road's name is written once on the map, the main road's first, none over another nor "
+		"over the car",
+		apart && labels[0].name == 0 && boxes[0][2] == 90.0f && boxes[0][3] == 20.0f);
+	const uint32_t without = minimap_labels(&made_up, &view, 0, NULL, 0, labels);
+	bool skipped = without == 2;
+	for (uint32_t i = 0; i < without; i++)
+		skipped = skipped && labels[i].name != 0;
+	// The map moves 15 m north: a name stays at its place on the ground while it still fits there.
+	const uint32_t again_count = minimap_labels(&made_up, &view, 0xFF, NULL, 0, labels);
+	MinimapLabel moved[MINIMAP_LABELS_MAX];
+	view.north = 15.0f;
+	const uint32_t moved_count = minimap_labels(&made_up, &view, 0xFF, labels, again_count, moved);
+	bool stayed = moved_count == again_count;
+	for (uint32_t i = 0; i < moved_count && stayed; i++) {
+		bool same = false;
+		for (uint32_t j = 0; j < again_count; j++)
+			same = same || (moved[i].name == labels[j].name && moved[i].east == labels[j].east &&
+				moved[i].north == labels[j].north);
+		stayed = same;
+	}
+	// And a map so small that no name fits has none.
+	view = (MinimapView){ 0.0f, 0.0f, 0.0f, 120.0f, 20.0f, { 10.0f, 20.0f } };
+	check("minimap: the road the car is on isn't written on the map, a name stays where it is as the map moves, "
+		"and a map too small for a name has none",
+		skipped && stayed && minimap_labels(&made_up, &view, 0xFF, NULL, 0, labels) == 0);
+
+	static float vertices[3 * 4 * MINIMAP_VERTEX_FLOATS];
+	uint16_t indices[3 * 6];
+	const uint32_t ribbons = minimap_ribbons(&made_up, vertices);
+	minimap_ribbon_indices(indices, ribbons);
+	// The lane's: from 20 to 60 east at 20 north, a half width longer at each end and to each side.
+	const float half = minimap_width_m(MINIMAP_LANE) / 2.0f;
+	bool square = ribbons == 3;
+	float least[2] = { 1e9f, 1e9f };
+	float most[2] = { -1e9f, -1e9f };
+	for (uint32_t corner = 0; corner < 4; corner++) {
+		const float *const vertex = vertices + corner * MINIMAP_VERTEX_FLOATS;
+		for (uint32_t k = 0; k < 2; k++) {
+			const float at = vertex[k] + vertex[2 + k];
+			least[k] = fminf(least[k], at);
+			most[k] = fmaxf(most[k], at);
+		}
+		square = square && vertex[4] == 0.0f && (vertex[0] == 20.0f || vertex[0] == 60.0f) && vertex[1] == 20.0f;
+	}
+	check("minimap: a piece of road is a ribbon as wide as its kind, a half width past each end, and a main road "
+		"is lighter and wider than a lane",
+		square && fabsf(least[0] - (20.0f - half)) < 0.001f && fabsf(most[0] - (60.0f + half)) < 0.001f &&
+		fabsf(least[1] - (20.0f - half)) < 0.001f && fabsf(most[1] - (20.0f + half)) < 0.001f &&
+		vertices[2 * 4 * MINIMAP_VERTEX_FLOATS + 4] > vertices[4 * MINIMAP_VERTEX_FLOATS + 4] &&
+		minimap_width_m(MINIMAP_MAIN) > minimap_width_m(MINIMAP_LANE) && indices[6] == 4 && indices[7] == 5 &&
+		indices[8] == 6 && indices[9] == 6 && indices[10] == 5 && indices[11] == 7);
+}
+
 static uint32_t parts_apart(uint32_t a, uint32_t b)
 {
 	uint32_t most = 0;
@@ -4408,6 +4656,7 @@ int main(void)
 	check_guard();
 	check_roadbed();
 	check_roads();
+	check_minimap();
 	app_log_checks();
 	return failed ? 1 : 0;
 }
