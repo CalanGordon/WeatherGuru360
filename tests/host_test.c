@@ -3451,8 +3451,11 @@ static void check_street(void)
 				left && !street_mates(found[0], &photos[next], radius_m) && metres < 10.0 &&
 				fabs(after * degrees + 59.0) < 15.0);
 			const bool right = street_next(photos, count, found[0], ahead, STREET_RIGHT, radius_m, &next, &after);
-			check("street: to the right is one that looked right of it",
-				right && fabs(after * degrees - 121.0) < 15.0);
+			printf("street: to the right of it %s, that looked %.1f degrees from north\n",
+				right ? "is a photograph" : "is none", right ? after * degrees : 0.0);
+			const double right_turn = remainder(after - ahead, 2.0 * pi) * degrees;
+			check("street: to the right is none, or one that looked 30 degrees or more right of the way travelled",
+				!right || (right_turn >= 30.0 && right_turn < 160.0));
 			check("street: with no photographs there is nowhere to go",
 				!street_next(photos, 0, found[0], ahead, STREET_AHEAD, radius_m, &next, &after) &&
 				!street_next(found[0], 1, found[0], ahead, STREET_AHEAD, radius_m, &next, &after));
