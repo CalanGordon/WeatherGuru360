@@ -3372,7 +3372,7 @@ static void check_street(void)
 		street_addresses_query(asked_for, ids, 3);
 		check("street: files' addresses are asked for by photographs' names, which are digits, with no token",
 			strcmp(asked_for, "https://graph.mapillary.com/images?image_ids=1068009682756880,2185371035361404"
-				"&fields=id,thumb_1024_url,mesh") == 0);
+				"&fields=id,thumb_1024_url,thumb_2048_url,mesh") == 0);
 	}
 	// The list's cells.
 	{
