@@ -54,6 +54,8 @@ void main()
 	vec4 here = mix(a, b, end);
 	vec2 moved = here.xy + across * pc.screen.zw * (side * here.w);
 	vec4 corner = vec4(moved.x, moved.y, here.z, here.w);
-	gl_Position = mix(vec4(2.0, 2.0, 2.0, 1.0), corner, shown);
+	// Not a mix, which from close to the ground would leave little of a corner's small numbers (road.vert).
+	float hidden = 1.0 - shown;
+	gl_Position = corner * shown + vec4(2.0, 2.0, 2.0, 1.0) * hidden;
 	v_look = vec2(side, clamp(mix(over_a, over_b, end) * pc.eye_rest.w, 0.0, 1.0) * shown);
 }
