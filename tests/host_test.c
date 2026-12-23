@@ -28,6 +28,7 @@
 #include "../src/forecast.h"
 #include "../src/guard.h"
 #include "../src/roadbed.h"
+#include "../src/roads.h"
 #include "../src/gzip.h"
 #include "../src/image.h"
 #include "../src/json.h"
@@ -4040,6 +4041,261 @@ static void check_roadbed(void)
 		near(roadbed_test_road(&pieces, -10.0, 5.0), 49.5f, 0.15f));
 }
 
+// A vector tile's bytes, written for the checks of the lines (the Mapbox Vector Tile specification, 2.1).
+typedef struct {
+	uint8_t bytes[1 << 16];
+	size_t size;
+} TileBytes;
+
+static void put_varint(TileBytes *out, uint64_t value)
+{
+	do {
+		out->bytes[out->size++] = (uint8_t)((value & 0x7F) | (value > 0x7F ? 0x80 : 0));
+		value >>= 7;
+	} while (value > 0);
+}
+
+static void put_number(TileBytes *out, uint32_t number, uint64_t value)
+{
+	put_varint(out, (uint64_t)number << 3);
+	put_varint(out, value);
+}
+
+static void put_bytes(TileBytes *out, uint32_t number, const uint8_t *bytes, size_t size)
+{
+	put_varint(out, ((uint64_t)number << 3) | 2);
+	put_varint(out, size);
+	memcpy(out->bytes + out->size, bytes, size);
+	out->size += size;
+}
+
+static uint64_t zig(int32_t value)
+{
+	return ((uint32_t)value << 1) ^ (uint32_t)(value >> 31);
+}
+
+// A feature of a layer: of a kind, its geometry a move to the first point and a line to each of the others.
+static void put_feature(TileBytes *layer, uint32_t kind, const int32_t (*points)[2], uint32_t count)
+{
+	static TileBytes geometry;
+	static TileBytes feature;
+	geometry.size = 0;
+	put_varint(&geometry, (1u << 3) | 1);
+	put_varint(&geometry, zig(points[0][0]));
+	put_varint(&geometry, zig(points[0][1]));
+	if (count > 1)
+		put_varint(&geometry, ((count - 1) << 3) | 2);
+	for (uint32_t i = 1; i < count; i++) {
+		put_varint(&geometry, zig(points[i][0] - points[i - 1][0]));
+		put_varint(&geometry, zig(points[i][1] - points[i - 1][1]));
+	}
+	feature.size = 0;
+	put_number(&feature, 1, 7);
+	put_number(&feature, 3, kind);
+	put_bytes(&feature, 4, geometry.bytes, geometry.size);
+	put_bytes(layer, 2, feature.bytes, feature.size);
+}
+
+static void put_layer(TileBytes *tile, TileBytes *layer, const char *name, uint32_t extent)
+{
+	put_bytes(layer, 1, (const uint8_t *)name, strlen(name));
+	put_number(layer, 5, extent);
+	put_number(layer, 15, 2);
+	put_bytes(tile, 3, layer->bytes, layer->size);
+	layer->size = 0;
+}
+
+// The lines of where the street's photographs are (src/roads.h).
+static void check_roads(void)
+{
+	static RoadsLines lines;
+	static RoadsScratch scratch;
+	static TileBytes bytes;
+	static TileBytes layer;
+	const double degrees = 3.14159265358979323846 / 180.0;
+	const double lat = 48.208 * degrees;
+	const double lon = 16.37 * degrees;
+	const RoadsTile tile = roads_tile(lat, lon);
+	char path[ROADS_PATH_MAX];
+	roads_path(tile, path);
+	double middle_lat = 0.0;
+	double middle_lon = 0.0;
+	double north = 0.0;
+	double west = 0.0;
+	roads_place(tile, ROADS_EXTENT / 2, ROADS_EXTENT / 2, &middle_lat, &middle_lon);
+	roads_place(tile, 0.0, 0.0, &north, &west);
+	const RoadsTile back = roads_tile(middle_lat, middle_lon);
+	check("roads: a place's tile is the one a map of the web has it in, 8,192 across, and the tile's middle is in it",
+		tile.x == 4468 && tile.y == 2840 && strcmp(path, "13/4468/2840") == 0 && back.x == tile.x &&
+		back.y == tile.y && north > middle_lat && west < middle_lon && fabs(middle_lat - lat) < 0.001);
+
+	// The tiles held for a place: in a tile's middle its own; by its west and north sides those two as well and
+	// not the one past the corner, for which there is no room; by its east side that one.
+	RoadsTile about[ROADS_TILES];
+	const uint32_t in_middle = roads_tiles_about(middle_lat, middle_lon, 1200.0, about);
+	double corner_lat = 0.0;
+	double corner_lon = 0.0;
+	roads_place(tile, 60.0, 60.0, &corner_lat, &corner_lon);
+	RoadsTile by_corner[ROADS_TILES];
+	const uint32_t at_corner = roads_tiles_about(corner_lat, corner_lon, 1200.0, by_corner);
+	const bool west_and_north = at_corner == 3 && by_corner[0].x == tile.x && by_corner[0].y == tile.y &&
+		((by_corner[1].x == tile.x - 1 && by_corner[1].y == tile.y && by_corner[2].x == tile.x &&
+			by_corner[2].y == tile.y - 1) ||
+		(by_corner[2].x == tile.x - 1 && by_corner[2].y == tile.y && by_corner[1].x == tile.x &&
+			by_corner[1].y == tile.y - 1));
+	double side_lat = 0.0;
+	double side_lon = 0.0;
+	roads_place(tile, 4000.0, 2048.0, &side_lat, &side_lon);
+	RoadsTile by_side[ROADS_TILES];
+	const uint32_t at_side = roads_tiles_about(side_lat, side_lon, 1200.0, by_side);
+	check("roads: the tiles held are a place's own and the nearest of those within reach of it, three at the most",
+		in_middle == 1 && about[0].x == tile.x && about[0].y == tile.y && west_and_north && at_side == 2 &&
+		by_side[0].x == tile.x && by_side[1].x == tile.x + 1 && by_side[1].y == tile.y);
+
+	// A tile whose layer counts 8,192 units a side: a street from west to east, the same street driven again
+	// two units beside it, a street across it that starts north of the tile, a point, and a layer of another
+	// name. The street is 21 pieces, its second run none; the cross street 7, its other two being the next
+	// tile's.
+	bytes.size = layer.size = 0;
+	const int32_t street[2][2] = { { 200, 200 }, { 2200, 200 } };
+	const int32_t again[2][2] = { { 200, 204 }, { 2200, 204 } };
+	const int32_t across[2][2] = { { 1200, -200 }, { 1200, 600 } };
+	const int32_t point[1][2] = { { 900, 900 } };
+	const int32_t other[2][2] = { { 3000, 3000 }, { 5000, 5000 } };
+	put_feature(&layer, 2, other, 2);
+	put_layer(&bytes, &layer, "image", 8192);
+	put_feature(&layer, 2, street, 2);
+	put_feature(&layer, 2, again, 2);
+	put_feature(&layer, 1, point, 1);
+	put_feature(&layer, 2, across, 2);
+	put_layer(&bytes, &layer, "sequence", 8192);
+	const bool read = roads_read(bytes.bytes, bytes.size, tile, &lines, &scratch);
+	double along = 0.0;
+	double down = 0.0;
+	bool in_order = lines.square_first[0] == 0 && lines.square_first[ROADS_SQUARE_COUNT] == lines.count;
+	for (uint32_t square = 0; square < ROADS_SQUARE_COUNT; square++) {
+		in_order = in_order && lines.square_first[square] <= lines.square_first[square + 1];
+		for (uint32_t i = lines.square_first[square]; in_order && i < lines.square_first[square + 1]; i++) {
+			const RoadsPiece *const piece = &lines.pieces[i];
+			const int32_t x = (piece->from[0] + piece->to[0]) / 2 * ROADS_SQUARES / ROADS_EXTENT;
+			const int32_t y = (piece->from[1] + piece->to[1]) / 2 * ROADS_SQUARES / ROADS_EXTENT;
+			in_order = in_order && (uint32_t)(y * ROADS_SQUARES + x) == square;
+			if (piece->from[1] == piece->to[1])
+				along += piece->to[0] - piece->from[0];
+			else
+				down += piece->to[1] - piece->from[1];
+		}
+	}
+	printf("roads: a tile of a street driven twice and one across it: %u pieces kept of %u, by cells of %u units, the "
+		"street %.0f units of them and the one across %.0f\n", (unsigned)lines.count, (unsigned)lines.pieces_read,
+		(unsigned)lines.cell, along, down);
+	check("roads: a tile's lines are cut into pieces, a piece left out where one of its direction has been, a street "
+		"across another kept, and what is past the tile's edge left to the next tile",
+		read && lines.count == 28 && lines.pieces_read == 49 && lines.cell == ROADS_CELL_LEAST && lines.no_room == 0 &&
+		fabs(along - 1000.0) < 2.0 && fabs(down - 311.0) < 3.0 && lines.tile.x == tile.x);
+	check("roads: the pieces are in order of the square of the tile each is in", in_order);
+
+	// Cut short, the same bytes are no tile; and no bytes at all are a tile of no lines.
+	const bool short_read = roads_read(bytes.bytes, bytes.size - 3, tile, &lines, &scratch);
+	const uint32_t short_count = lines.count;
+	const bool empty_read = roads_read(NULL, 0, tile, &lines, &scratch);
+	check("roads: a tile cut short isn't read, and one of no bytes has no lines",
+		!short_read && short_count == 0 && empty_read && lines.count == 0 && lines.square_first[ROADS_SQUARE_COUNT] == 0);
+
+	// More streets than there is room for: 157 from side to side, 26 units apart, are 13,502 pieces by the
+	// finest cells, so they are read again by the next, 32 units, in which 128 of them are apart: 8,192 pieces.
+	bytes.size = layer.size = 0;
+	for (int32_t i = 1; i <= 157; i++) {
+		const int32_t wide[2][2] = { { 0, 26 * i }, { 4095, 26 * i } };
+		put_feature(&layer, 2, wide, 2);
+	}
+	put_layer(&bytes, &layer, "sequence", 4096);
+	const bool many = roads_read(bytes.bytes, bytes.size, tile, &lines, &scratch);
+	printf("roads: 157 streets side by side are %u pieces of %u, by cells of %u units, %u with no room\n",
+		(unsigned)lines.count, (unsigned)lines.pieces_read, (unsigned)lines.cell, (unsigned)lines.no_room);
+	check("roads: a tile with more pieces than there is room for is read by coarser cells until they fit",
+		many && lines.cell == 32 && lines.no_room == 0 && lines.count == 8192 && lines.pieces_read == 157 * 64 &&
+		lines.square_first[ROADS_SQUARE_COUNT] == lines.count);
+
+	// Where a tile's places are on the sphere: between the grid's corners as at them, to 2 cm, on a map's sphere
+	// and on the one under Google's tiles, and a little past the tile's edge too.
+	static RoadsGrid grid;
+	bool on_sphere = true;
+	double worst = 0.0;
+	for (int squashed = 0; squashed < 2; squashed++) {
+		roads_grid(tile, squashed != 0, &grid);
+		const int32_t places[4][2] = { { 1234, 3210 }, { 7, 4090 }, { 2048, 2048 }, { -40, 4200 } };
+		for (uint32_t i = 0; i < 4; i++) {
+			double towards[3];
+			double place_lat = 0.0;
+			double place_lon = 0.0;
+			double exact_lat = 0.0;
+			double exact_lon = 0.0;
+			roads_towards(&grid, places[i][0], places[i][1], towards, &place_lat, &place_lon);
+			roads_place(tile, places[i][0], places[i][1], &exact_lat, &exact_lon);
+			const double sphere_lat = squashed ? earth_sphere_latitude(exact_lat) : exact_lat;
+			const double exact[3] = { cos(sphere_lat) * sin(exact_lon), sin(sphere_lat), cos(sphere_lat) * cos(exact_lon) };
+			for (int axis = 0; axis < 3; axis++)
+				worst = fmax(worst, fabs(towards[axis] - exact[axis]));
+			on_sphere = on_sphere && fabs(place_lat - exact_lat) < 5e-9 && fabs(place_lon - exact_lon) < 5e-9;
+		}
+	}
+	printf("roads: a tile's places are on the sphere to %.1f mm\n", worst * 6371000.0 * 1000.0);
+	roads_grid(tile, false, &grid);
+	double square_middle[3];
+	const float reach = roads_square(&grid, 5 * ROADS_SQUARES + 9, square_middle);
+	double square_lat = 0.0;
+	double square_lon = 0.0;
+	double square_exact[3];
+	roads_towards(&grid, 9 * 128 + 64, 5 * 128 + 64, square_exact, &square_lat, &square_lon);
+	check("roads: a place of a tile is where the sphere has it, between the grid's corners as at them, and a square's "
+		"reach holds its pieces' ends", on_sphere && worst < 3e-9 && reach * 6371000.0f > 100.0f &&
+		reach * 6371000.0f < 300.0f && fabs(square_middle[0] - square_exact[0]) < 1e-12);
+
+	// A ribbon: each corner has both ends, from the tile's middle, as high as the ground is there.
+	double from[3];
+	double to[3];
+	roads_towards(&grid, 1000, 1000, from, &square_lat, &square_lon);
+	roads_towards(&grid, 1040, 1010, to, &square_lat, &square_lon);
+	float vertices[ROADS_RIBBON_VERTICES][ROADS_VERTEX_FLOATS];
+	const float high = 200.0f / 6371000.0f;
+	roads_ribbon(&grid, from, high, to, high * 2.0f, vertices);
+	bool ribbon = vertices[0][6] == 1.0f && vertices[1][6] == -1.0f && vertices[2][6] == 2.0f && vertices[3][6] == -2.0f;
+	for (uint32_t i = 0; i < ROADS_RIBBON_VERTICES; i++) {
+		for (int axis = 0; axis < 3; axis++) {
+			const double here = from[axis] * (1.0 + (double)high) - grid.middle[axis];
+			const double there = to[axis] * (1.0 + (double)high * 2.0) - grid.middle[axis];
+			ribbon = ribbon && fabs((double)vertices[i][axis] - here) < 1e-10 &&
+				fabs((double)vertices[i][3 + axis] - there) < 1e-10;
+		}
+	}
+	uint16_t indices[2 * ROADS_RIBBON_INDICES];
+	roads_ribbon_indices(indices, 2);
+	check("roads: a ribbon's corners each have the piece's two ends from the tile's middle, at their heights",
+		ribbon && indices[0] == 0 && indices[5] == 3 && indices[6] == 4 && indices[11] == 7);
+
+	// What the shader is given: the camera's projection with its depths 3% nearer, the tile's middle from the
+	// camera, the cut in front of the camera just past where those depths begin, and the frame.
+	Camera camera = { .lat = lat, .lon = lon, .altitude = 12.0f / 6371000.0f, .tilt = 75.0f * APP_DEGREES,
+		.heading = 0.3f, .ground = high, .under = high };
+	camera_update(&camera, 1280.0f / 720.0f);
+	float constants[ROADS_VERTEX_CONSTANTS];
+	roads_vertex_constants(&camera, &grid, 1280.0f, 720.0f, 3.0f, 0.03f, constants);
+	// The near plane is two fifths of the camera's height over the ground under it (src/camera.c).
+	const float near_plane = camera.clear * 0.4f;
+	bool given = near(constants[14], camera.ground_projection.m[14] * 1.03f, fabsf(constants[14]) * 1e-5f) &&
+		constants[10] == camera.ground_projection.m[10] && constants[0] == camera.ground_projection.m[0] &&
+		near(constants[19], near_plane * 1.03f * 1.02f, near_plane * 1e-3f) && constants[20] == 640.0f &&
+		constants[21] == 360.0f && near(constants[22], 3.0f / 640.0f, 1e-7f) && near(constants[23], 3.0f / 360.0f, 1e-7f);
+	for (int axis = 0; axis < 3; axis++)
+		given = given && fabs((double)constants[16 + axis] - (grid.middle[axis] - camera.eye_exact[axis])) < 1e-10;
+	float pixel[ROADS_PIXEL_CONSTANTS];
+	roads_pixel_constants(0.5f, 3.0f, pixel);
+	check("roads: the shader is given depths a little nearer than the ground's, the tile's middle from the camera, "
+		"and a yellow line", given && pixel[0] > 0.9f && pixel[1] > 0.7f && pixel[2] < 0.3f && pixel[3] == 0.5f &&
+		pixel[4] == 3.0f && pixel[5] > 0.5f && pixel[5] < 3.0f);
+}
+
 int main(void)
 {
 	check_axes();
@@ -4072,6 +4328,7 @@ int main(void)
 	check_street();
 	check_guard();
 	check_roadbed();
+	check_roads();
 	app_log_checks();
 	return failed ? 1 : 0;
 }

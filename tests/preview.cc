@@ -36,8 +36,10 @@ extern "C" {
 #include "../src/car.h"
 #include "../src/city.h"
 #include "../src/clouds.h"
+#include "../src/earth.h"
 #include "../src/gzip.h"
 #include "../src/image.h"
+#include "../src/roads.h"
 #include "../src/street.h"
 #include "../src/sun.h"
 #include "../src/terrain.h"
@@ -364,6 +366,9 @@ namespace city_vert {
 }
 namespace line_vert {
 #include "line.vert.h"
+}
+namespace road_vert {
+#include "road.vert.h"
 }
 namespace line_frag {
 #include "line.frag.h"
@@ -2138,6 +2143,150 @@ static std::vector<View> land_views(float city_lat, float city_lon)
 // preview <folder> [<heights>] draws the frames into a folder, the land's from the tiles of heights in another.
 // preview --wants <heights> draws nothing, and says which tiles of heights the frames want that the folder hasn't,
 // as a file of options for curl: run again once they are fetched, as tiles that arrive can ask for finer ones.
+// The lines of where the street's photographs are (src/roads.h): road.vert as the console runs it, with the
+// constants and the ribbons src/roads.c makes for the app, from a camera 12 m behind the place it looks at, near
+// level, as the car's is. A test: every corner of a ribbon is where its piece's end is in the frame, half the
+// width across the line from it; a piece that goes behind the camera is cut off in front of it and its rest is
+// where it should be; one wholly behind is put away; and every depth is nearer than the ground's at that place,
+// by no more than a twentieth of the way.
+static bool check_roads()
+{
+	const double radius_m = 6371000.0;
+	Camera camera = {};
+	camera.lat = 48.2 * (double)APP_DEGREES;
+	camera.lon = 16.37 * (double)APP_DEGREES;
+	camera.altitude = (float)(12.0 / radius_m);
+	camera.tilt = 75.0f * APP_DEGREES;
+	camera.heading = 0.3f;
+	camera.ground = (float)(180.0 / radius_m);
+	camera.under = camera.ground;
+	camera_update(&camera, (float)WIDTH / (float)HEIGHT);
+	const float half_width = 3.2f;
+	const float nearer = 0.03f;
+	const float height = camera.ground;
+
+	bool all = true;
+	double worst = 0.0;
+	uint32_t whole = 0;
+	uint32_t cut_off = 0;
+	uint32_t put_away = 0;
+	for (int squashed = 0; squashed < 2; squashed++) {
+		// On the sphere under Google's tiles the camera's latitude is that sphere's, and a tile's are a map's.
+		const double map_lat = squashed ? earth_latitude(camera.lat) : camera.lat;
+		const RoadsTile tile = roads_tile(map_lat, camera.lon);
+		static RoadsGrid grid;
+		roads_grid(tile, squashed != 0, &grid);
+		float constants[ROADS_VERTEX_CONSTANTS];
+		roads_vertex_constants(&camera, &grid, (float)WIDTH, (float)HEIGHT, half_width, nearer, constants);
+		static_assert(sizeof glsl::road_vert::pc == sizeof constants, "road.vert takes a mat4 and two vec4");
+		memcpy(&glsl::road_vert::pc, constants, sizeof constants);
+		const double cut = (double)constants[19];
+		// Where the place looked at is in the tile, in its units, and how many metres a unit is.
+		double north = 0.0;
+		double west = 0.0;
+		double south = 0.0;
+		double east = 0.0;
+		roads_place(tile, 0.0, 0.0, &north, &west);
+		roads_place(tile, ROADS_EXTENT, ROADS_EXTENT, &south, &east);
+		const int32_t x = (int32_t)((camera.lon - west) / (east - west) * ROADS_EXTENT);
+		// A tile's rows are even in a map of the web's own measure of a latitude, not in the latitude.
+		const auto row = [](double lat) { return log(tan(lat) + 1.0 / cos(lat)); };
+		const int32_t y = (int32_t)((row(north) - row(map_lat)) / (row(north) - row(south)) * ROADS_EXTENT);
+		const double unit_m = (east - west) * cos(map_lat) * radius_m / ROADS_EXTENT;
+		// Pieces ahead of the camera and beside it, one from the place looked at to 40 m behind the camera, one
+		// that starts 5 m behind the camera and goes ahead, and one wholly behind it.
+		const double back_x = -sin((double)camera.heading) / unit_m;
+		const double back_y = cos((double)camera.heading) / unit_m;
+		const int32_t pieces[][4] = {
+			{ x + 2, y - 5, x + 30, y - 40 },
+			{ x - 60, y - 20, x - 20, y - 22 },
+			{ x + 10, y - 90, x + 70, y - 60 },
+			{ x - 3, y - 2, x + 4, y - 3 },
+			{ x + 40, y - 10, x + 45, y - 70 },
+			{ x, y, x + (int32_t)lround(back_x * 52.0), y + (int32_t)lround(back_y * 52.0) },
+			{ x + (int32_t)lround(back_x * 17.0), y + (int32_t)lround(back_y * 17.0), x + 6, y - 30 },
+			{ x + (int32_t)lround(back_x * 30.0), y + (int32_t)lround(back_y * 30.0),
+				x + (int32_t)lround(back_x * 60.0) + 8, y + (int32_t)lround(back_y * 60.0) },
+		};
+		for (const auto &piece : pieces) {
+			double ends[2][3];
+			double lat = 0.0;
+			double lon = 0.0;
+			roads_towards(&grid, piece[0], piece[1], ends[0], &lat, &lon);
+			roads_towards(&grid, piece[2], piece[3], ends[1], &lat, &lon);
+			float vertices[ROADS_RIBBON_VERTICES][ROADS_VERTEX_FLOATS];
+			roads_ribbon(&grid, ends[0], height, ends[1], height, vertices);
+			// Each end as the camera has it, in doubles, with the camera's own projection: the nearer depths
+			// are only the lines'.
+			double clip[2][4];
+			for (int end = 0; end < 2; end++) {
+				double from_eye[3];
+				for (int axis = 0; axis < 3; axis++)
+					from_eye[axis] = ends[end][axis] * (1.0 + (double)height) - camera.eye_exact[axis];
+				for (int row = 0; row < 4; row++) {
+					const float *const m = camera.ground_projection.m;
+					clip[end][row] = (double)m[row] * from_eye[0] + (double)m[4 + row] * from_eye[1] +
+						(double)m[8 + row] * from_eye[2] + (double)m[12 + row];
+				}
+			}
+			const bool behind[2] = { clip[0][3] < cut, clip[1][3] < cut };
+			// An end behind the cut is moved along the piece to it.
+			double shown[2][4];
+			for (int end = 0; end < 2; end++) {
+				const double share = behind[end] && !behind[1 - end] ?
+					(cut - clip[end][3]) / (clip[1 - end][3] - clip[end][3]) : 0.0;
+				for (int row = 0; row < 4; row++)
+					shown[end][row] = clip[end][row] + (clip[1 - end][row] - clip[end][row]) * share;
+			}
+			double pixel[2][2];
+			for (int end = 0; end < 2; end++) {
+				pixel[end][0] = shown[end][0] / shown[end][3] * WIDTH / 2.0;
+				pixel[end][1] = shown[end][1] / shown[end][3] * HEIGHT / 2.0;
+			}
+			const double along[2] = { pixel[1][0] - pixel[0][0], pixel[1][1] - pixel[0][1] };
+			const double length = sqrt(along[0] * along[0] + along[1] * along[1]);
+			for (uint32_t i = 0; i < ROADS_RIBBON_VERTICES; i++) {
+				const float *const v = vertices[i];
+				glsl::road_vert::a_from = vec3(v[0], v[1], v[2]);
+				glsl::road_vert::a_to = vec4(v[3], v[4], v[5], v[6]);
+				glsl::road_vert::main();
+				const vec4 at = glsl::gl_Position;
+				const vec2 look = glsl::road_vert::v_look;
+				if (behind[0] && behind[1]) {
+					all = all && at.x == 2.0f && at.y == 2.0f && at.w == 1.0f && look.y == 0.0f;
+					continue;
+				}
+				const int end = fabsf(v[6]) > 1.5f ? 1 : 0;
+				const double side = v[6] > 0.0f ? 1.0 : -1.0;
+				const double wanted_x = pixel[end][0] - along[1] / length * side * (double)half_width;
+				const double wanted_y = pixel[end][1] + along[0] / length * side * (double)half_width;
+				const double off_x = (double)at.x / (double)at.w * WIDTH / 2.0 - wanted_x;
+				const double off_y = (double)at.y / (double)at.w * HEIGHT / 2.0 - wanted_y;
+				worst = std::max(worst, sqrt(off_x * off_x + off_y * off_y));
+				// The depth: nearer than the ground's there, and no nearer than a place a twentieth of the way
+				// closer along the same look would have.
+				const double ground_depth = shown[end][2] / shown[end][3];
+				const double m14 = (double)camera.ground_projection.m[14];
+				const double closer_depth = ((shown[end][2] - m14) * 0.95 + m14) / (shown[end][3] * 0.95);
+				const double depth = (double)at.z / (double)at.w;
+				all = all && look.y == 1.0f && (double)look.x == side && depth < ground_depth && depth > closer_depth &&
+					(double)at.w >= cut * 0.999;
+			}
+			whole += !behind[0] && !behind[1];
+			cut_off += behind[0] != behind[1];
+			put_away += behind[0] && behind[1];
+		}
+	}
+	// The floats a ribbon is given in are good to a third of a millimetre, which a metre from the camera is a
+	// fifth of a pixel.
+	const bool placed = all && worst < 0.5 && whole == 10 && cut_off == 4 && put_away == 2;
+	printf("%s: preview: road.vert puts the ribbons of the lines of where photographs are on their pieces, their "
+		"width across, cuts off the pieces that go behind the camera and puts away those wholly behind it, each "
+		"depth a little nearer than the ground's: %u whole, %u cut off, %u put away, to %.4f pixels\n",
+		placed ? "PASS" : "FAIL", (unsigned)whole, (unsigned)cut_off, (unsigned)put_away, worst);
+	return placed;
+}
+
 int main(int argc, char **argv)
 {
 	const bool wants = argc > 2 && strcmp(argv[1], "--wants") == 0;
@@ -2536,5 +2685,6 @@ int main(int argc, char **argv)
 	atlas_close(&scene.atlas);
 	city_mesh_free(&scene.city.mesh);
 	clouds_cube_free(&scene.cube);
+	failed = failed || !check_roads();
 	return failed ? 1 : 0;
 }

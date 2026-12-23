@@ -72,6 +72,12 @@ enum {
 	BED_NEAR_MAX = 48,
 	BED_ROWS_A_FRAME = 10,
 	BED_FRAMES_LEAST = 20,
+	// The lines of where the street's photographs are: how many meshes give a square of them its heights, how
+	// many pieces have their ribbons written a frame, and how often the nearest photograph to the car is looked
+	// for, in frames.
+	LINES_NEAR_MAX = 48,
+	LINES_PIECES_A_FRAME = 320,
+	HINT_EVERY_FRAMES = 12,
 	EARTH_RADIUS_KM = 6371,
 	EARTH_AROUND_M = 40075017,
 	// The heights below which a screenshot is taken by itself, the first time the ground there is sharp.
@@ -91,6 +97,8 @@ static const uint32_t SPACE_ARGB = 0xFF000000;
 static const uint32_t TITLE_ARGB = 0xFFFFFFFF;
 static const uint32_t TEXT_ARGB = 0xFFD8E4F0;
 static const uint32_t DIM_ARGB = 0xFF8098B0;
+// What is said of the yellow lines is as yellow.
+static const uint32_t YELLOW_ARGB = 0xFFFFD840;
 // A place's name stands over a shadow of itself; and how far the app's text at the top left and the logos at
 // the top right reach across the frame, in pixels, where no name goes.
 // A status line with fewer frames a second than this counts as slow: the display takes 60, and 30 when a frame
@@ -146,6 +154,10 @@ static const float CHASE_OVER_M = 0.8f;
 static const double BED_REACH_M = 60.0;
 static const float BED_MOVE_M = 10.0f;
 static const float BED_AHEAD_SECONDS = 0.5f;
+// The lines of where the street's photographs are show from under this height over the ground, in Earth radii,
+// 6 km, and whole from under this share of it less.
+static const float LINES_UNDER = 6000.0f / 6371000.0f;
+static const float LINES_FADE = 0.3f;
 // The first picture of the car is taken once it has been driven for this long.
 // Photographs that never came, which the car's way along the street then leaves out.
 enum { RAIL_BAD_MAX = 8, RAIL_ROUTE_MAX = 14, RAIL_ROUTE_FIRST = 5 };
@@ -241,6 +253,22 @@ typedef struct {
 	uint32_t bed_frames;
 	uint32_t chase_shut;
 	uint32_t chase_pulled;
+	// The lines of where the street's photographs are: how much of them shows; the meshes that give the square
+	// being written its heights, and the height where none does; the frames they were wanted in and the most
+	// ribbons a frame drew. And the nearest photograph to a car that is on none: whether one is known, how far
+	// it is and which way from the car's own, whether the list has all there is, and whether the car is joining.
+	float lines_shown;
+	uint16_t lines_near[LINES_NEAR_MAX];
+	uint32_t lines_near_count;
+	float lines_fallback;
+	uint32_t lines_frames;
+	uint32_t lines_drawn_most;
+	bool hint_known;
+	float hint_m;
+	float hint_turn;
+	bool hint_settled;
+	bool hint_joining;
+	uint32_t hint_frames;
 	bool shot_car;
 	// The street: whether a Mapillary token is here, whether the user has its photographs on, whether they
 	// are what is drawn now, for how long they have been, whose the nearest is, and counts.
@@ -549,6 +577,55 @@ static bool camera_top(App *app, const double towards[3], float *metres)
 	return car_ground(app, towards, metres);
 }
 
+// The ground the lines of where the street's photographs are lie on (roads_draw.h). Before a square of them is
+// asked about: the meshes of Google's that have its heights, and the height where none has.
+static void lines_about(void *context, const double towards[3], float reach)
+{
+	App *const app = context;
+	app->lines_near_count = 0;
+	app->lines_fallback = app->camera.ground;
+	if (!app->earth_view)
+		return;
+	const EarthDraw *const earth = &app->globe.earth;
+	app->lines_near_count = earth_draw_near(earth, towards, reach, app->lines_near, LINES_NEAR_MAX);
+	float height = 0.0f;
+	float highest = 0.0f;
+	if (earth_draw_ground(earth, towards, &height, &highest))
+		app->lines_fallback = height;
+}
+
+// The height at a place: the road of the map about the car where that reaches, as the car is on it; else the
+// finest mesh's skin; else what the square's coarse mesh has; or, on the app's own ground, the land's height.
+static float lines_height(void *context, const double towards[3], double lat, double lon)
+{
+	App *const app = context;
+	if (!app->earth_view)
+		return terrain_loader_height(lat, lon) / (float)TERRAIN_EARTH_RADIUS_M;
+	float metres = 0.0f;
+	if (app->driving && roadbed_road(&app->roadbed, towards, &metres))
+		return metres / (float)EARTH_RADIUS_M;
+	float height = 0.0f;
+	if (earth_draw_top(&app->globe.earth, app->lines_near, app->lines_near_count, towards, &height))
+		return height;
+	return app->lines_fallback;
+}
+
+// The lines of where the street's photographs are: wanted about the place looked at while the camera is low
+// enough to tell a street, and not from the photographs themselves; and their ribbons kept at the ground's height.
+static void lines_frame(App *app, bool checking)
+{
+	if (!app->with_street)
+		return;
+	const Camera *const camera = &app->camera;
+	const bool on = app->street_on && !app->street_view && !checking;
+	app->lines_shown = on ? fminf(fmaxf((LINES_UNDER - camera->clear) / (LINES_UNDER * LINES_FADE), 0.0f), 1.0f) : 0.0f;
+	const bool wanted = app->lines_shown > 0.0f;
+	street_loader_want_lines(wanted, app->earth_view ? earth_latitude(camera->lat) : camera->lat, camera->lon);
+	static const RoadsGround ground = { lines_about, lines_height };
+	roads_draw_prepare(&app->globe.roads, app->earth_view, &ground, app, wanted ? LINES_PIECES_A_FRAME : 0);
+	app->lines_frames += wanted;
+}
+
 // A puts the car on the ground where the camera looks, facing the way the camera does, and the driver in it;
 // A again lets the camera fly, and leaves the car where it stands.
 // The street (street.h): where somebody has photographed it for Mapillary, the car is on rails along the
@@ -559,7 +636,7 @@ static bool camera_top(App *app, const double towards[3], float *metres)
 // stops. Where the photographs end, or where there are none, the car is driven freely over the ground as before.
 static const float SHOT_AFTER_STREET_SECONDS = 5.0f;
 // The car joins the photographs from within this of one, metres.
-static const double RAIL_JOIN_M = 18.0;
+static const double RAIL_JOIN_M = 25.0;
 // Every camera is taken to have stood this far over the road, metres; the car is this far ahead of a camera a
 // car's roof high, and further ahead of a lower one, which sees it from behind and not from above.
 static const float RAIL_EYE_M = 2.2f;
@@ -968,6 +1045,31 @@ static void street_frame(App *app, float seconds)
 		ask_lon = base->lon;
 		ask_heading = app->rail_moving ? app->rail_heading_to : app->rail_heading;
 	} else {
+		// The nearest photograph to the car, for the words on screen: looked for every few frames.
+		if (app->hint_frames++ % HINT_EVERY_FRAMES == 0) {
+			const double cos_lat = cos(ask_lat);
+			double nearest = -1.0;
+			double north_m = 0.0;
+			double east_m = 0.0;
+			for (uint32_t i = 0; i < street_list_count; i++) {
+				const double north = (street_list[i].lat - ask_lat) * radius_m;
+				const double east = (street_list[i].lon - ask_lon) * cos_lat * radius_m;
+				const double away = north * north + east * east;
+				if (nearest < 0.0 || away < nearest) {
+					nearest = away;
+					north_m = north;
+					east_m = east;
+				}
+			}
+			app->hint_known = nearest >= 0.0;
+			app->hint_m = app->hint_known ? (float)sqrt(nearest) : 0.0f;
+			// Which way from the car's own: with the clock from straight ahead, within half a turn.
+			double turn = atan2(east_m, north_m) - ask_heading;
+			turn -= 2.0 * (double)APP_PI * floor((turn + (double)APP_PI) / (2.0 * (double)APP_PI));
+			app->hint_turn = (float)turn;
+			app->hint_settled = street_loader_settled(app->earth_view ? earth_latitude(ask_lat) : ask_lat, ask_lon,
+				RAIL_LIST_M);
+		}
 		rail_wanted_count = 0;
 		rail_route_count = 0;
 		// Only a photograph that can be had and has somewhere to go on to is joined: the last of a street is no
@@ -998,6 +1100,7 @@ static void street_frame(App *app, float seconds)
 	for (uint32_t i = 0; i < rail_wanted_count; i++)
 		if (!street_draw_find(street, rail_wanted[i].id))
 			fetch[fetch_count++] = rail_wanted[i];
+	app->hint_joining = entering && !app->street_view;
 	street_loader_want(true, app->earth_view ? earth_latitude(ask_lat) : ask_lat, ask_lon, ask_heading,
 		app->earth_view, radius_m, fetch, fetch_count);
 
@@ -1367,6 +1470,12 @@ static void draw_forecast_hud(const App *app, time_t utc, int32_t left, int32_t 
 static const char CAR_CREDIT[] =
 	"Car: \"Car Concept\" by Eric Chadwick, Darmstadt Graphics Group GmbH, CC BY 4.0, from Khronos's glTF samples.";
 
+// Whether the lines of where the street's photographs are show, and so are said to be Mapillary's.
+static bool lines_drawn(const App *app)
+{
+	return app->lines_shown > 0.0f && roads_draw_built(&app->globe.roads) > 0;
+}
+
 // Whose Google's tiles in view are, and Cesium's own words: their terms ask for these wherever the tiles show,
 // with the logos at the top right, so they stay when X hides the app's own text. `bottom` is the last line's top.
 // The car's line is over them while there is a car.
@@ -1383,9 +1492,10 @@ static void draw_owners(const App *app, int32_t left, int32_t bottom)
 	(void)snprintf(text, sizeof text, "Google Photorealistic 3D Tiles, through Cesium ion. %.70s", credit);
 	xsdk_text_draw(left, bottom - line, 1, DIM_ARGB, text);
 	// What isn't Google's is named apart from what is, as their terms ask.
-	xsdk_text_draw(left, bottom, 1, DIM_ARGB, app->atlas_on ?
-		"Clouds: NOAA nowCOAST.   Time: Open-Meteo.   Borders and names: Natural Earth." :
-		"Clouds: NOAA nowCOAST.   Time: Open-Meteo.");
+	(void)snprintf(text, sizeof text, "Clouds: NOAA nowCOAST.   Time: Open-Meteo.%s%s",
+		app->atlas_on ? "   Borders and names: Natural Earth." : "",
+		lines_drawn(app) ? "   Yellow lines: Mapillary, CC BY-SA." : "");
+	xsdk_text_draw(left, bottom, 1, DIM_ARGB, text);
 	// The car is somebody's too, and is said so wherever it shows.
 	if (app->car.placed)
 		xsdk_text_draw(left, bottom - line * 3, 1, DIM_ARGB, CAR_CREDIT);
@@ -1559,6 +1669,25 @@ static void draw_hud(const App *app, time_t utc)
 	const int32_t bottom = (int32_t)app->height - top - line;
 	// With Google's tiles the car's credit is over their lines, and the help a line higher for it.
 	const int32_t help = bottom - (globe->earth_drawn && app->car.placed ? line : 0);
+	// A car that the street's photographs are on for, and that is on none: where the nearest are.
+	if (app->driving && app->with_street && app->street_on && !app->street_view) {
+		const float turn = app->hint_turn;
+		const char *const way = fabsf(turn) < APP_PI / 4.0f ? "ahead" : fabsf(turn) > APP_PI * 3.0f / 4.0f ? "behind"
+			: turn > 0.0f ? "to the right" : "to the left";
+		if (app->hint_joining)
+			(void)snprintf(text, sizeof text, "Street view: joining, its photographs are on their way");
+		else if (app->hint_known && app->hint_m < (float)RAIL_JOIN_M)
+			(void)snprintf(text, sizeof text, "Street view: here, but none of it goes on the way the car faces. "
+				"Turn along a yellow line");
+		else if (app->hint_known)
+			(void)snprintf(text, sizeof text, "Street view: %.0f m %s. Drive onto a yellow line and along it to join",
+				(double)app->hint_m, way);
+		else if (app->hint_settled)
+			(void)snprintf(text, sizeof text, "Street view: none within 300 m. The yellow lines are where there is some");
+		else
+			(void)snprintf(text, sizeof text, "Street view: looking for photographs about the car");
+		xsdk_text_draw(left, help - line * 11 / 2, 1, YELLOW_ARGB, text);
+	}
 	xsdk_text_draw(left, help - line * 9 / 2, 1, DIM_ARGB,
 		app->driving ?
 		(app->with_street ?
@@ -1583,6 +1712,9 @@ static void draw_hud(const App *app, time_t utc)
 	if (globe->city.shown > 0.0f)
 		xsdk_text_draw(left, bottom - line * 6, 1, DIM_ARGB,
 			"Buildings: OpenFreeMap \xC2\xA9 OpenMapTiles Data from OpenStreetMap");
+	if (lines_drawn(app))
+		xsdk_text_draw(left, bottom - line * 4, 1, DIM_ARGB,
+			"Yellow lines: where Mapillary (mapillary.com) has street photographs, CC BY-SA 4.0.");
 	if (app->atlas_on)
 		xsdk_text_draw(left, bottom - line * 5 / 2, 1, DIM_ARGB, "Borders and names: Natural Earth.");
 	// EOX's licence asks for these words; with Google's tiles on the way, none of EOX's are fetched or shown.
@@ -1962,6 +2094,7 @@ static void run(App *app)
 		else if (app->driving && !checking)
 			chase(app, seconds);
 		camera_update(&app->camera, aspect);
+		lines_frame(app, checking);
 		if (!checking)
 			tell_guard(app);
 		const time_t utc = shown_time(app);
@@ -1981,6 +2114,7 @@ static void run(App *app)
 			.field_amount = app->field_amount,
 			.clouds = app->clouds_amount,
 			.borders = app->atlas_on && !checking ? 1.0f : 0.0f,
+			.roads = app->lines_shown,
 			.car = app->car.placed && !checking ? &app->car : NULL,
 		};
 		if (app->hud && !checking)
@@ -2061,6 +2195,17 @@ static void run(App *app)
 				(unsigned)app->car_asked, (unsigned)app->car_on_meshes, (unsigned)app->roadbed.made,
 				(unsigned)app->roadbed.known, (unsigned)(ROADBED_CELLS * ROADBED_CELLS),
 				(unsigned)app->bed_near_count, (unsigned)app->chase_shut, (unsigned)app->chase_pulled);
+		if (app->globe.roads.drawn > app->lines_drawn_most)
+			app->lines_drawn_most = app->globe.roads.drawn;
+		if (now - status_at >= STATUS_SECONDS && app->lines_shown > 0.0f) {
+			StreetLoaderCounts lines;
+			street_loader_counts(&lines);
+			app_log("app: the lines of where photographs are: %u tiles asked for and %u answered, %u pieces held; %u "
+				"tiles taken, %u ribbons made of them, %u drawn last frame, %u written so far",
+				(unsigned)lines.lines_asked, (unsigned)lines.lines_answered, (unsigned)lines.lines_pieces,
+				(unsigned)app->globe.roads.taken, (unsigned)roads_draw_built(&app->globe.roads),
+				(unsigned)app->globe.roads.drawn, (unsigned)app->globe.roads.written);
+		}
 		if (now - status_at >= STATUS_SECONDS && app->with_street && app->driving) {
 			StreetLoaderCounts photos;
 			street_loader_counts(&photos);
@@ -2374,6 +2519,16 @@ int main(void)
 			(double)app.rail_drive_seconds, (double)app.rail_wait_seconds, (double)app.rail_fastest * 3.6,
 			(unsigned)app.rail_plans);
 		app_check("street: its shaders, its memory and its textures were made", street->ready);
+		app_log("app: the lines of where photographs are were wanted in %u frames: %u tiles asked for, %u answered, "
+			"%u ribbons written, %u the most a frame drew", (unsigned)app.lines_frames, (unsigned)photos.lines_asked,
+			(unsigned)photos.lines_answered, (unsigned)app.globe.roads.written, (unsigned)app.lines_drawn_most);
+		app_check("roads: the lines of where photographs are have their memory", app.globe.roads.ready);
+		if (photos.lines_asked > 0 && app.lines_frames > 600)
+			app_check("roads: Mapillary answered when asked for the lines of where photographs are",
+				photos.lines_answered > 0);
+		if (photos.lines_pieces > 0 && app.lines_frames > 600)
+			app_check("roads: the lines that came were made into ribbons and drawn",
+				app.globe.roads.written > 0 && app.lines_drawn_most > 0);
 		if (photos.asked > 0)
 			app_check("street: Mapillary answered when asked for a place's photographs", photos.answered > 0);
 		if (app.rail_drive_seconds > 20.0f)

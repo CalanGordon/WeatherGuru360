@@ -118,8 +118,17 @@ enum {
 };
 _Static_assert(LINE_VERT_PUSH_REGISTERS * 4 == ATLAS_VERTEX_CONSTANTS, "line.vert takes a mat4 and four vec4");
 _Static_assert(LINE_FRAG_PUSH_REGISTERS * 4 == ATLAS_PIXEL_CONSTANTS, "line.frag takes two vec4");
+_Static_assert(ROAD_VERT_PUSH_REGISTERS * 4 == ROADS_VERTEX_CONSTANTS, "road.vert takes a mat4 and two vec4");
+_Static_assert(ROADS_PIXEL_CONSTANTS == ATLAS_PIXEL_CONSTANTS, "the roads' lines are drawn by line.frag");
+_Static_assert(ROADS_RIBBON_BYTES == 4 * ATLAS_VERTEX_BYTES, "a road's ribbon has a border's layout");
 _Static_assert(ATLAS_VERTEX_BYTES == 28, "line_layout is of a vec3 and a vec4");
 _Static_assert(LINE_INDICES_BYTES % 4 == 0, "GPU memory is written a word at a time");
+// The lines of where the street's photographs are: half their width, in pixels; how much of them shows through
+// what stands in front; and by what share their depths are nearer than the ground's, so a line a little under
+// the ground as the GPU has it, as the heights it lies at are rougher than the mesh, still shows.
+static const float ROADS_HALF_WIDTH = 3.2f;
+static const float ROADS_THROUGH = 0.2f;
+static const float ROADS_NEARER = 0.03f;
 // How much of the clouds is taken away under a field of the forecast shown in full, so the field can be read.
 static const float CLOUDS_LOST_UNDER_FIELD = 0.6f;
 // Greenwich's sidereal time at the start of 2000 January 1, 12:00 UTC, in turns, and how far the stars turn a day.
@@ -188,6 +197,8 @@ static bool make_shaders(Globe *globe)
 		load_shader(&globe->over_pixel, &over_frag, "over.frag") &&
 		load_shader(&globe->line_vertex, &line_vert, "line.vert") &&
 		load_shader(&globe->line_pixel, &line_frag, "line.frag") &&
+		load_shader(&globe->road_vertex, &road_vert, "road.vert") &&
+		set_layout(&globe->road_vertex, line_layout, 2, (const uint32_t[]){ ATLAS_VERTEX_BYTES }, "road.vert") &&
 		set_layout(&globe->tile_vertex, tile_layout, 3, (const uint32_t[]){ TILE_STRIDE_BYTES, RELIEF_STRIDE_BYTES },
 			"tile.vert") &&
 		set_layout(&globe->atmo_vertex, quad_layout, 1, (const uint32_t[]){ QUAD_STRIDE_BYTES }, "atmo.vert") &&
@@ -566,8 +577,10 @@ bool globe_create(Globe *globe, bool with_earth, bool with_street)
 		return false;
 	make_borders(globe);
 	car_draw_create(&globe->car);
-	if (with_street)
+	if (with_street) {
 		street_draw_create(&globe->street);
+		(void)roads_draw_start(&globe->roads);
+	}
 	// Without its buildings, or without Google's tiles, the globe still shows: the reason is logged.
 	if (with_earth)
 		earth_draw_create(&globe->earth);
@@ -632,6 +645,13 @@ bool globe_create(Globe *globe, bool with_earth, bool with_street)
 		.depth_compare = XSDK_COMPARE_ALWAYS,
 	};
 	xsdk_gpu_depth_stencil_state(&globe->depth_off, &depth_off);
+	// What is drawn over the ground and hidden by what stands in front of it.
+	const XsdkDepthStencil depth_read = {
+		.depth_test = true,
+		.depth_write = false,
+		.depth_compare = XSDK_COMPARE_LESS_EQUAL,
+	};
+	xsdk_gpu_depth_stencil_state(&globe->depth_read, &depth_read);
 	const XsdkBlend add = {
 		.color_source = XSDK_BLEND_ONE,
 		.color_dest = XSDK_BLEND_ONE,
@@ -947,6 +967,45 @@ static void draw_borders(Globe *globe, const Camera *camera, const GlobeFrame *f
 		}
 	}
 	globe->ribbons_drawn = drawn;
+}
+
+// Draws the lines of where the street's photographs are: once through everything, faint, so a street behind a
+// house is still known to have them, and once where nothing is in front, whole.
+static void draw_roads(Globe *globe, const Camera *camera, const GlobeFrame *frame)
+{
+	RoadsDraw *const roads = &globe->roads;
+	roads->drawn = 0;
+	if (!roads->ready || frame->roads <= 0.0f)
+		return;
+	xsdk_gpu_set_blend(&globe->blend_cover);
+	xsdk_gpu_set_shaders(&globe->road_vertex, &globe->line_pixel);
+	xsdk_built_shader_set_literals(&road_vert);
+	xsdk_built_shader_set_literals(&line_frag);
+	for (uint32_t pass = 0; pass < 2; pass++) {
+		xsdk_gpu_set_depth_stencil(pass == 0 ? &globe->depth_off : &globe->depth_read);
+		float pixel_constants[ROADS_PIXEL_CONSTANTS];
+		roads_pixel_constants(frame->roads * (pass == 0 ? ROADS_THROUGH : 1.0f), ROADS_HALF_WIDTH, pixel_constants);
+		xsdk_gpu_set_pixel_constants(LINE_FRAG_PUSH, pixel_constants, LINE_FRAG_PUSH_REGISTERS);
+		for (uint32_t place = 0; place < ROADS_TILES; place++) {
+			const RoadsHeld *const held = &roads->held[place];
+			if (!held->held || held->built == 0)
+				continue;
+			float vertex_constants[ROADS_VERTEX_CONSTANTS];
+			roads_vertex_constants(camera, &held->grid, frame->width, frame->height, ROADS_HALF_WIDTH, ROADS_NEARER,
+				vertex_constants);
+			xsdk_gpu_set_vertex_constants(ROAD_VERT_PUSH, vertex_constants, ROAD_VERT_PUSH_REGISTERS);
+			for (uint32_t first = 0; first < held->built; first += ROADS_DRAW_RIBBONS) {
+				const uint32_t count =
+					held->built - first < ROADS_DRAW_RIBBONS ? held->built - first : ROADS_DRAW_RIBBONS;
+				xsdk_gpu_set_vertices(0,
+					roads->ribbons_address + (place * ROADS_PIECES_MAX + first) * ROADS_RIBBON_BYTES,
+					count * ROADS_RIBBON_BYTES);
+				xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, roads->indices_address,
+					count * ROADS_RIBBON_INDICES, false);
+				roads->drawn += pass == 1 ? count : 0;
+			}
+		}
+	}
 }
 
 // The shown field's colours as a bar, where the frame says, for the text beside it to put numbers to.
@@ -1278,6 +1337,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 			draw_car(globe, camera, sun, frame);
 		}
 		draw_air(globe, camera, sun, frame);
+		draw_roads(globe, camera, frame);
 		draw_borders(globe, camera, frame);
 		draw_logos(globe, frame);
 		return;
@@ -1295,8 +1355,10 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		city_draw(&globe->city, camera, sun);
 		draw_car(globe, camera, sun, frame);
 	}
-	if (!frame->plain)
+	if (!frame->plain) {
 		draw_air(globe, camera, sun, frame);
+		draw_roads(globe, camera, frame);
+	}
 	if (!frame->plain)
 		draw_borders(globe, camera, frame);
 	draw_legend(globe, frame);
@@ -1469,6 +1531,7 @@ void globe_advance(Globe *globe, float seconds)
 
 void globe_destroy(Globe *globe)
 {
+	roads_draw_free(&globe->roads);
 	city_draw_destroy(&globe->city);
 	car_draw_destroy(&globe->car);
 	street_draw_destroy(&globe->street);

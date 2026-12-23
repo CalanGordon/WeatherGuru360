@@ -15,7 +15,9 @@ capitals, towns, airports and mountains, more of them the closer the camera come
 
 And there is a car. A puts it on the ground wherever the camera looks, with the camera behind it, and it
 drives over the land as the land stands: with Google's tiles (below) along the photographed streets of the
-place, up its hills and off its roofs, stopped by its walls and whatever else stands in the way.
+place, on the road under the parked cars and the trees the photographs have on it, up its hills and off
+its roofs, sliding along a wall it meets at a slant and stopped by one it meets head on. The camera behind
+it comes nearer rather than have a house or a tree between.
 
 | Control | What it does |
 |---|---|
@@ -79,6 +81,9 @@ over the app's own ground, an overlay Google's policies allow. Nothing of Google
 Google's tiles are streamed and never kept on disk, so the view sharpens as fast as they arrive: the nearer
 the ground, the more of them. When nothing arrives for some seconds the screen says that the network has been
 silent, and the app gives the requests up and asks again.
+What has arrived shows at once, with the coarser picture standing in where finer is still to come, so a view
+tipped toward the horizon is whole while it sharpens from the camera outward. Tiles are kept in 120 MB of
+memory and given up only for new ones: first those the camera's place can't use, then those unseen longest.
 
 ### The street, from photographs
 
@@ -94,6 +99,9 @@ ahead of it, so the rest of the view is filled from the nearest photographs that
 those taken just behind, which have in them the walls beside the car, and is
 whole where somebody drove a 360-degree camera. Where the photographs end, where
 there are none, or when the left stick is clicked, the car is on Google's ground again and drives freely.
+**Yellow lines** on the ground show which roads have photographs, from up to 6 km over them, faint where a
+building is in the way: drive the car onto one and along it and it joins the photographs by itself. While
+the car is on none, the screen says how far the nearest are and which way.
 A free Mapillary account gives the token.
 
 1. Sign in at https://www.mapillary.com/dashboard/developers, register an application and copy its client
@@ -102,8 +110,8 @@ A free Mapillary account gives the token.
 3. `mac/push-mapillary-token.sh` with Aurora on screen: it copies the token beside the app, as
    `mapillary.token`.
 
-The photographs are their contributors', under CC BY-SA; the app names Mapillary and the contributor on
-screen while they show, and keeps none of them on the console's drive.
+The photographs and the lines are their contributors', under CC BY-SA; the app names Mapillary and the
+contributor on screen while they show, and keeps none of them on the console's drive.
 
 Made from [x360-app-template](https://github.com/CalanGordon/x360-app-template), and what follows is the template's
 own account of how it is built and shipped, which holds here too. This app adds two things to the template's build,

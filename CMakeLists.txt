@@ -48,6 +48,8 @@ add_executable(app
 	src/globe.c
 	src/guard.c
 	src/roadbed.c
+	src/roads.c
+	src/roads_draw.c
 	src/guard_watch.c
 	src/gzip.c
 	src/http.c
@@ -107,6 +109,7 @@ xsdk_add_shaders(app
 	src/shaders/globe.frag
 	src/shaders/line.frag
 	src/shaders/line.vert
+	src/shaders/road.vert
 	src/shaders/over.frag
 	src/shaders/star.frag
 	src/shaders/star.vert

@@ -12,6 +12,7 @@
 #include "files.h"
 #include "http.h"
 #include "image.h"
+#include "roads.h"
 #include "threads.h"
 
 enum {
@@ -33,7 +34,16 @@ enum {
 	MAKERS = 3,
 	LISTERS = 2,
 	LIST_THREAD = 3,
-	THREADS = MAKERS + LISTERS,
+	// The thread that keeps the lines of where photographs are, the hardware thread it runs on, how long it
+	// waits for a tile, which a city's middle makes 550 KB of, how long it sleeps with nothing to ask for,
+	// and how long before a tile that couldn't be had is asked for again.
+	LINERS = 1,
+	LINES_THREAD = 1,
+	LINES_TIMEOUT_S = 45,
+	LINES_IDLE_MS = 250,
+	LINES_RETRY_S = 20,
+	LINES_URL_MAX = 96 + ROADS_PATH_MAX + STREET_TOKEN_MAX,
+	THREADS = MAKERS + LISTERS + LINERS,
 	// The list's cells are looked for this many each way about a place, and so many are remembered.
 	CELLS_EACH_WAY = 4,
 	CELLS_MAX = 128,
@@ -51,6 +61,10 @@ static const double KEEP_REACH_M = 550.0;
 static const double AHEAD_M = 120.0;
 static const double BESIDE_SHARE = 0.3;
 static const double SPHERE_M = 6378137.0;
+// The lines are held for the tiles that come within this of the place wanted, metres, and are asked for
+// here, a tile's place after it.
+static const double LINES_REACH_M = 1200.0;
+static const char LINES_URL[] = "https://tiles.mapillary.com/maps/vtp/mly1_public/2/";
 
 static const char TOKEN_PATH[] = "game:/mapillary.token";
 
@@ -610,14 +624,152 @@ static void *make_work(void *context)
 	return NULL;
 }
 
+// The lines of where photographs are (src/roads.h): the tiles held, each place of them with a number that
+// changes when the tile in it does, and the place they are wanted about.
+static RoadsLines lines_held[ROADS_TILES];
+static bool lines_have[ROADS_TILES];
+static uint32_t lines_number[ROADS_TILES];
+static struct {
+	bool wanted;
+	double lat;
+	double lon;
+} lines_want;
+
+static bool same_tile(RoadsTile one, RoadsTile other)
+{
+	return one.x == other.x && one.y == other.y;
+}
+
+// The lines' thread: it keeps the tiles of lines about the place wanted, a tile a request. A tile's address has
+// the token in it, as the server takes it no other way, so it is made where it is used, wiped after, and no part
+// of it is ever logged.
+static void *lines_work(void *context)
+{
+	(void)context;
+	threads_move(LINES_THREAD, "the thread of the street's lines");
+	CURL *curl = NULL;
+	static RoadsLines incoming;
+	static RoadsScratch scratch;
+	// A tile that couldn't be had, and when it is asked for again.
+	RoadsTile failed = { -1, -1 };
+	time_t failed_until = 0;
+	uint32_t logged = 0;
+	while (!http_stopping()) {
+		pthread_mutex_lock(&lock);
+		const bool wanted = lines_want.wanted;
+		const double lat = lines_want.lat;
+		const double lon = lines_want.lon;
+		pthread_mutex_unlock(&lock);
+		RoadsTile tiles[ROADS_TILES];
+		const uint32_t count = wanted && http_online() ? roads_tiles_about(lat, lon, LINES_REACH_M, tiles) : 0;
+		// The first tile wanted that isn't held, and a place for it: an empty one, or one whose tile isn't wanted.
+		const time_t now = time(NULL);
+		int32_t ask = -1;
+		int32_t place = -1;
+		pthread_mutex_lock(&lock);
+		for (uint32_t i = 0; i < count && ask < 0; i++) {
+			bool held = same_tile(tiles[i], failed) && now < failed_until;
+			for (uint32_t s = 0; s < ROADS_TILES; s++)
+				held = held || (lines_have[s] && same_tile(lines_held[s].tile, tiles[i]));
+			if (!held)
+				ask = (int32_t)i;
+		}
+		for (int32_t s = 0; s < ROADS_TILES && ask >= 0 && place < 0; s++) {
+			if (!lines_have[s])
+				place = s;
+		}
+		for (int32_t s = 0; s < ROADS_TILES && ask >= 0 && place < 0; s++) {
+			bool is_wanted = false;
+			for (uint32_t i = 0; i < count; i++)
+				is_wanted = is_wanted || same_tile(lines_held[s].tile, tiles[i]);
+			if (!is_wanted)
+				place = s;
+		}
+		pthread_mutex_unlock(&lock);
+		if (ask >= 0 && place >= 0 && !curl)
+			curl = http_open();
+		if (ask < 0 || place < 0 || !curl) {
+			nanosleep(&(struct timespec){ .tv_nsec = LINES_IDLE_MS * 1000 * 1000 }, NULL);
+			continue;
+		}
+		const RoadsTile tile = tiles[ask];
+		char path[ROADS_PATH_MAX];
+		roads_path(tile, path);
+		char url[LINES_URL_MAX];
+		pthread_mutex_lock(&lock);
+		(void)snprintf(url, sizeof url, "%s%s?access_token=%s", LINES_URL, path, token);
+		totals.lines_asked++;
+		pthread_mutex_unlock(&lock);
+		HttpAnswer answer;
+		bool fetched = http_fetch_packed(curl, url, LINES_TIMEOUT_S, &answer);
+		memset(url, 0, sizeof url);
+		// Where nobody has photographed anything the server has no tile, which is a tile of no lines.
+		const bool none = !fetched && (answer.http_status == 204 || answer.http_status == 404);
+		const bool read = (fetched || none) &&
+			roads_read(none ? NULL : answer.bytes, none ? 0 : answer.size_bytes, tile, &incoming, &scratch);
+		if (read) {
+			pthread_mutex_lock(&lock);
+			lines_held[place] = incoming;
+			lines_have[place] = true;
+			lines_number[place]++;
+			totals.lines_answered++;
+			totals.lines_pieces = 0;
+			for (uint32_t s = 0; s < ROADS_TILES; s++)
+				totals.lines_pieces += lines_have[s] ? lines_held[s].count : 0;
+			pthread_mutex_unlock(&lock);
+			if (logged++ < ANSWERS_LOGGED)
+				app_log("street: a tile of the lines of where photographs are has %u pieces of %u, left out by cells "
+					"of %u units, %u with no room; %u KB packed, %u unpacked, in %.1f s", (unsigned)incoming.count,
+					(unsigned)incoming.pieces_read, (unsigned)incoming.cell, (unsigned)incoming.no_room,
+					(unsigned)(answer.packed_bytes / 1024), (unsigned)(none ? 0 : answer.size_bytes / 1024),
+					answer.seconds);
+		} else {
+			failed = tile;
+			failed_until = time(NULL) + LINES_RETRY_S;
+			trouble(fetched ? "a tile of the lines couldn't be read" : "a tile of the lines couldn't be had", &answer);
+		}
+		free(answer.bytes);
+	}
+	if (curl)
+		http_close(curl);
+	pthread_mutex_lock(&lock);
+	ended_count++;
+	pthread_mutex_unlock(&lock);
+	return NULL;
+}
+
+void street_loader_want_lines(bool wanted, double lat, double lon)
+{
+	pthread_mutex_lock(&lock);
+	lines_want.wanted = wanted;
+	lines_want.lat = lat;
+	lines_want.lon = lon;
+	pthread_mutex_unlock(&lock);
+}
+
+bool street_loader_lines(uint32_t place, uint32_t *number, RoadsLines *lines)
+{
+	bool changed = false;
+	pthread_mutex_lock(&lock);
+	if (place < ROADS_TILES && lines_have[place] && lines_number[place] != *number) {
+		*lines = lines_held[place];
+		*number = lines_number[place];
+		changed = true;
+	}
+	pthread_mutex_unlock(&lock);
+	return changed;
+}
+
 void street_loader_start(const char *with_token)
 {
 	pthread_mutex_lock(&lock);
 	(void)snprintf(token, sizeof token, "%s", with_token);
 	pthread_mutex_unlock(&lock);
 	for (uint32_t i = 0; i < THREADS; i++) {
-		const bool lists = i >= MAKERS;
-		if (pthread_create(&threads[started_count], NULL, lists ? list_work : make_work, (void *)(uintptr_t)i) != 0) {
+		const bool lists = i >= MAKERS && i < MAKERS + LISTERS;
+		const bool lines = i >= MAKERS + LISTERS;
+		if (pthread_create(&threads[started_count], NULL, lines ? lines_work : lists ? list_work : make_work,
+			(void *)(uintptr_t)i) != 0) {
 			app_log("street: pthread_create failed for %s", lists ? "a thread of the street's list" : "a street thread");
 			continue;
 		}

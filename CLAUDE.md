@@ -117,8 +117,13 @@ meshes. Without the token it is as described above, and both ways are kept worki
 - `src/earth.c`: Google's Photorealistic 3D Tiles, with no xsdk call in it: the tree of tiles as its tile sets
   (JSON, read by `src/json.c`) arrive and are grafted on, and are forgotten again once no view has gone under
   them for a while and the tree nears full; each tile a box, how far wrong it is and a file's
-  name; which tiles a view draws and which files it wants (a tile's children take its place once all of them
-  that show are held, and until then the tile stands in for them); a tile's file, a binary glTF of positions,
+  name; which tiles a view draws and which files it wants (`earth_select`: every tile held that the view
+  wants is drawn, and where finer ones are still to come the finest held over them stands in, drawn after
+  them and kept from showing through them by the stencil, `EarthChosen.marks`; what shows worst as it is
+  is asked for first, every other level on the way down is passed over, and ground past sixteen times the
+  camera's height over its own may be up to twice as wrong, so a view tipped to the horizon asks for
+  hundreds of tiles and not thousands); how little a view from the eye's place, looking any way, could
+  use a tile (`earth_surplus`); a tile's file, a binary glTF of positions,
   picture coordinates, indices and a JPEG; and Google's metres from the Earth's centre as the app's place,
   stretched along the poles' axis so the flattened Earth lies on the app's sphere. So a place has another
   latitude on that sphere than on a map, by up to a tenth of a degree: `earth_latitude` and
@@ -127,8 +132,12 @@ meshes. Without the token it is as described above, and both ways are kept worki
   key for some hours; the first tile set, whose names carry the session) and fetches on six threads, each
   mesh's pictures packed as DXT1 (`src/image.c`), and opens another when Google starts refusing the old.
   `src/earth_draw.c` holds the meshes and their pictures in blocks of GPU memory handed out 4 KB at a time,
-  gives up what was drawn longest ago for what arrives, asks for less detail when the view wants more than
-  fits, and draws them with `src/shaders/earth.vert` and `earth.frag`: each from its mesh's middle, as the
+  makes room for what arrives first of what no view from the eye's place could use (finer by twice or more
+  than any would ask for, or behind the Earth), then of what has been neither drawn nor gone through for
+  300 frames, the longest first, so looking down again finds what was there and a coarse tile under the
+  fine ones is kept to stand in for them; keeps the tile sets over anything still of use from being
+  forgotten; asks for less detail when the view wants more than
+  fits; and draws them with `src/shaders/earth.vert` and `earth.frag`: each from its mesh's middle, as the
   ground is drawn from the camera, the photograph as it is by day, under the clouds' shadows, and dimmed to
   moonlight by night, and from closer than the photographs are sharp, under 300 m, with a grain over them
   from the noise the clouds have, which is no detail of the place, only a texture for the eye to rest on.
@@ -161,14 +170,25 @@ meshes. Without the token it is as described above, and both ways are kept worki
   metal it is, the model's picture of how much light reaches a place a number at each vertex, the engine and
   the Khronos logos left out. The car stands on whatever a callback says the ground is, at its four wheels,
   tips to it, falls where it ends, and is stopped by a step up of half a metre within the last metre before
-  its nose, which a wall is and a steep street isn't. `src/car_draw.c` holds the model in GPU memory and draws
+  its nose, which a wall is and a steep street isn't; one met at a slant it slides along, turning from it
+  and slowing, and only one met head on stops it. `src/car_draw.c` holds the model in GPU memory and draws
   it with `src/shaders/car.vert` and `car.frag`, from the car's middle as the ground is drawn from the
   camera: a shadow under it, then what is solid, then the glass, paint and metal mirroring a sky and a ground
   of the hour's colours, lamps lit by night. `src/globe.c` draws it after the ground, which hides what of it
-  is behind a house, from within 800 m. `src/main.c` has the controls, the camera behind the car, which comes
-  nearer and steeper where a wall would stand between, and the ground the car asks for: with Google's tiles
-  the heights of the meshes on screen (`earth_draw_height`), so roofs, trees and parked cars are ground as
-  high as they stand; else the land's own heights. The car's credit shows while there is a car.
+  is behind a house, from within 800 m. `src/main.c` has the controls, the camera behind the car (`chase`),
+  which looks under the whole line from the car to itself and a little to either side, comes nearer at once
+  and steeper where a wall, a roof or a tree would stand between, and goes back out gently, and the ground
+  the car asks for: with Google's tiles the road of the map about it (`src/roadbed.c`); else the land's own
+  heights. The car's credit shows while there is a car.
+- `src/roadbed.c`: the car's ground where the ground is a photographed mesh, with no xsdk call in it. The
+  meshes' grids are their skin, the highest of each cell, so a parked car, a tree and a lamp post are in
+  them as the road is: the first build stood the car on those, tipped, in the trees or stuck. So a map of 80
+  by 80 cells of a metre about the car is made of the finest grids held (`earth_draw_near`,
+  `earth_draw_top`), behind the camera too, and whatever stands on it narrower than nine metres is taken
+  off (the least within four cells, then the greatest of those, and never over the skin): the road goes on
+  under a parked car and a tree's crown, and a house keeps its walls. The map is made a few rows a frame, a
+  little ahead of the car, the one before it in use until it is whole; the camera keeps over the skin, the
+  car on the road.
 - `src/street.c`: the view from the street, with no xsdk call in it: Mapillary's street-level photographs,
   each with where its camera stood and looked and a mesh of what it saw, which Mapillary made of the
   photographs themselves (structure from motion). The server's answer for a place (JSON), a mesh's file (a
@@ -214,6 +234,25 @@ meshes. Without the token it is as described above, and both ways are kept worki
   the licence and the nearest photograph's contributor are named on screen wherever they show, X or no X;
   nothing of them is kept on disk; and the token, and a photograph's address, which is signed, are never
   logged.
+- `src/roads.c`: the yellow lines on the roads that have street photographs, with no xsdk call in it:
+  Mapillary's coverage, a vector tile (a protocol buffer) of the line each run of photographs was taken
+  along, a map of the web's tiles of level 13, 3 to 5 km a side. A city's middle is 550 KB of them packed
+  and 56,000 pieces of line, most over one another, as a busy street was driven many times: each line is cut
+  into pieces of 40 m or so and a piece left out where one of its direction has been before, by cells of 24
+  of a tile's 4,096 units, or coarser until 12,288 fit; the pieces are kept in order of place. A thread of
+  `src/street_loader.c` keeps the tile under the place looked at and the two nearest it; a tile's address
+  has the token in it, as the server takes it no other way, so it is made where it is used, wiped, and never
+  logged. `src/roads_draw.c` holds each piece as a ribbon in 4 MB of GPU memory, at the height the ground
+  has at its ends, written 320 a frame round and round, as the ground changes while finer meshes arrive:
+  the road of the car's own map where that reaches, else the finest mesh's skin, else the land's heights.
+  `src/globe.c` draws them with `src/shaders/road.vert` and `line.frag`, each from its tile's middle: once
+  through everything, faint, and once whole where nothing stands in front, their depths 3% nearer than the
+  ground's so a line a little under the mesh still shows. A piece that goes behind the camera is cut off
+  in front of it, where a border's ribbon would be put away. They show from under 6 km, while the street's
+  photographs are on and the car isn't on them, and are an overlay of the app's own on Google's tiles, as
+  the borders are, with Mapillary named on a line apart from Google's. `src/main.c` also says, for a car
+  that is on no photograph, how far the nearest is and which way (`hint_m`), and the car joins from within
+  25 m.
 - `src/atlas.c`: the borders and the names, with no xsdk call in it: the file `tools/atlas.c` makes of Natural
   Earth's GeoJSON on GitHub's machine, built into the `.xex` (`src/atlas.h` has its format); each piece of a
   border as a ribbon of four vertices that hold both its ends, which `src/shaders/line.vert` widens across the
@@ -282,9 +321,12 @@ meshes. Without the token it is as described above, and both ways are kept worki
   the car isn't red by day, or if its lamps aren't lit by night. The street it draws through `street.vert`
   and `street.frag`, from four of Mapillary's photographs of one spot and one of the next (`tests/street/`),
   and fails the build unless, seen from a photograph's own camera, the frame is the photograph as its lens
-  saw it, whatever the mesh's shape, and so again at the end of a glide to the next. The shaders it takes, `cloud.frag`,
+  saw it, whatever the mesh's shape, and so again at the end of a glide to the next. The yellow lines it
+  runs through `road.vert`, and fails the build unless every corner of a ribbon is on its piece, its width
+  across, a piece that goes behind the camera cut off and not put away, and every depth a little nearer
+  than the ground's. The shaders it takes, `cloud.frag`,
   `globe.frag`, `atmo.frag`, `over.frag`, `tile.vert`, `city.vert`, `city.frag`, `line.vert`, `line.frag`,
-  `car.vert`, `car.frag`, `street.vert` and `street.frag`,
+  `car.vert`, `car.frag`, `street.vert`, `street.frag` and `road.vert`,
   keep to what GLSL and C++
   both take:
   of swizzles only `.xy`, `.zw`, `.xyz` and `.rgb`, read and never stored to.
@@ -420,6 +462,18 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   `xsdk_present_begin` reports as `0xC00000B5`; and a drawing thread that waits for something that
   never comes. The guard answers all but the stack, and its lines say which it was: read `guard.log`
   first after any report of a freeze.
+- **A view tipped to the horizon went blank, and it was the choosing, not the network.** A tile's finer ones
+  took its place only once every one of them in view was held, and a level view wants a thousand more than a
+  view from above (build 850d23d's run: 322 tiles drawn and 1,368 more wanted from behind the car, at 4.6
+  tiles a second): so all of it fell back to a coarse tile, or to nothing where that tile, never drawn while
+  its finer ones were whole, had been the first given up. Now what is held shows and the rest stands in
+  (`earth_select`), and the stand-ins are kept.
+- **A grid of a mesh's highest points is no ground for a car.** That run's car was stopped 8 times in 116 m,
+  stood tipped on parked cars and in trees, and never came within 18 m of a photograph though 3,159 were
+  known about it: the driver couldn't tell which streets had any. Hence `src/roadbed.c`, the yellow lines
+  and the words on screen that say how far the nearest photographs are.
+- **Mapillary's coverage tiles want the token in the address,** not in a header, which got a 403; and a level
+  14 tile of a city's middle is 7 MB packed, where level 13 is 550 KB.
 
 ## Where to look in xsdk
 

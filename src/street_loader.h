@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "roads.h"
 #include "street.h"
 
 enum {
@@ -48,6 +49,10 @@ typedef struct {
 	// Photographs made ready, and those whose mesh or picture couldn't be had or made.
 	uint32_t made;
 	uint32_t failed;
+	// Tiles of the lines of where photographs are asked for, those answered, and the pieces of line held.
+	uint32_t lines_asked;
+	uint32_t lines_answered;
+	uint32_t lines_pieces;
 	// What the last failure was, or empty.
 	char trouble[STREET_TROUBLE_MAX];
 } StreetLoaderCounts;
@@ -68,6 +73,13 @@ uint32_t street_loader_list(StreetPhoto *photos, uint32_t *number);
 // Whether the list has every photograph within `reach_m` of a place, its latitude as a map has it: where it
 // has, a street that goes no further in the list goes no further.
 bool street_loader_settled(double lat, double lon, double reach_m);
+// Says where the lines of where photographs are (src/roads.h) are wanted, or that none are: the place's
+// latitude as a map has it and its longitude, radians. A thread of its own then keeps the tiles of lines
+// about that place, ROADS_TILES of them at the most. Each frame, from the drawing thread.
+void street_loader_want_lines(bool wanted, double lat, double lon);
+// One of the ROADS_TILES places for a tile of lines: if a tile is in it and `number` isn't that tile's, the
+// tile's lines and its number, and true. A number of 0 is no tile's.
+bool street_loader_lines(uint32_t place, uint32_t *number, RoadsLines *lines);
 // Whether a photograph couldn't be made ready: it has no mesh, or a file of it couldn't be had.
 bool street_loader_failed(const char *id);
 // A photograph that has arrived, its latitude the app's sphere's. The caller frees it with street_loaded_free.

@@ -11,6 +11,7 @@
 #include "atlas.h"
 #include "camera.h"
 #include "car_draw.h"
+#include "roads_draw.h"
 #include "street_draw.h"
 #include "city_draw.h"
 #include "clouds.h"
@@ -58,6 +59,7 @@ typedef struct {
 	XsdkShader over_pixel;
 	XsdkShader line_vertex;
 	XsdkShader line_pixel;
+	XsdkShader road_vertex;
 	XsdkTexture day;
 	XsdkTexture night;
 	// The clouds: the satellites' map on a cube, the noise that gives them billows, and the frame they are drawn
@@ -76,6 +78,7 @@ typedef struct {
 	XsdkSamplerState frame_sampler;
 	XsdkDepthStencilState depth_on;
 	XsdkDepthStencilState depth_off;
+	XsdkDepthStencilState depth_read;
 	XsdkBlendState blend_add;
 	XsdkBlendState blend_over;
 	XsdkBlendState blend_cover;
@@ -150,6 +153,8 @@ typedef struct {
 	// whether this frame draws them in place of the ground.
 	StreetDraw street;
 	bool street_drawn;
+	// The lines of where the street's photographs are (roads_draw.h), made room for with the photographs.
+	RoadsDraw roads;
 	XsdkTexture logos[EARTH_LOGOS];
 	uint32_t logo_width[EARTH_LOGOS];
 	uint32_t logo_height[EARTH_LOGOS];
@@ -183,6 +188,8 @@ typedef struct {
 	const StreetPhoto *street_from;
 	const StreetPhoto *street_to;
 	float street_arrived;
+	// How much of the lines of where the street's photographs are shows, 0 to 1.
+	float roads;
 	// How much of the borders shows, 0 to 1: the app's to turn off.
 	float borders;
 	// How much of the clouds shows, 0 to 1: the app's to turn off.
