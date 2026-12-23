@@ -16,6 +16,9 @@ enum {
 	// The most a held mesh has; one with more isn't shown. A panorama's has three vertices a triangle.
 	STREET_HELD_VERTICES = 12288,
 	STREET_HELD_INDICES = 36864,
+	// Their memory is taken a few photographs' at a time: a block of them all would be 19 MB in one piece.
+	STREET_HELD_TOGETHER = 8,
+	STREET_HELD_BLOCKS = (STREET_SHOWN_MAX + STREET_HELD_TOGETHER - 1) / STREET_HELD_TOGETHER,
 };
 
 typedef struct {
@@ -43,9 +46,11 @@ typedef struct {
 	XsdkBlendState cover;
 	XsdkDepthStencilState depth_on;
 	XsdkDepthStencilState depth_off;
-	// Each held photograph's vertices, then its indices; and after them all the floor's.
-	volatile uint32_t *memory;
-	uint32_t memory_address;
+	// Each held photograph's vertices, then its indices, a few photographs to a block; and the floor's.
+	volatile uint32_t *memory[STREET_HELD_BLOCKS];
+	uint32_t memory_address[STREET_HELD_BLOCKS];
+	volatile uint32_t *floor_memory;
+	uint32_t floor_address;
 	StreetHeld held[STREET_SHOWN_MAX];
 	// The floor: whether it is made, the place it is about, its height, and where its vertices are from.
 	bool floor_made;

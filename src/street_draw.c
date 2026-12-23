@@ -13,11 +13,9 @@ enum {
 	VERTEX_BYTES = STREET_VERTEX_FLOATS * 4,
 	HELD_VERTEX_BYTES = STREET_HELD_VERTICES * VERTEX_BYTES,
 	HELD_BYTES = HELD_VERTEX_BYTES + STREET_HELD_INDICES * 2,
-	// The floor's vertices and indices come after every photograph's.
-	FLOOR_AT_BYTES = HELD_BYTES * STREET_SHOWN_MAX,
+	BLOCK_BYTES = HELD_BYTES * STREET_HELD_TOGETHER,
 	FLOOR_VERTEX_BYTES = STREET_FLOOR_VERTICES * VERTEX_BYTES,
 	FLOOR_BYTES = FLOOR_VERTEX_BYTES + STREET_FLOOR_INDICES * 2,
-	MEMORY_BYTES = FLOOR_AT_BYTES + FLOOR_BYTES,
 };
 
 // Distances between photographs are taken on a sphere of this radius, metres, whichever the app draws.
@@ -53,13 +51,21 @@ void street_draw_create(StreetDraw *draw)
 		app_log("street: its shaders couldn't be made, so there is no street: 0x%08X", (unsigned)status);
 		return;
 	}
-	draw->memory = xsdk_gpu_alloc(MEMORY_BYTES);
-	if (!draw->memory) {
-		app_log("street: no GPU memory for its meshes, %u KB, so there is no street",
-			(unsigned)(MEMORY_BYTES / 1024));
+	draw->floor_memory = xsdk_gpu_alloc(FLOOR_BYTES);
+	bool all = draw->floor_memory != NULL;
+	for (uint32_t i = 0; i < STREET_HELD_BLOCKS && all; i++) {
+		draw->memory[i] = xsdk_gpu_alloc(BLOCK_BYTES);
+		all = draw->memory[i] != NULL;
+		if (all)
+			draw->memory_address[i] = xsdk_gpu_address(draw->memory[i]);
+	}
+	if (!all) {
+		app_log("street: no GPU memory for its meshes, %u blocks of %u KB, so there is no street",
+			(unsigned)STREET_HELD_BLOCKS, (unsigned)(BLOCK_BYTES / 1024));
+		street_draw_destroy(draw);
 		return;
 	}
-	draw->memory_address = xsdk_gpu_address(draw->memory);
+	draw->floor_address = xsdk_gpu_address(draw->floor_memory);
 	for (uint32_t i = 0; i < STREET_SHOWN_MAX; i++) {
 		status = xsdk_texture_create(&draw->held[i].picture, XSDK_FORMAT_DXT1, STREET_PICTURE_SIDE,
 			STREET_PICTURE_SIDE, 1, true);
@@ -117,9 +123,14 @@ void street_draw_create(StreetDraw *draw)
 
 void street_draw_destroy(StreetDraw *draw)
 {
-	if (draw->memory)
-		xsdk_gpu_free(draw->memory);
-	draw->memory = NULL;
+	for (uint32_t i = 0; i < STREET_HELD_BLOCKS; i++) {
+		if (draw->memory[i])
+			xsdk_gpu_free(draw->memory[i]);
+		draw->memory[i] = NULL;
+	}
+	if (draw->floor_memory)
+		xsdk_gpu_free(draw->floor_memory);
+	draw->floor_memory = NULL;
 	draw->ready = false;
 }
 
@@ -131,16 +142,16 @@ void street_draw_clear(StreetDraw *draw)
 
 // Writes vertices and indices to the GPU's memory from a byte of it: floats as they are, and two indices to a
 // word, the first in its upper half.
-static void write_mesh(StreetDraw *draw, uint32_t at_bytes, const float *vertices, uint32_t vertex_count,
+static void write_mesh(volatile uint32_t *memory, uint32_t at_bytes, const float *vertices, uint32_t vertex_count,
 	uint32_t indices_at_bytes, const uint16_t *indices, uint32_t index_count)
 {
-	volatile uint32_t *at = draw->memory + at_bytes / 4;
+	volatile uint32_t *at = memory + at_bytes / 4;
 	for (uint32_t i = 0; i < vertex_count * STREET_VERTEX_FLOATS; i++) {
 		uint32_t bits;
 		memcpy(&bits, &vertices[i], sizeof bits);
 		*at++ = bits;
 	}
-	at = draw->memory + indices_at_bytes / 4;
+	at = memory + indices_at_bytes / 4;
 	for (uint32_t i = 0; i < index_count; i += 2)
 		*at++ = (uint32_t)indices[i] << 16 | (i + 1 < index_count ? (uint32_t)indices[i + 1] : 0u);
 }
@@ -192,9 +203,11 @@ bool street_draw_place(StreetDraw *draw, const StreetLoaded *loaded, float eye_m
 	held->index_count = mesh->index_count;
 	held->across = (float)loaded->width / (float)STREET_PICTURE_SIDE;
 	held->down = (float)loaded->height / (float)STREET_PICTURE_SIDE;
-	write_mesh(draw, slot * HELD_BYTES, mesh->vertices, mesh->vertex_count, slot * HELD_BYTES + HELD_VERTEX_BYTES,
+	const uint32_t block = slot / STREET_HELD_TOGETHER;
+	const uint32_t at_bytes = slot % STREET_HELD_TOGETHER * HELD_BYTES;
+	write_mesh(draw->memory[block], at_bytes, mesh->vertices, mesh->vertex_count, at_bytes + HELD_VERTEX_BYTES,
 		mesh->indices, mesh->index_count);
-	xsdk_gpu_invalidate(draw->memory_address + slot * HELD_BYTES, HELD_BYTES);
+	xsdk_gpu_invalidate(draw->memory_address[block] + at_bytes, HELD_BYTES);
 	xsdk_texture_upload(&held->picture, 0, loaded->blocks, STREET_PICTURE_SIDE / 4 * 8);
 	xsdk_gpu_invalidate(held->picture.address, held->picture.size_bytes);
 	held->used = true;
@@ -235,9 +248,9 @@ void street_draw_floor(StreetDraw *draw, const double towards[3], float ground_m
 	static float vertices[STREET_FLOOR_VERTICES * STREET_VERTEX_FLOATS];
 	static uint16_t indices[STREET_FLOOR_INDICES];
 	street_floor_make(towards, ground_m, radius_m, vertices, indices, draw->floor_origin);
-	write_mesh(draw, FLOOR_AT_BYTES, vertices, STREET_FLOOR_VERTICES, FLOOR_AT_BYTES + FLOOR_VERTEX_BYTES, indices,
+	write_mesh(draw->floor_memory, 0, vertices, STREET_FLOOR_VERTICES, FLOOR_VERTEX_BYTES, indices,
 		STREET_FLOOR_INDICES);
-	xsdk_gpu_invalidate(draw->memory_address + FLOOR_AT_BYTES, FLOOR_BYTES);
+	xsdk_gpu_invalidate(draw->floor_address, FLOOR_BYTES);
 	memcpy(draw->floor_towards, towards, sizeof draw->floor_towards);
 	draw->floor_m = ground_m;
 	draw->floor_made = true;
@@ -254,7 +267,8 @@ static void draw_held(StreetDraw *draw, const Camera *camera, float daylight, ui
 	street_pixel_constants(&held->photo, daylight, held->across, held->down, cover, lens);
 	xsdk_gpu_set_pixel_constants(STREET_FRAG_PUSH, lens, STREET_FRAG_PUSH_REGISTERS);
 	xsdk_gpu_set_texture(STREET_FRAG_SAMPLER_0_0, &held->picture, &draw->sampler);
-	const uint32_t address = draw->memory_address + slot * HELD_BYTES;
+	const uint32_t address = draw->memory_address[slot / STREET_HELD_TOGETHER] +
+		slot % STREET_HELD_TOGETHER * HELD_BYTES;
 	xsdk_gpu_set_vertices(0, address, held->vertex_count * VERTEX_BYTES);
 	xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, address + HELD_VERTEX_BYTES, held->index_count, false);
 	draw->drawn++;
@@ -388,7 +402,7 @@ void street_draw(StreetDraw *draw, const Camera *camera, float daylight, const S
 		xsdk_gpu_set_pixel_constants(STREET_FRAG_PUSH, plain, STREET_FRAG_PUSH_REGISTERS);
 		// The shader reads a texture whatever it paints: any will do.
 		xsdk_gpu_set_texture(STREET_FRAG_SAMPLER_0_0, &draw->held[0].picture, &draw->sampler);
-		const uint32_t address = draw->memory_address + FLOOR_AT_BYTES;
+		const uint32_t address = draw->floor_address;
 		xsdk_gpu_set_vertices(0, address, FLOOR_VERTEX_BYTES);
 		xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, address + FLOOR_VERTEX_BYTES, STREET_FLOOR_INDICES, false);
 	}
