@@ -1,7 +1,7 @@
 #include "assets.h"
 
-// #embed is C23's, which xsdk's GCC 15 takes in C17 too. The maps are found from this file's folder, and the roots in
-// the folder the build names with --embed-dir (CMakeLists.txt).
+// #embed is C23's, which xsdk's GCC 15 takes in C17 too. The maps are found from this file's folder, and the roots
+// and the atlas in the folders the build names with --embed-dir (CMakeLists.txt).
 
 static const unsigned char earth_day[] = {
 #embed "../assets/earth_day.jpg"
@@ -18,7 +18,12 @@ static const unsigned char ca_roots[] = {
 	, 0
 };
 
+static const unsigned char atlas[] = {
+#embed <atlas.bin>
+};
+
 const Asset asset_earth_day = { earth_day, sizeof earth_day };
 const Asset asset_earth_night = { earth_night, sizeof earth_night };
 const Asset asset_land = { land, sizeof land };
 const Asset asset_ca_roots = { ca_roots, sizeof ca_roots };
+const Asset asset_atlas = { atlas, sizeof atlas };

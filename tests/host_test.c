@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "../src/app_log.h"
+#include "../src/atlas.h"
 #include "../src/camera.h"
 #include "../src/city.h"
 #include "../src/clouds.h"
@@ -2248,6 +2249,225 @@ static void check_earth_prune(void)
 	free(json);
 }
 
+// A label of the atlas whose text holds `part`, or NULL.
+static const AtlasLabel *label_with(const AtlasLabel *labels, uint32_t count, const char *part)
+{
+	for (uint32_t i = 0; i < count; i++) {
+		if (strstr(labels[i].text, part))
+			return &labels[i];
+	}
+	return NULL;
+}
+
+// How many letters a label has, counted here as the font draws them: a byte of UTF-8 that starts one.
+static uint32_t label_letters(const AtlasLabel *label)
+{
+	uint32_t count = 0;
+	for (const char *at = label->text; *at; at++)
+		count += ((unsigned char)*at & 0xC0) != 0x80;
+	return count;
+}
+
+// The atlas the build made of Natural Earth's files (tools/atlas.c): the borders as ribbons and the names a view
+// shows. The build says where it is; without that, as on a machine that only compiles this, there is nothing to
+// check and the check fails saying so.
+static void check_atlas(void)
+{
+	const char *const folder = getenv("APP_ATLAS");
+	char path[512];
+	(void)snprintf(path, sizeof path, "%s/atlas.bin", folder ? folder : ".");
+	size_t size_bytes = 0;
+	uint8_t *const file = read_file(path, &size_bytes);
+	Atlas atlas;
+	const bool opened = file && atlas_open(&atlas, file, size_bytes);
+	check("atlas: the file the build made of Natural Earth's borders and names is read", opened);
+	if (!opened) {
+		free(file);
+		return;
+	}
+	printf("atlas: %u lines in %u ribbons, %u of them of agreed borders, and %u places\n", (unsigned)atlas.line_count,
+		(unsigned)atlas.ribbon_count, (unsigned)atlas.agreed_ribbons, (unsigned)atlas.place_count);
+	check("atlas: it has the world's borders, most of them agreed, and thousands of places",
+		atlas.ribbon_count > 20000 && atlas.ribbon_count < 120000 && atlas.agreed_ribbons > atlas.ribbon_count / 2 &&
+		atlas.agreed_ribbons < atlas.ribbon_count && atlas.place_count > 8000);
+
+	// A file cut short, and one with a line that runs past its corners, are refused.
+	Atlas broken;
+	const bool cut_refused = !atlas_open(&broken, file, size_bytes - 1);
+	uint8_t *const copy = malloc(size_bytes);
+	bool line_refused = false;
+	if (copy) {
+		memcpy(copy, file, size_bytes);
+		memset(copy + ATLAS_HEADER_BYTES + 4, 0xFF, 2);
+		line_refused = !atlas_open(&broken, copy, size_bytes);
+		free(copy);
+	}
+	check("atlas: a file cut short and a line that runs past its corners are refused", cut_refused && line_refused);
+
+	// The ribbons: every vertex has both ends of its line on the unit sphere, a short way apart, the four of a
+	// ribbon the same two ends and one corner each.
+	float (*const vertices)[ATLAS_VERTEX_FLOATS] =
+		malloc((size_t)atlas.ribbon_count * ATLAS_RIBBON_BYTES);
+	bool ribbons_right = vertices != NULL;
+	double longest = 0.0;
+	if (vertices) {
+		atlas_ribbons(&atlas, vertices);
+		for (uint32_t ribbon = 0; ribbon < atlas.ribbon_count && ribbons_right; ribbon++) {
+			const float *const first = vertices[ribbon * ATLAS_RIBBON_VERTICES];
+			static const float CORNERS[ATLAS_RIBBON_VERTICES] = { 1.0f, -1.0f, 2.0f, -2.0f };
+			for (uint32_t i = 0; i < ATLAS_RIBBON_VERTICES; i++) {
+				const float *const vertex = vertices[ribbon * ATLAS_RIBBON_VERTICES + i];
+				ribbons_right = ribbons_right && memcmp(vertex, first, 6 * sizeof(float)) == 0 &&
+					vertex[6] == CORNERS[i];
+			}
+			const double from = sqrt((double)first[0] * first[0] + (double)first[1] * first[1] +
+				(double)first[2] * first[2]);
+			const double to = sqrt((double)first[3] * first[3] + (double)first[4] * first[4] +
+				(double)first[5] * first[5]);
+			const double apart = sqrt(pow((double)first[3] - first[0], 2.0) + pow((double)first[4] - first[1], 2.0) +
+				pow((double)first[5] - first[2], 2.0));
+			longest = fmax(longest, apart);
+			ribbons_right = ribbons_right && fabs(from - 1.0) < 1e-6 && fabs(to - 1.0) < 1e-6 && apart > 0.0;
+		}
+		free(vertices);
+	}
+	printf("atlas: the longest ribbon is %.0f km\n", longest * 6371.0);
+	check("atlas: each ribbon has its line's two ends on the sphere, under 110 km apart, and its four corners",
+		ribbons_right && longest < 0.017);
+	uint16_t indices[2 * ATLAS_RIBBON_INDICES];
+	atlas_ribbon_indices(indices, 2);
+	static const uint16_t TWO[2 * ATLAS_RIBBON_INDICES] = { 0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7 };
+	check("atlas: a ribbon's indices make two triangles of its four corners",
+		memcmp(indices, TWO, sizeof TWO) == 0);
+
+	// Under Google's tiles a place has the latitude src/earth.c gives it, and the series the vertex shader is
+	// given comes to the same place as dividing by the length does.
+	const double degree = M_PI / 180.0;
+	bool squashed_right = true;
+	for (double lat = -85.0; lat <= 85.0; lat += 5.0) {
+		double towards[3];
+		atlas_towards(0.3, lat * degree, towards);
+		const float as_float[3] = { (float)towards[0], (float)towards[1], (float)towards[2] };
+		atlas_squash(towards);
+		squashed_right = squashed_right && fabs(asin(towards[1]) - earth_sphere_latitude(lat * degree)) < 1e-12;
+		float series[4];
+		atlas_squash_series(true, series);
+		const float yy = as_float[1] * as_float[1];
+		const float grow = 1.0f + yy * (series[1] + yy * (series[2] + yy * series[3]));
+		squashed_right = squashed_right && fabs((double)(as_float[0] * grow) - towards[0]) < 3e-7 &&
+			fabs((double)(as_float[1] * series[0] * grow) - towards[1]) < 3e-7 &&
+			fabs((double)(as_float[2] * grow) - towards[2]) < 3e-7;
+	}
+	float plain[4];
+	atlas_squash_series(false, plain);
+	check("atlas: under Google's tiles a place has their latitude, by division and by the shader's series alike",
+		squashed_right && plain[0] == 1.0f && plain[1] == 0.0f && plain[2] == 0.0f && plain[3] == 0.0f);
+
+	// The names a view shows. From 2,500 km over Europe: countries and capitals, none over another, all in the
+	// frame, and Paris where Paris is.
+	const float width = 1280.0f;
+	const float height = 720.0f;
+	const AtlasView view = { .width = width, .height = height, .cell_width = 10.0f, .cell_height = 20.0f };
+	static AtlasLabel labels[ATLAS_LABELS_MAX];
+	Camera europe = { .lat = 48.0 * degree, .lon = 10.0 * degree, .altitude = 0.4f };
+	camera_update(&europe, width / height);
+	uint32_t count = atlas_labels(&atlas, &europe, &view, labels, ATLAS_LABELS_MAX);
+	uint32_t countries = 0;
+	uint32_t capitals = 0;
+	bool apart = true;
+	bool inside = true;
+	for (uint32_t i = 0; i < count; i++) {
+		countries += labels[i].kind == ATLAS_COUNTRY;
+		capitals += labels[i].kind == ATLAS_CAPITAL;
+		const float right = (float)labels[i].x + (float)label_letters(&labels[i]) * 10.0f;
+		inside = inside && labels[i].x >= 0 && right <= width && labels[i].y >= 0 && (float)labels[i].y + 20.0f <= height;
+		for (uint32_t j = 0; j < i; j++) {
+			const float other_right = (float)labels[j].x + (float)label_letters(&labels[j]) * 10.0f;
+			const bool meet = (float)labels[i].x < other_right && (float)labels[j].x < right &&
+				labels[i].y < labels[j].y + 20 && labels[j].y < labels[i].y + 20;
+			apart = apart && !meet;
+		}
+	}
+	printf("atlas: from 2,500 km over Europe %u names show, %u of countries and %u of capitals; the first are", count,
+		countries, capitals);
+	for (uint32_t i = 0; i < count && i < 8; i++)
+		printf("%s %s", i ? "," : "", labels[i].text);
+	printf("\n");
+	check("atlas: from 2,500 km over Europe, countries and capitals are named, none over another, all in the frame",
+		count > 8 && countries > 3 && capitals > 3 && apart && inside);
+	check("atlas: France is named, and Germany", label_with(labels, count, "France") && label_with(labels, count,
+		"Germany"));
+
+	// A box the app's text has taken is left clear, and with the whole frame taken there is no name.
+	const AtlasBox half = { 0.0f, 0.0f, width / 2.0f, height };
+	const AtlasBox whole = { 0.0f, 0.0f, width, height };
+	AtlasView taken = view;
+	taken.taken = &half;
+	taken.taken_count = 1;
+	const uint32_t right_half = atlas_labels(&atlas, &europe, &taken, labels, ATLAS_LABELS_MAX);
+	bool clear = right_half > 0;
+	for (uint32_t i = 0; i < right_half; i++)
+		clear = clear && (float)labels[i].x >= width / 2.0f;
+	taken.taken = &whole;
+	check("atlas: no name goes where the app's own text is",
+		clear && atlas_labels(&atlas, &europe, &taken, labels, ATLAS_LABELS_MAX) == 0);
+
+	// From far out only countries are named; from 20 km over Paris, Paris has its mark at the frame's middle, on
+	// a map's sphere and, with the camera at the latitude Google's tiles have Paris at, on theirs.
+	Camera far_out = { .lat = 10.0 * degree, .lon = 20.0 * degree, .altitude = 2.3f };
+	camera_update(&far_out, width / height);
+	count = atlas_labels(&atlas, &far_out, &view, labels, ATLAS_LABELS_MAX);
+	bool only_countries = count > 3;
+	for (uint32_t i = 0; i < count; i++)
+		only_countries = only_countries && labels[i].kind == ATLAS_COUNTRY;
+	check("atlas: from 14,000 km only countries are named", only_countries);
+
+	uint32_t paris_at = atlas.place_count;
+	for (uint32_t i = 0; i < atlas.place_count; i++) {
+		const AtlasPlace place = atlas_place(&atlas, i);
+		if (place.kind == ATLAS_CAPITAL && strcmp(place.name, "Paris") == 0)
+			paris_at = i;
+	}
+	bool paris_right = paris_at < atlas.place_count;
+	if (paris_right) {
+		const AtlasPlace paris = atlas_place(&atlas, paris_at);
+		paris_right = fabs(paris.lat / degree - 48.86) < 0.1 && fabs(paris.lon / degree - 2.35) < 0.1;
+		for (int squashed = 0; squashed < 2 && paris_right; squashed++) {
+			Camera over = { .lat = squashed ? earth_sphere_latitude(paris.lat) : paris.lat, .lon = paris.lon,
+				.altitude = 0.003f, .ground = 0.00001f };
+			camera_update(&over, width / height);
+			AtlasView close = view;
+			close.squashed = squashed != 0;
+			count = atlas_labels(&atlas, &over, &close, labels, ATLAS_LABELS_MAX);
+			const AtlasLabel *const label = label_with(labels, count, "Paris");
+			// The mark's middle is the place: half a letter in from the text's left, half a line down.
+			paris_right = label && abs(label->x + 5 - 640) <= 1 && abs(label->y + 10 - 360) <= 1;
+			// And with the wrong sphere it is 10 km off, at the edge of a frame from 19 km up or past it.
+			close.squashed = !close.squashed;
+			count = atlas_labels(&atlas, &over, &close, labels, ATLAS_LABELS_MAX);
+			const AtlasLabel *const wrong = label_with(labels, count, "Paris");
+			paris_right = paris_right && (!wrong || abs(wrong->y + 10 - 360) > 100);
+		}
+	}
+	check("atlas: Paris has its mark at the middle of a view of Paris, on a map's sphere and on Google's",
+		paris_right);
+
+	// A mountain has its height after its name, and stands that high.
+	Camera alps = { .lat = 45.83 * degree, .lon = 6.86 * degree, .altitude = 0.004f };
+	camera_update(&alps, width / height);
+	count = atlas_labels(&atlas, &alps, &view, labels, ATLAS_LABELS_MAX);
+	const AtlasLabel *const blanc = label_with(labels, count, "Blanc");
+	if (blanc)
+		printf("atlas: over Mont Blanc: %s\n", blanc->text);
+	check("atlas: Mont Blanc is named with its height", blanc && blanc->kind == ATLAS_PEAK && strstr(blanc->text, " m"));
+
+	check("atlas: the borders show from 6 km up and not from under 1.5 km", atlas_borders_shown(0.001f) == 1.0f &&
+		atlas_borders_shown(1000.0f / 6371000.0f) == 0.0f && atlas_borders_shown(3500.0f / 6371000.0f) > 0.2f &&
+		atlas_borders_shown(3500.0f / 6371000.0f) < 0.8f);
+	atlas_close(&atlas);
+	free(file);
+}
+
 static void put_le_u32(uint8_t *bytes, uint32_t value)
 {
 	for (uint32_t i = 0; i < 4; i++)
@@ -2475,6 +2695,7 @@ int main(void)
 	check_earth_prune();
 	check_earth_mesh();
 	check_dxt();
+	check_atlas();
 	app_log_checks();
 	return failed ? 1 : 0;
 }

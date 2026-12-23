@@ -31,6 +31,7 @@
 #include <vector>
 
 extern "C" {
+#include "../src/atlas.h"
 #include "../src/camera.h"
 #include "../src/city.h"
 #include "../src/clouds.h"
@@ -41,6 +42,11 @@ extern "C" {
 #include "../src/tiles.h"
 #include "stb_image_write.h"
 }
+
+// The font xsdk draws text in, where the build has xsdk's source: the names of places are drawn with it.
+#ifdef PREVIEW_FONT
+#include "text_font.h"
+#endif
 
 // GLSL's vectors and the functions the shaders call, as far as the shaders use them.
 namespace glsl {
@@ -353,6 +359,12 @@ namespace tile_vert {
 }
 namespace city_vert {
 #include "city.vert.h"
+}
+namespace line_vert {
+#include "line.vert.h"
+}
+namespace line_frag {
+#include "line.frag.h"
 }
 namespace city_frag {
 #include "city.frag.h"
@@ -956,6 +968,8 @@ struct View {
 	bool terrain;
 	// Whether the sky is clear, to show the land: no clouds, nor their shadows.
 	bool clear;
+	// Whether the borders and the names of places are drawn over it.
+	bool borders;
 };
 
 struct Scene {
@@ -965,6 +979,9 @@ struct Scene {
 	CloudsCube cube;
 	std::vector<uint8_t> noise;
 	City city;
+	// The borders and the names, and the file they are read from where it lies.
+	Atlas atlas = {};
+	std::vector<uint8_t> atlas_file;
 };
 
 static vec3 to_glsl(Vec3 v)
@@ -993,11 +1010,211 @@ static Camera camera_for(const View &view)
 	return camera;
 }
 
+// What came of drawing the borders: the ribbons with their first corner in the frame, the pixels they covered,
+// and the furthest a ribbon was from its line and from its width, in pixels.
+struct BordersDrawn {
+	uint32_t ribbons = 0;
+	uint32_t pixels = 0;
+	double worst_pixels = 0.0;
+	double worst_width = 0.0;
+};
+
+// Where a place given from the camera lands in the frame, in pixels; false behind the camera.
+static bool frame_place(const Camera &camera, const double from_eye[3], double *x, double *y)
+{
+	const float *const m = camera.ground_projection.m;
+	const float fx = (float)from_eye[0];
+	const float fy = (float)from_eye[1];
+	const float fz = (float)from_eye[2];
+	const float w = m[3] * fx + m[7] * fy + m[11] * fz + m[15];
+	if (w <= 0.0f)
+		return false;
+	*x = ((double)((m[0] * fx + m[4] * fy + m[8] * fz + m[12]) / w) * 0.5 + 0.5) * (double)WIDTH;
+	*y = (0.5 - (double)((m[1] * fx + m[5] * fy + m[9] * fz + m[13]) / w) * 0.5) * (double)HEIGHT;
+	return true;
+}
+
+// Draws the borders as the console does: line.vert for the four corners of every ribbon, with the constants
+// src/atlas.c makes for the app, and line.frag for every pixel of it, laid over the frame as the console's blend
+// lays it. With no frame it draws nothing and only measures. `squashed` is for the sphere under Google's tiles.
+static BordersDrawn draw_borders(const Atlas &atlas, const Camera &camera, bool squashed, std::vector<uint8_t> *frame)
+{
+	BordersDrawn drawn;
+	std::vector<float> vertices((size_t)atlas.ribbon_count * ATLAS_RIBBON_VERTICES * ATLAS_VERTEX_FLOATS);
+	atlas_ribbons(&atlas, reinterpret_cast<float (*)[ATLAS_VERTEX_FLOATS]>(vertices.data()));
+	float vertex_constants[ATLAS_VERTEX_CONSTANTS];
+	atlas_vertex_constants(&camera, squashed, (float)WIDTH, (float)HEIGHT, vertex_constants);
+	static_assert(sizeof glsl::line_vert::pc == sizeof vertex_constants, "line.vert takes a mat4 and four vec4");
+	memcpy(&glsl::line_vert::pc, vertex_constants, sizeof vertex_constants);
+	const float shown = atlas_borders_shown(camera.clear);
+	const double lift = 1.0 + (double)camera.ground;
+	const double width_wanted = 2.0 * (double)atlas_ribbon_half_width();
+	for (uint32_t ribbon = 0; ribbon < atlas.ribbon_count; ribbon++) {
+		if (ribbon == 0 || ribbon == atlas.agreed_ribbons) {
+			float pixel_constants[ATLAS_PIXEL_CONSTANTS];
+			atlas_pixel_constants(ribbon < atlas.agreed_ribbons ? ATLAS_LINE_AGREED : ATLAS_LINE_OTHER, shown,
+				pixel_constants);
+			static_assert(sizeof glsl::line_frag::pc == sizeof pixel_constants, "line.frag takes two vec4");
+			memcpy(&glsl::line_frag::pc, pixel_constants, sizeof pixel_constants);
+		}
+		const float *const first = &vertices[(size_t)ribbon * ATLAS_RIBBON_VERTICES * ATLAS_VERTEX_FLOATS];
+		vec4 clip[ATLAS_RIBBON_VERTICES];
+		vec2 look[ATLAS_RIBBON_VERTICES];
+		for (uint32_t i = 0; i < ATLAS_RIBBON_VERTICES; i++) {
+			const float *const v = first + (size_t)i * ATLAS_VERTEX_FLOATS;
+			glsl::line_vert::a_from = vec3(v[0], v[1], v[2]);
+			glsl::line_vert::a_to = vec4(v[3], v[4], v[5], v[6]);
+			glsl::line_vert::main();
+			clip[i] = glsl::gl_Position;
+			look[i] = glsl::line_vert::v_look;
+		}
+		// A ribbon the shader put away has all its corners at one point outside the frame.
+		if (clip[0].x == 2.0f && clip[1].x == 2.0f && clip[2].x == 2.0f && clip[3].x == 2.0f && clip[0].w == 1.0f)
+			continue;
+		float x[ATLAS_RIBBON_VERTICES];
+		float y[ATLAS_RIBBON_VERTICES];
+		float over_w[ATLAS_RIBBON_VERTICES];
+		for (uint32_t i = 0; i < ATLAS_RIBBON_VERTICES; i++) {
+			over_w[i] = 1.0f / clip[i].w;
+			x[i] = (clip[i].x * over_w[i] * 0.5f + 0.5f) * (float)WIDTH;
+			y[i] = (0.5f - clip[i].y * over_w[i] * 0.5f) * (float)HEIGHT;
+		}
+		// The test: the ribbon's first two corners lie either side of where the sphere has the line's first
+		// corner, worked out here in doubles and by none of the shader's steps, the ribbon's width apart.
+		double towards[3] = { (double)first[0], (double)first[1], (double)first[2] };
+		if (squashed)
+			atlas_squash(towards);
+		const double from_eye[3] = { towards[0] * lift - camera.eye_exact[0], towards[1] * lift - camera.eye_exact[1],
+			towards[2] * lift - camera.eye_exact[2] };
+		const double middle_x = ((double)x[0] + (double)x[1]) * 0.5;
+		const double middle_y = ((double)y[0] + (double)y[1]) * 0.5;
+		double place_x = 0.0;
+		double place_y = 0.0;
+		if (middle_x >= 0.0 && middle_x < (double)WIDTH && middle_y >= 0.0 && middle_y < (double)HEIGHT &&
+			frame_place(camera, from_eye, &place_x, &place_y)) {
+			drawn.ribbons++;
+			drawn.worst_pixels = std::max(drawn.worst_pixels, std::hypot(place_x - middle_x, place_y - middle_y));
+			drawn.worst_width = std::max(drawn.worst_width,
+				std::fabs(std::hypot((double)x[0] - (double)x[1], (double)y[0] - (double)y[1]) - width_wanted));
+		}
+		if (!frame)
+			continue;
+		const float left = std::min(std::min(x[0], x[1]), std::min(x[2], x[3]));
+		const float right = std::max(std::max(x[0], x[1]), std::max(x[2], x[3]));
+		const float top = std::min(std::min(y[0], y[1]), std::min(y[2], y[3]));
+		const float bottom = std::max(std::max(y[0], y[1]), std::max(y[2], y[3]));
+		if (right < 0.0f || left >= (float)WIDTH || bottom < 0.0f || top >= (float)HEIGHT)
+			continue;
+		const uint32_t x_from = (uint32_t)std::fmax(std::floor(left), 0.0f);
+		const uint32_t x_to = (uint32_t)std::fmin(std::ceil(right) + 1.0f, (float)WIDTH);
+		const uint32_t y_from = (uint32_t)std::fmax(std::floor(top), 0.0f);
+		const uint32_t y_to = (uint32_t)std::fmin(std::ceil(bottom) + 1.0f, (float)HEIGHT);
+		// The ribbon's two triangles, as the app's indices have them; a pixel in both is drawn once.
+		static const int corners[2][3] = { { 0, 1, 2 }, { 2, 1, 3 } };
+		for (uint32_t row = y_from; row < y_to; row++) {
+			for (uint32_t column = x_from; column < x_to; column++) {
+				const float px = (float)column + 0.5f;
+				const float py = (float)row + 0.5f;
+				for (int triangle = 0; triangle < 2; triangle++) {
+					const int a = corners[triangle][0];
+					const int b = corners[triangle][1];
+					const int c = corners[triangle][2];
+					const float area = (x[b] - x[a]) * (y[c] - y[a]) - (x[c] - x[a]) * (y[b] - y[a]);
+					if (std::fabs(area) < 1e-9f)
+						continue;
+					const float b0 = ((x[b] - px) * (y[c] - py) - (x[c] - px) * (y[b] - py)) / area;
+					const float b1 = ((x[c] - px) * (y[a] - py) - (x[a] - px) * (y[c] - py)) / area;
+					const float b2 = 1.0f - b0 - b1;
+					if (b0 < 0.0f || b1 < 0.0f || b2 < 0.0f)
+						continue;
+					const float q0 = b0 * over_w[a];
+					const float q1 = b1 * over_w[b];
+					const float q2 = b2 * over_w[c];
+					const float q = 1.0f / (q0 + q1 + q2);
+					glsl::line_frag::v_look = (look[a] * q0 + look[b] * q1 + look[c] * q2) * q;
+					glsl::line_frag::main();
+					const vec4 over = glsl::line_frag::o_color;
+					uint8_t *const pixel = &(*frame)[((size_t)row * WIDTH + column) * 3];
+					const float colour[3] = { over.r, over.g, over.b };
+					for (int channel = 0; channel < 3; channel++) {
+						const float under = (float)pixel[channel] / 255.0f;
+						pixel[channel] = (uint8_t)(glsl::clamp(under * (1.0f - over.a) + colour[channel], 0.0f, 1.0f) *
+							255.0f + 0.5f);
+					}
+					drawn.pixels++;
+					break;
+				}
+			}
+		}
+	}
+	return drawn;
+}
+
+#ifdef PREVIEW_FONT
+// A line of text in the font xsdk draws with, its first letter's top left at (x, y): the app's names of places.
+static void draw_text(std::vector<uint8_t> &frame, int32_t x, int32_t y, const char *utf8, uint32_t argb)
+{
+	const float cover = (float)(argb >> 24) / 255.0f;
+	const float colour[3] = { (float)(argb >> 16 & 0xFF), (float)(argb >> 8 & 0xFF), (float)(argb & 0xFF) };
+	for (const unsigned char *at = (const unsigned char *)utf8; *at;) {
+		uint32_t point = *at;
+		uint32_t bytes = point >= 0xF0 ? 4 : point >= 0xE0 ? 3 : point >= 0xC0 ? 2 : 1;
+		if (bytes > 1)
+			point &= 0xFFu >> (bytes + 1);
+		uint32_t taken = 1;
+		for (; taken < bytes && (at[taken] & 0xC0) == 0x80; taken++)
+			point = point << 6 | (at[taken] & 0x3Fu);
+		at += taken;
+		const uint16_t *const end = text_font_code_points + TEXT_FONT_GLYPHS;
+		const uint16_t *const found = std::lower_bound(text_font_code_points, end, (uint16_t)point);
+		const size_t glyph = point <= 0xFFFF && found != end && *found == point ?
+			(size_t)(found - text_font_code_points) : 0;
+		for (int32_t row = 0; row < TEXT_FONT_ROWS; row++) {
+			for (int32_t column = 0; column < 10; column++) {
+				const int32_t px = x + column;
+				const int32_t py = y + row;
+				if (!(text_font_rows[glyph][row] & (0x8000u >> column)) || px < 0 || py < 0 || px >= (int32_t)WIDTH ||
+					py >= (int32_t)HEIGHT)
+					continue;
+				uint8_t *const pixel = &frame[((size_t)py * WIDTH + (size_t)px) * 3];
+				for (int channel = 0; channel < 3; channel++)
+					pixel[channel] = (uint8_t)((float)pixel[channel] * (1.0f - cover) + colour[channel] * cover + 0.5f);
+			}
+		}
+		x += 10;
+	}
+}
+#endif
+
+// The names the app would write over a view, as it writes them: each over a shadow of itself.
+static uint32_t draw_names(const Atlas &atlas, const Camera &camera, std::vector<uint8_t> &frame, const char *path)
+{
+	AtlasView view = {};
+	view.width = (float)WIDTH;
+	view.height = (float)HEIGHT;
+	view.cell_width = 10.0f;
+	view.cell_height = 20.0f;
+	static AtlasLabel labels[ATLAS_LABELS_MAX];
+	const uint32_t count = atlas_labels(&atlas, &camera, &view, labels, ATLAS_LABELS_MAX);
+	printf("%s: %u names:", path, (unsigned)count);
+	for (uint32_t i = 0; i < count; i++) {
+		printf("%s %s", i ? "," : "", labels[i].text);
+#ifdef PREVIEW_FONT
+		draw_text(frame, labels[i].x + 1, labels[i].y + 1, labels[i].text, 0xE0000000u);
+		draw_text(frame, labels[i].x, labels[i].y, labels[i].text, atlas_label_argb(labels[i].kind));
+#else
+		(void)frame;
+#endif
+	}
+	printf("\n");
+	return count;
+}
+
 // Draws a view into a file. With `land`, a view of the land has the ground as the app draws it, standing at the
 // land's heights, the camera on it, and `ground` says what came of that; `on_land` is then the buildings
 // it shows, made on that land.
 static CityDrawn draw(const Scene &scene, const View &view, const char *path, Land *land = nullptr,
-	const City *on_land = nullptr, GroundDrawn *ground = nullptr)
+	const City *on_land = nullptr, GroundDrawn *ground = nullptr, BordersDrawn *borders = nullptr)
 {
 	Camera camera = camera_for(view);
 	camera_update(&camera, (float)WIDTH / (float)HEIGHT);
@@ -1166,6 +1383,14 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path, La
 		}
 	}
 
+	// The borders and the names go over everything, as on the console.
+	if (view.borders && scene.atlas.ribbon_count > 0) {
+		const BordersDrawn drawn = draw_borders(scene.atlas, camera, false, &frame);
+		if (borders)
+			*borders = drawn;
+		draw_names(scene.atlas, camera, frame, path);
+	}
+
 	FILE *const file = fopen(path, "wb");
 	if (!file || !stbi_write_jpg_to_func(write_bytes, file, (int)WIDTH, (int)HEIGHT, 3, frame.data(), 90)) {
 		fprintf(stderr, "preview: couldn't write %s\n", path);
@@ -1256,6 +1481,15 @@ int main(int argc, char **argv)
 	if (!load_map("assets/earth_day.jpg", scene.day) || !load_map("assets/earth_night.jpg", scene.night)) {
 		fprintf(stderr, "preview: the maps in assets/ didn't load\n");
 		return 1;
+	}
+	{
+		const char *const atlas_folder = getenv("APP_ATLAS");
+		const std::string atlas_path = std::string(atlas_folder ? atlas_folder : ".") + "/atlas.bin";
+		scene.atlas_file = read_file(atlas_path.c_str());
+		if (scene.atlas_file.empty() || !atlas_open(&scene.atlas, scene.atlas_file.data(), scene.atlas_file.size())) {
+			fprintf(stderr, "preview: %s isn't the atlas the build makes (tools/atlas.c)\n", atlas_path.c_str());
+			return 1;
+		}
 	}
 	scene.none.resize(1);
 	scene.none[0].width = scene.none[0].height = 1;
@@ -1435,7 +1669,45 @@ int main(int argc, char **argv)
 		}
 		city_mesh_free(&on_land.mesh);
 	}
+	// The borders and the names over the globe (src/atlas.h), from the file the build makes of Natural Earth's:
+	// line.vert and line.frag as the console runs them. A test too: line.vert, with the constants the app gives
+	// it, puts every ribbon on its line, its width across, on a map's sphere and on the one under Google's tiles.
+	{
+		const float km = 1.0f / 6371.0f;
+		const View border_views[] = {
+			{ "Europe's borders and names from 2,500 km", 48.0f, 12.0f, 0.4f, 0.0f, 0.0f, 0.0f, false, false, true,
+				true },
+			{ "the borders about the Alps from 380 km, tipped", 46.6f, 9.6f, 0.06f, 55.0f, 20.0f, 1.0f, false, false,
+				true, true },
+			{ "the whole Earth with its borders, under the day's clouds", 5.0f, 15.0f, 2.3f, 0.0f, 0.0f, 0.0f, false,
+				false, false, true },
+			{ "where three countries meet at Basel, from 14 km", 47.59f, 7.59f, 14.0f * km, 35.0f, 0.0f, 0.0f, false,
+				false, true, true },
+			{ "North America's straight borders from 3,800 km", 47.0f, -100.0f, 0.6f, 20.0f, 0.0f, 6.0f, false, false,
+				true, true },
+		};
+		const size_t before = sizeof views / sizeof views[0] + sizeof city_views / sizeof city_views[0] + lands.size();
+		for (size_t i = 0; i < sizeof border_views / sizeof border_views[0]; i++) {
+			char path[512];
+			snprintf(path, sizeof path, "%s/preview_%u.jpg", folder, (unsigned)(i + before));
+			BordersDrawn drawn;
+			draw(scene, border_views[i], path, nullptr, nullptr, nullptr, &drawn);
+			Camera camera = camera_for(border_views[i]);
+			camera_update(&camera, (float)WIDTH / (float)HEIGHT);
+			const BordersDrawn squashed = draw_borders(scene.atlas, camera, true, nullptr);
+			const bool placed = drawn.ribbons > 20 && drawn.pixels > 500 && drawn.worst_pixels < 0.5 &&
+				drawn.worst_width < 0.05 && squashed.ribbons > 20 && squashed.worst_pixels < 0.5 &&
+				squashed.worst_width < 0.05;
+			printf("%s: preview: line.vert puts the borders' ribbons on their lines, their width across: %s: %u "
+				"ribbons in the frame over %u pixels, to %.3f pixels and %.3f of width; on the sphere under Google's "
+				"tiles %u, to %.3f and %.3f\n", placed ? "PASS" : "FAIL", border_views[i].name, (unsigned)drawn.ribbons,
+				(unsigned)drawn.pixels, drawn.worst_pixels, drawn.worst_width, (unsigned)squashed.ribbons,
+				squashed.worst_pixels, squashed.worst_width);
+			failed = failed || !placed;
+		}
+	}
 	free(tile);
+	atlas_close(&scene.atlas);
 	city_mesh_free(&scene.city.mesh);
 	clouds_cube_free(&scene.cube);
 	return failed ? 1 : 0;

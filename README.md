@@ -10,7 +10,8 @@ further, to a few kilometres, and the buildings of the place rise from it, each 
 it to be, with windows that mirror the sky by day and are lit by night, and trees stand in its woods and
 parks. Over it goes the
 forecast: the air's temperature, its humidity or the rain, from NOAA's GFS model, for any moment of the next 48
-hours, or played through them.
+hours, or played through them. And over all of it lie the borders between countries and the names of countries,
+capitals, towns, airports and mountains, more of them the closer the camera comes.
 
 | Control | What it does |
 |---|---|
@@ -22,6 +23,7 @@ hours, or played through them.
 | LB and RB | go through the forecast's fields painted over the globe: temperature, humidity, rain, and none |
 | Start | play the forecast's 48 hours, from now, again and again; Start or the D-pad stops it |
 | D-pad left and right | move the clock back and on, and the sun, the night and the forecast with it; up puts it back to now |
+| D-pad down | hide the countries' borders and the names of places, or show them again |
 | X | hide or show the text |
 | Y | take a screenshot (`mac/shots.sh` fetches them) |
 | Back | leave, as Xbox Home in the Guide does |
@@ -34,7 +36,8 @@ NASA's GIBS; the tiles are EOX's Sentinel-2
 cloudless of 2016; the clouds are NOAA nowCOAST's mosaic of the geostationary satellites' infrared pictures; the
 forecast is NOAA's GFS, a new run a day, through PacIOOS; the land's heights are Mapzen's Terrain Tiles, kept by
 Amazon; the buildings, the woods and the parks are OpenStreetMap's, through
-OpenFreeMap's tiles; the time is asked of Open-Meteo (`assets/README.md`).
+OpenFreeMap's tiles; the borders and the names are Natural Earth's, built into the app; the time is asked of
+Open-Meteo (`assets/README.md`).
 
 The tiles it fetches are kept in `Hdd1:\Apps\WeatherGuru360\cache\`, so a place seen once comes back at once, and
 without a network; the forecast is kept there too, 13 MB of it, and shown from there until a newer one arrives. The
@@ -54,7 +57,8 @@ account and no card; it is for one person's own use, and counts 1,000 starts of 
 
 The app says on screen that Google's tiles are on the way, and draws them once they cover the view. Choosing a
 field of the forecast (LB and RB) shows it on the globe's own maps, as Google's terms keep other maps off its
-tiles; putting the forecast away brings the tiles back. Nothing of Google's is kept on the console's drive.
+tiles; putting the forecast away brings the tiles back. The borders and the names lie over Google's tiles as
+over the app's own ground, an overlay Google's policies allow. Nothing of Google's is kept on the console's drive.
 `mac/push-ion-token.sh --remove` takes the token off the console, and the app is as it was without it.
 
 Google's tiles are streamed and never kept on disk, so the view sharpens as fast as they arrive: the nearer

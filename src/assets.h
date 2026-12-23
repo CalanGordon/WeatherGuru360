@@ -19,5 +19,7 @@ extern const Asset asset_earth_night;
 extern const Asset asset_land;
 // The certificate authorities HTTPS trusts: Mozilla's roots as mbedtls-xenon carries them, in PEM, with a 0 after them.
 extern const Asset asset_ca_roots;
+// The borders and the names, as the build makes them of Natural Earth's files (src/atlas.h, tools/atlas.c).
+extern const Asset asset_atlas;
 
 #endif

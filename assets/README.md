@@ -38,6 +38,13 @@ the tiles the app fetches, are credited as Mapzen asks:
 * United States 3DEP (formerly NED) and global GMTED2010 and SRTM terrain data courtesy of the U.S. Geological
   Survey.
 
+The borders between countries and the names of countries, towns, airports and mountains are Natural Earth's
+(https://www.naturalearthdata.com), which is in the public domain: "Made with Natural Earth. Free vector and
+raster map data @ naturalearthdata.com." They are not in the repository: the build fetches five files of
+its 1:10m and 1:50m sets at one tag of https://github.com/nvkelso/natural-earth-vector and `tools/atlas.c` makes
+them into one file, built into the `.xex` (`src/atlas.h`). Natural Earth marks the borders in dispute and
+takes no side; the app draws those fainter. The app names Natural Earth on screen while they show.
+
 While it runs, the app fetches:
 
 - the ground's satellite tiles, from EOX's `s2cloudless` layer of 2016 (https://tiles.maps.eox.at): EOxCloudless
@@ -61,7 +68,9 @@ While it runs, the app fetches:
   Google's Photorealistic 3D Tiles (https://developers.google.com/maps/documentation/tile/3d-tiles), through
   Cesium ion (https://cesium.com/platform/cesium-ion/), under the user's own account there and its terms. The
   app shows Cesium ion's logo, Google's logo and the names each tile gives for whose its pictures are, wherever
-  the tiles show; it keeps nothing of them on disk; and it draws no other map on them. None of it is built into
+  the tiles show; it keeps nothing of them on disk; and it draws no other map on them: the borders and the
+  names are an overlay of the app's own, which Google's policies for these tiles allow, credited apart from
+  Google's. None of it is built into
   the `.xex` or the repository.
 - the buildings, from OpenFreeMap's vector tiles (https://openfreemap.org), which hold OpenStreetMap's outlines and
   heights in the OpenMapTiles schema: OpenFreeMap © OpenMapTiles Data from OpenStreetMap. OpenStreetMap's data is

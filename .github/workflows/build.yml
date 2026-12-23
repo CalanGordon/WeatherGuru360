@@ -34,6 +34,9 @@ env:
   GLSLANG_SHA: d2f00185cf5feaa449f6e15c1894fb232b2b6bcd
   MBEDTLS_SHA: 591b04adbec4bc5582649601f4407506a610162b
   CURL_SHA: a6b70bd06820e1c625f47fe0e592e08c5daaa6b4
+  # Natural Earth's borders and names, which tools/atlas.c makes into the file the app has built in: one tag of
+  # github.com/nvkelso/natural-earth-vector.
+  NATURAL_EARTH_TAG: v5.1.2
 
 jobs:
   build:
@@ -192,16 +195,45 @@ jobs:
           path: /opt/xsdk/cache/deps
           key: ${{ steps.caches.outputs.deps }}
 
-      - name: Test what runs anywhere
+      - name: Look for Natural Earth's files in the cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/natural-earth
+          key: natural-earth-${{ env.NATURAL_EARTH_TAG }}-${{ hashFiles('.github/workflows/build.yml') }}
+          restore-keys: natural-earth-${{ env.NATURAL_EARTH_TAG }}-
+
+      - name: Make the borders and the names
         run: |
-          # The camera, the sun, the stars, the ground's tiles, the clouds, the buildings, the pictures and the forecast
-          # are plain C, so this machine checks them before the console has to (tests/host_test.c).
+          # Natural Earth's borders, countries, towns, airports and mountains (naturalearthdata.com, public domain),
+          # at one tag of its repository and kept in the cache from a build to the next, made into the one file the
+          # app has built in (tools/atlas.c, src/atlas.h).
+          set -euo pipefail
+          from="https://raw.githubusercontent.com/nvkelso/natural-earth-vector/$NATURAL_EARTH_TAG/geojson"
+          mkdir -p "$RUNNER_TEMP/natural-earth" "$XSDK_HOME/cache/atlas"
+          for name in ne_10m_admin_0_boundary_lines_land ne_50m_admin_0_countries ne_10m_populated_places_simple \
+            ne_10m_airports ne_10m_geography_regions_elevation_points; do
+            file="$RUNNER_TEMP/natural-earth/$name.geojson"
+            if [ ! -s "$file" ]; then
+              curl -sSfL --retry 3 --max-time 300 -o "$file.part" "$from/$name.geojson"
+              mv "$file.part" "$file"
+            fi
+          done
+          cc -std=gnu17 -O2 -Wall -Wextra -Werror tools/atlas.c src/json.c -lm -o "$RUNNER_TEMP/atlas"
+          "$RUNNER_TEMP/atlas" "$RUNNER_TEMP/natural-earth" "$XSDK_HOME/cache/atlas/atlas.bin"
+          echo "atlas.bin: $(stat -c %s "$XSDK_HOME/cache/atlas/atlas.bin") bytes"
+
+      - name: Test what runs anywhere
+        env:
+          APP_ATLAS: /opt/xsdk/cache/atlas
+        run: |
+          # The camera, the sun, the stars, the ground's tiles, the clouds, the buildings, the pictures, the forecast
+          # and the atlas are plain C, so this machine checks them before the console has to (tests/host_test.c).
           set -euo pipefail
           cc -std=gnu17 -O2 -w -Ithird_party/stb -c src/stb_impl.c -o "$RUNNER_TEMP/stb_impl.o"
           cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tests/host_test.c src/app_log.c \
-            src/camera.c src/city.c src/clouds.c src/earth.c src/files.c src/forecast.c src/gzip.c src/image.c \
-            src/json.c src/mesh.c src/sun.c src/terrain.c src/tiles.c "$RUNNER_TEMP/stb_impl.o" -lm -pthread \
-            -o "$RUNNER_TEMP/host_test"
+            src/atlas.c src/camera.c src/city.c src/clouds.c src/earth.c src/files.c src/forecast.c src/gzip.c \
+            src/image.c src/json.c src/mesh.c src/sun.c src/terrain.c src/tiles.c "$RUNNER_TEMP/stb_impl.o" \
+            -lm -pthread -o "$RUNNER_TEMP/host_test"
           "$RUNNER_TEMP/host_test"
 
       - name: Look for the heights of the land the previews show
@@ -212,9 +244,12 @@ jobs:
           restore-keys: preview-dem-
 
       - name: Draw the previews
+        env:
+          APP_ATLAS: /opt/xsdk/cache/atlas
         run: |
           # Nothing here can run the app, so this machine draws a few frames with the app's own pixel shaders,
-          # compiled as C++ (tests/preview.cc): how the clouds, the ground, the air and the buildings look, seen
+          # compiled as C++ (tests/preview.cc): how the clouds, the ground, the air, the buildings and the borders
+          # with their names look, seen
           # before the console shows it, and whether the buildings' vertex shader and the ground's put them where
           # they are. The frames of the land as it stands want its heights, which are fetched here as the app
           # fetches them, from Mapzen's Terrain Tiles at Amazon, and kept in the cache from a build to the next.
@@ -222,15 +257,32 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/preview"
           mkdir -p "$work" "$RUNNER_TEMP/previews"
-          for name in atmo city cloud globe over; do
+          for name in atmo city cloud globe line over; do
             sed 1d "src/shaders/$name.frag" > "$work/$name.frag.h"
           done
           sed 1d src/shaders/city.vert > "$work/city.vert.h"
           sed 1d src/shaders/tile.vert > "$work/tile.vert.h"
-          for name in app_log camera city clouds gzip image sun terrain tiles; do
+          sed 1d src/shaders/line.vert > "$work/line.vert.h"
+          for name in app_log atlas camera city clouds gzip image sun terrain tiles; do
             cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb -c "src/$name.c" -o "$work/$name.o"
           done
-          c++ -std=gnu++20 -O2 -fopenmp -I"$work" -isystem third_party/stb tests/preview.cc "$work"/*.o \
+          # The names of places are drawn in the font xsdk draws text in: from its source where the toolchain
+          # release has it, else that one header from xsdk at the pinned commit. Without it the names are
+          # only printed.
+          font_folder="$XSDK_HOME/xsdk/src"
+          if [ ! -f "$font_folder/text_font.h" ]; then
+            font_folder="$work/font"
+            mkdir -p "$font_folder"
+            curl -fsSL --retry 3 -o "$font_folder/text_font.h" \
+              "https://raw.githubusercontent.com/xenosworks/xsdk/$(tr -d '[:space:]' < .xsdk-version)/src/text_font.h" ||
+              rm -f "$font_folder/text_font.h"
+          fi
+          font=""
+          if [ -f "$font_folder/text_font.h" ]; then
+            font="-DPREVIEW_FONT -I$font_folder"
+          fi
+          # shellcheck disable=SC2086
+          c++ -std=gnu++20 -O2 -fopenmp $font -I"$work" -isystem third_party/stb tests/preview.cc "$work"/*.o \
             "$RUNNER_TEMP/stb_impl.o" -lm -pthread -o "$work/preview"
           # The tiles of heights the frames want and the folder hasn't, a few times over, as tiles that arrive can
           # ask for finer ones. A tile that doesn't arrive leaves its land coarser in the picture, no more.
@@ -250,7 +302,7 @@ jobs:
           set -euo pipefail
           cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$XSDK_HOME/xsdk/cmake/xsdk.cmake" \
             -DXSDK_TOOLCHAIN="$XSDK_HOME/xsdk-gcc" -DAPP_DEPS="$XSDK_HOME/cache/deps" \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+            -DAPP_ATLAS="$XSDK_HOME/cache/atlas" -DCMAKE_BUILD_TYPE=RelWithDebInfo
           cmake --build build
 
       - name: Collect what the release holds

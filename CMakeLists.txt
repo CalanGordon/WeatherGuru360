@@ -1,7 +1,8 @@
 # WeatherGuru 360, an Xbox 360 app built with xSDK. It is only ever built by .github/workflows/build.yml, on GitHub's
 # runners:
 #   cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=<xsdk>/cmake/xsdk.cmake -DXSDK_TOOLCHAIN=<prefix> \
-#     -DAPP_DEPS=<where the workflow built libcurl and Mbed TLS> -DCMAKE_BUILD_TYPE=RelWithDebInfo
+#     -DAPP_DEPS=<where the workflow built libcurl and Mbed TLS> -DAPP_ATLAS=<the folder of its atlas.bin> \
+#     -DCMAKE_BUILD_TYPE=RelWithDebInfo
 #   cmake --build build
 # That makes build/app.xex, which the workflow publishes as default.xex. Keep it to one xsdk_add_xex target: the
 # workflow expects exactly one .xex in build/.
@@ -18,9 +19,16 @@ if(NOT APP_DEPS_LIBRARIES)
 	message(FATAL_ERROR "APP_DEPS (\"${APP_DEPS}\") holds no libraries in lib/")
 endif()
 
+# The workflow's "borders and names" step makes this of Natural Earth's files (tools/atlas.c, src/atlas.h).
+set(APP_ATLAS "" CACHE PATH "The folder of atlas.bin, the borders and the names")
+if(NOT EXISTS "${APP_ATLAS}/atlas.bin")
+	message(FATAL_ERROR "APP_ATLAS (\"${APP_ATLAS}\") must hold atlas.bin, which tools/atlas.c makes")
+endif()
+
 add_executable(app
 	src/app_log.c
 	src/assets.c
+	src/atlas.c
 	src/camera.c
 	src/city.c
 	src/city_draw.c
@@ -60,11 +68,11 @@ target_link_libraries(app PRIVATE ${APP_DEPS_LIBRARIES})
 
 # stb's code isn't this app's, and warns under -Wall -Wextra; the last option wins.
 set_source_files_properties(src/stb_impl.c PROPERTIES COMPILE_OPTIONS "-w")
-# The maps and the certificate roots are built into the .xex with #embed (src/assets.c).
+# The maps, the certificate roots and the atlas are built into the .xex with #embed (src/assets.c).
 set_source_files_properties(src/assets.c PROPERTIES
-	COMPILE_OPTIONS "--embed-dir=${APP_DEPS}/share"
+	COMPILE_OPTIONS "--embed-dir=${APP_DEPS}/share;--embed-dir=${APP_ATLAS}"
 	OBJECT_DEPENDS
-		"${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_day.jpg;${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_night.jpg;${APP_DEPS}/share/cacert.pem")
+		"${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_day.jpg;${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_night.jpg;${APP_DEPS}/share/cacert.pem;${APP_ATLAS}/atlas.bin")
 
 # GLSL goes through glslang and xost's compiler into app_shaders.h (src/globe.c). The workflow builds glslang, which
 # the toolchain release doesn't hold, and puts it where xsdk looks for it.
@@ -79,6 +87,8 @@ xsdk_add_shaders(app
 	src/shaders/earth.frag
 	src/shaders/earth.vert
 	src/shaders/globe.frag
+	src/shaders/line.frag
+	src/shaders/line.vert
 	src/shaders/over.frag
 	src/shaders/star.frag
 	src/shaders/star.vert

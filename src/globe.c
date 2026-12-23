@@ -112,6 +112,14 @@ static const float CHECK_INSIDE_ALTITUDE = 0.002f;
 static const float CHECK_INSIDE_TILT = 70.0f * APP_DEGREES;
 // The air's glow.
 static const float AIR_STRENGTH = 0.95f;
+// The borders' ribbons take the indices of as many as a draw reaches, after their vertices.
+enum {
+	LINE_INDICES_BYTES = ATLAS_DRAW_RIBBONS * ATLAS_RIBBON_INDICES * 2,
+};
+_Static_assert(LINE_VERT_PUSH_REGISTERS * 4 == ATLAS_VERTEX_CONSTANTS, "line.vert takes a mat4 and four vec4");
+_Static_assert(LINE_FRAG_PUSH_REGISTERS * 4 == ATLAS_PIXEL_CONSTANTS, "line.frag takes two vec4");
+_Static_assert(ATLAS_VERTEX_BYTES == 28, "line_layout is of a vec3 and a vec4");
+_Static_assert(LINE_INDICES_BYTES % 4 == 0, "GPU memory is written a word at a time");
 // How much of the clouds is taken away under a field of the forecast shown in full, so the field can be read.
 static const float CLOUDS_LOST_UNDER_FIELD = 0.6f;
 // Greenwich's sidereal time at the start of 2000 January 1, 12:00 UTC, in turns, and how far the stars turn a day.
@@ -128,6 +136,10 @@ static const XsdkVertexElement tile_layout[] = {
 static const XsdkVertexElement star_layout[] = {
 	{ .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 0 },
 	{ .usage = XSDK_USAGE_COLOR, .format = XSDK_VERTEX_FLOAT4, .offset_bytes = STAR_COLOR_OFFSET_BYTES },
+};
+static const XsdkVertexElement line_layout[] = {
+	{ .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 0 },
+	{ .usage = XSDK_USAGE_TEXCOORD, .format = XSDK_VERTEX_FLOAT4, .offset_bytes = 12 },
 };
 static const XsdkVertexElement quad_layout[] = {
 	{ .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT2, .offset_bytes = 0 },
@@ -174,11 +186,14 @@ static bool make_shaders(Globe *globe)
 		load_shader(&globe->bar_pixel, &bar_frag, "bar.frag") &&
 		load_shader(&globe->cloud_pixel, &cloud_frag, "cloud.frag") &&
 		load_shader(&globe->over_pixel, &over_frag, "over.frag") &&
+		load_shader(&globe->line_vertex, &line_vert, "line.vert") &&
+		load_shader(&globe->line_pixel, &line_frag, "line.frag") &&
 		set_layout(&globe->tile_vertex, tile_layout, 3, (const uint32_t[]){ TILE_STRIDE_BYTES, RELIEF_STRIDE_BYTES },
 			"tile.vert") &&
 		set_layout(&globe->atmo_vertex, quad_layout, 1, (const uint32_t[]){ QUAD_STRIDE_BYTES }, "atmo.vert") &&
 		set_layout(&globe->star_vertex, star_layout, 2, (const uint32_t[]){ STAR_STRIDE_BYTES }, "star.vert") &&
-		set_layout(&globe->bar_vertex, quad_layout, 1, (const uint32_t[]){ QUAD_STRIDE_BYTES }, "bar.vert");
+		set_layout(&globe->bar_vertex, quad_layout, 1, (const uint32_t[]){ QUAD_STRIDE_BYTES }, "bar.vert") &&
+		set_layout(&globe->line_vertex, line_layout, 2, (const uint32_t[]){ ATLAS_VERTEX_BYTES }, "line.vert");
 }
 
 static bool make_meshes(Globe *globe)
@@ -215,6 +230,36 @@ static bool make_meshes(Globe *globe)
 	free(indices);
 	free(patch);
 	return got;
+}
+
+// The borders as ribbons, and after them the indices of as many ribbons as a draw takes, in one block of GPU
+// memory. Without them the globe still shows: the reason is logged.
+static void make_borders(Globe *globe)
+{
+	Atlas *const atlas = &globe->atlas;
+	if (!atlas_open(atlas, asset_atlas.bytes, asset_atlas.size_bytes) || atlas->ribbon_count == 0) {
+		app_log("globe: the atlas built in can't be read, so there are no borders and no names");
+		return;
+	}
+	const uint32_t vertices_bytes = atlas->ribbon_count * ATLAS_RIBBON_BYTES;
+	float (*const vertices)[ATLAS_VERTEX_FLOATS] = malloc(vertices_bytes);
+	uint16_t *const indices = malloc(LINE_INDICES_BYTES);
+	globe->line_memory = xsdk_gpu_alloc(vertices_bytes + LINE_INDICES_BYTES);
+	if (vertices && indices && globe->line_memory) {
+		atlas_ribbons(atlas, vertices);
+		atlas_ribbon_indices(indices, ATLAS_DRAW_RIBBONS);
+		write_gpu(globe->line_memory, vertices, vertices_bytes);
+		write_gpu(globe->line_memory + vertices_bytes / 4, indices, LINE_INDICES_BYTES);
+		app_log("globe: the borders are %u ribbons in %u KB, and %u places have names", (unsigned)atlas->ribbon_count,
+			(unsigned)((vertices_bytes + LINE_INDICES_BYTES) / 1024), (unsigned)atlas->place_count);
+	} else {
+		app_log("globe: no memory for the borders' %u ribbons", (unsigned)atlas->ribbon_count);
+		if (globe->line_memory)
+			xsdk_gpu_free(globe->line_memory);
+		globe->line_memory = NULL;
+	}
+	free(indices);
+	free(vertices);
 }
 
 // The textures the tiles are made into, all alike, their memory in a few blocks.
@@ -512,6 +557,7 @@ bool globe_create(Globe *globe, bool with_earth)
 		!make_field_textures(globe) || !make_ramp(globe) || !load_maps(globe) ||
 		!make_cover_texture(&globe->cover, NULL) || !make_noise(globe))
 		return false;
+	make_borders(globe);
 	// Without its buildings, or without Google's tiles, the globe still shows: the reason is logged.
 	if (with_earth)
 		earth_draw_create(&globe->earth);
@@ -843,6 +889,41 @@ static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun, const G
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
 }
 
+// The borders, over the ground, the clouds and the air: lines on a map, which nothing hides but the Earth
+// itself. They lie as high as the land looked at stands, so close to the ground they are on it there.
+static void draw_borders(const Globe *globe, const Camera *camera, const GlobeFrame *frame)
+{
+	const float shown = frame->borders * atlas_borders_shown(camera->clear);
+	if (!globe->line_memory || shown <= 0.0f)
+		return;
+	const Atlas *const atlas = &globe->atlas;
+	float vertex_constants[ATLAS_VERTEX_CONSTANTS];
+	// Under Google's tiles the sphere has other latitudes than a map's.
+	atlas_vertex_constants(camera, globe->earth_drawn, frame->width, frame->height, vertex_constants);
+	xsdk_gpu_set_depth_stencil(&globe->depth_off);
+	xsdk_gpu_set_blend(&globe->blend_cover);
+	xsdk_gpu_set_shaders(&globe->line_vertex, &globe->line_pixel);
+	xsdk_built_shader_set_literals(&line_vert);
+	xsdk_built_shader_set_literals(&line_frag);
+	xsdk_gpu_set_vertex_constants(LINE_VERT_PUSH, vertex_constants, LINE_VERT_PUSH_REGISTERS);
+	const uint32_t indices = xsdk_gpu_address(globe->line_memory) + atlas->ribbon_count * ATLAS_RIBBON_BYTES;
+	// The borders both sides agree on, then the others, fainter.
+	const uint32_t ends[ATLAS_LINE_KINDS] = { atlas->agreed_ribbons, atlas->ribbon_count };
+	uint32_t ribbon = 0;
+	for (uint32_t kind = 0; kind < ATLAS_LINE_KINDS; kind++) {
+		float pixel_constants[ATLAS_PIXEL_CONSTANTS];
+		atlas_pixel_constants(kind, shown, pixel_constants);
+		xsdk_gpu_set_pixel_constants(LINE_FRAG_PUSH, pixel_constants, LINE_FRAG_PUSH_REGISTERS);
+		while (ribbon < ends[kind]) {
+			const uint32_t count = ends[kind] - ribbon < ATLAS_DRAW_RIBBONS ? ends[kind] - ribbon : ATLAS_DRAW_RIBBONS;
+			xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->line_memory) + ribbon * ATLAS_RIBBON_BYTES,
+				count * ATLAS_RIBBON_BYTES);
+			xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, indices, count * ATLAS_RIBBON_INDICES, false);
+			ribbon += count;
+		}
+	}
+}
+
 // The shown field's colours as a bar, where the frame says, for the text beside it to put numbers to.
 static void draw_legend(const Globe *globe, const GlobeFrame *frame)
 {
@@ -1123,6 +1204,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		if (under_clouds)
 			earth_draw(&globe->earth, camera, sun, &look);
 		draw_air(globe, camera, sun, frame);
+		draw_borders(globe, camera, frame);
 		draw_logos(globe, frame);
 		return;
 	}
@@ -1137,6 +1219,8 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		city_draw(&globe->city, camera, sun);
 	if (!frame->plain)
 		draw_air(globe, camera, sun, frame);
+	if (!frame->plain)
+		draw_borders(globe, camera, frame);
 	draw_legend(globe, frame);
 }
 
@@ -1325,10 +1409,15 @@ void globe_destroy(Globe *globe)
 	xsdk_texture_free(&globe->day);
 	for (uint32_t block = 0; block < GLOBE_TILE_BLOCKS; block++)
 		xsdk_gpu_free(globe->tile_memory[block]);
+	if (globe->line_memory)
+		xsdk_gpu_free(globe->line_memory);
+	atlas_close(&globe->atlas);
 	xsdk_gpu_free(globe->relief_memory);
 	xsdk_gpu_free(globe->quad_vertices);
 	xsdk_gpu_free(globe->star_vertices);
 	xsdk_gpu_free(globe->tile_meshes);
+	xsdk_shader_free(&globe->line_pixel);
+	xsdk_shader_free(&globe->line_vertex);
 	xsdk_shader_free(&globe->over_pixel);
 	xsdk_shader_free(&globe->cloud_pixel);
 	xsdk_shader_free(&globe->bar_pixel);

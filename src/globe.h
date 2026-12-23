@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "atlas.h"
 #include "camera.h"
 #include "city_draw.h"
 #include "clouds.h"
@@ -53,6 +54,8 @@ typedef struct {
 	XsdkShader bar_pixel;
 	XsdkShader cloud_pixel;
 	XsdkShader over_pixel;
+	XsdkShader line_vertex;
+	XsdkShader line_pixel;
 	XsdkTexture day;
 	XsdkTexture night;
 	// The clouds: the satellites' map on a cube, the noise that gives them billows, and the frame they are drawn
@@ -108,6 +111,10 @@ typedef struct {
 	// Tiles made into textures since the start, and the seconds that took.
 	uint32_t tiles_taken;
 	double take_seconds;
+	// The borders and the names (atlas.h): the borders as ribbons in GPU memory, with the indices of as many as a
+	// draw takes after them. No memory if the atlas built in could not be read, and then neither shows.
+	Atlas atlas;
+	volatile uint32_t *line_memory;
 	// The buildings, which show once the camera is within a few kilometres of the ground.
 	CityDraw city;
 	// A small copy of the day map, for the app's check of what it drew.
@@ -151,6 +158,8 @@ typedef struct {
 	// Where the field's colours are drawn as a bar, in pixels from the frame's top left: x, y, width and height.
 	// No bar with no width.
 	float legend[4];
+	// How much of the borders shows, 0 to 1: the app's to turn off.
+	float borders;
 	// How much of the clouds shows, 0 to 1: the app's to turn off.
 	float clouds;
 } GlobeFrame;

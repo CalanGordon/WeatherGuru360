@@ -55,7 +55,8 @@ are, the clouds as the weather satellites see them this hour, a layer of the air
 in satellite tiles that sharpen as the camera comes down, to 10 m a pixel, standing up at the land's real
 heights, mountains and valleys, with the buildings of the place and the trees of its woods and parks
 standing on it from a few kilometres up, and over it the forecast for the next 48 hours: temperature, humidity
-or rain. The graphics are the point of it.
+or rain, and the borders between countries with the names of countries, towns, airports and mountains. The
+graphics are the point of it.
 
 **With a Cesium ion access token on the console** (`ion.token` beside the `.xex`, which `mac/push-ion-token.sh`
 copies there from the Keychain) the ground, the buildings and the trees are instead Google's Photorealistic 3D
@@ -128,9 +129,21 @@ meshes. Without the token it is as described above, and both ways are kept worki
   pictures in view are. **What their terms ask** (Cesium ion's Community plan and Google's Map Tiles API
   policies): nothing of Google's is kept on disk, only in memory while it shows; the logos and the names show
   wherever the tiles do; no other map is drawn on or beside them, so a field of the forecast is painted on the
-  globe's own maps and the tiles come back when it is put away; and the token is one person's, for their own
+  globe's own maps and the tiles come back when it is put away; the borders and the names are an overlay of
+  the app's own, which Google's policies for these tiles allow ("You may overlay your own 3D objects", none
+  of it traced from the tiles), so they lie over the tiles, with no name over the logos or over Google's
+  names, Natural Earth credited on a line apart from Google's, and those lines kept when X hides the app's
+  own text; and the token is one person's, for their own
   use, with 1,000 sessions a month. The token, Google's key and the session are never logged, nor any address
   that holds one.
+- `src/atlas.c`: the borders and the names, with no xsdk call in it: the file `tools/atlas.c` makes of Natural
+  Earth's GeoJSON on GitHub's machine, built into the `.xex` (`src/atlas.h` has its format); each piece of a
+  border as a ribbon of four vertices that hold both its ends, which `src/shaders/line.vert` widens across the
+  line in pixels, fades toward the horizon and puts away when past it, and `line.frag` draws light with a
+  dark edge; and the names a view shows, more of them the closer the camera, the weightiest first, none over
+  another nor over the app's text, which `src/main.c` writes with xsdk's text. Under Google's tiles a place has
+  another latitude on the app's sphere, so both take which sphere is drawn. `src/globe.c` holds the ribbons
+  in GPU memory and draws them over the clouds; D-pad down hides them and the names.
 - `src/http.c`: libcurl for every thread that asks the network anything, and a watch of them all: when nothing
   arrives for some seconds though requests wait, it logs so and tries what still works, the server's name, a
   bare connection to it and the router, so the log says where a silence was; each request that fails is
@@ -157,8 +170,10 @@ meshes. Without the token it is as described above, and both ways are kept worki
   the view has a vertex in the frame. The land it draws as the console does too, in frames of its own: each
   patch through `tile.vert` with its relief, from the tiles of heights the build fetches for those frames
   (`preview --wants` says which), and it fails the build if `tile.vert` puts a vertex anywhere but where the
-  land has it. The shaders it takes, `cloud.frag`,
-  `globe.frag`, `atmo.frag`, `over.frag`, `tile.vert`, `city.vert` and `city.frag`, keep to what GLSL and C++
+  land has it. The borders it draws through `line.vert` and `line.frag` with the names over them, and fails
+  the build if a ribbon is anywhere but on its line, on either sphere. The shaders it takes, `cloud.frag`,
+  `globe.frag`, `atmo.frag`, `over.frag`, `tile.vert`, `city.vert`, `city.frag`, `line.vert` and `line.frag`,
+  keep to what GLSL and C++
   both take:
   of swizzles only `.xy`, `.zw`, `.xyz` and `.rgb`, read and never stored to.
 
@@ -173,6 +188,10 @@ The template's toolchain release holds neither glslang nor an HTTPS library, and
   gathered, with curl's headers and Mozilla's certificate roots, in `/opt/xsdk/cache/deps`, which the app's
   `CMakeLists.txt` takes as `APP_DEPS`.
 
+- **The borders and the names**, `atlas.bin`: five of Natural Earth's GeoJSON files at the tag in
+  `build.yml`'s `env`, fetched from GitHub and kept in the Actions cache, made into one file by
+  `tools/atlas.c`, compiled and run there, in `/opt/xsdk/cache/atlas`, which `CMakeLists.txt` takes as
+  `APP_ATLAS`. Nothing of Natural Earth's is in the repository.
 - **The heights of the land the previews show**, a few megabytes of Terrain Tiles fetched from Amazon as the
   app fetches them, and kept in the Actions cache from one build to the next.
 
@@ -240,6 +259,19 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
 - **The coarser tiles are asked for before the tile sets under them.** With the sets first, a view from far
   out asked for six of them at once, 174 KB each, and drew nothing of Google's until they came; in a silence
   that left the plain map up for a minute, which looked like a view that doesn't sharpen.
+- **Memory that fills ratchets the detail down for good, unless the frame decides.** Build 4d06e35's run
+  was sharp for 25 minutes; then its 144 MB were full of meshes of places left behind, a mesh that found no
+  run of units free in one chunk was dropped though as much lay free in pieces, each drop asked for coarser
+  tiles, and the way back waited for half the memory to be free, which a full pool never is: places
+  revisited stayed coarse. Now room is made in one piece (`free_run` in `src/earth_draw.c`), and how much
+  detail is asked for goes by what the frame itself draws, with a check at the end of a run.
+- **The network was fine once stopped requests were given up at 6 s:** that run's 16,648 requests had 12 end in
+  silence, and its 33 prunings forgot 1.1 million tiles without the tree starting again once. 340 tiles and
+  570,000 triangles were the most drawn, at 60 frames a second but for 30 at 0.3 km over a city.
+- **xsdk's text is one font of 10 by 20 pixels:** Latin with its accents, Greek, Cyrillic and the shapes of
+  U+25A0 to U+25FF, a box for anything else, and 4,096 letters a frame at most, past 3,072 of which the CPU
+  may wait for the GPU. So `tools/atlas.c` writes a name in ASCII where the font lacks a letter of it, and
+  40 names are the most in a frame.
 
 ## Where to look in xsdk
 

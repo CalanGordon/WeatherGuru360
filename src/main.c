@@ -4,7 +4,8 @@
 //
 // The left stick flies over the globe and the triggers change height; the right stick tips the view up toward the
 // horizon and turns it, and a click of it brings the view back level. A stops and starts the globe's slow turn, X
-// hides the text, Y takes a screenshot, the D-pad moves the clock (left and right) and puts it back (up). Back ends
+// hides the text, Y takes a screenshot, the D-pad moves the clock (left and right) and puts it back (up), and
+// D-pad down hides the borders and the names of places, and shows them again. Back ends
 // the app, as does the Guide's Xbox Home.
 //
 // Started from xsdk's samples/template and samples/cube (MIT licence, copyright (c) 2026 Mena; LICENSES/xsdk-MIT.txt).
@@ -78,6 +79,11 @@ static const uint32_t SPACE_ARGB = 0xFF000000;
 static const uint32_t TITLE_ARGB = 0xFFFFFFFF;
 static const uint32_t TEXT_ARGB = 0xFFD8E4F0;
 static const uint32_t DIM_ARGB = 0xFF8098B0;
+// A place's name stands over a shadow of itself; and how far the app's text at the top left and the logos at
+// the top right reach across the frame, in pixels, where no name goes.
+static const uint32_t NAME_SHADOW_ARGB = 0xE0000000;
+static const float NAMES_CLEAR_RIGHT = 620.0f;
+static const float NAMES_CLEAR_LOGOS = 300.0f;
 
 // Sticks at rest read a little off centre, so smaller readings count as none.
 static const float STICK_DEAD_ZONE = 8000.0f;
@@ -165,6 +171,11 @@ typedef struct {
 	double clock_offset;
 	float clock_held_seconds;
 	bool hud;
+	// Whether the borders and the names of places show, which D-pad down changes; the frames the borders were
+	// drawn in; and the most names that stood in a frame.
+	bool atlas_on;
+	uint32_t border_frames;
+	uint32_t labels_most;
 	uint16_t buttons_before;
 	float frame_seconds;
 	// The most buildings that stood in view at once, and the most triangles a frame drew of them.
@@ -311,6 +322,8 @@ static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float se
 	const float clouds_step = seconds / FIELD_FADE_SECONDS;
 	app->clouds_amount = app->clouds_on ? fminf(app->clouds_amount + clouds_step, 1.0f)
 		: fmaxf(app->clouds_amount - clouds_step, 0.0f);
+	if (pressed & INPUT_GAMEPAD_DPAD_DOWN)
+		app->atlas_on = !app->atlas_on;
 	if (pressed & INPUT_GAMEPAD_X)
 		app->hud = !app->hud;
 	steer_forecast(app, pressed, buttons, seconds);
@@ -467,6 +480,69 @@ static void draw_forecast_hud(const App *app, time_t utc, int32_t left, int32_t 
 	xsdk_text_draw((int32_t)(place[0] + place[2]) + XSDK_TEXT_CELL_WIDTH * 2, under, 1, TEXT_ARGB, forecast_unit(field));
 }
 
+// Whose Google's tiles in view are, and Cesium's own words: their terms ask for these wherever the tiles show,
+// with the logos at the top right, so they stay when X hides the app's own text. `bottom` is the last line's top.
+static void draw_owners(const App *app, int32_t left, int32_t bottom)
+{
+	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
+	char text[TEXT_LINE_MAX];
+	char owners[OWNERS_MAX];
+	earth_draw_owners(&app->globe.earth, owners, sizeof owners);
+	(void)snprintf(text, sizeof text, "Map data: %s", owners[0] ? owners : "Google");
+	xsdk_text_draw(left, bottom - line * 2, 1, DIM_ARGB, text);
+	char credit[EARTH_CREDIT_MAX];
+	earth_loader_credit(credit);
+	(void)snprintf(text, sizeof text, "Google Photorealistic 3D Tiles, through Cesium ion. %.70s", credit);
+	xsdk_text_draw(left, bottom - line, 1, DIM_ARGB, text);
+	// What isn't Google's is named apart from what is, as their terms ask.
+	xsdk_text_draw(left, bottom, 1, DIM_ARGB, app->atlas_on ?
+		"Clouds: NOAA nowCOAST.   Time: Open-Meteo.   Borders and names: Natural Earth." :
+		"Clouds: NOAA nowCOAST.   Time: Open-Meteo.");
+}
+
+// The names of the places in view (atlas.h), each over a shadow of itself so it reads over snow as over sea. None
+// goes over the app's own text, nor over the logos and the names Google's terms ask for.
+static void draw_names(App *app)
+{
+	const Globe *const globe = &app->globe;
+	if (globe->atlas.place_count == 0)
+		return;
+	const float width = (float)app->width;
+	const float height = (float)app->height;
+	const float left = floorf(width / 20.0f);
+	const float top = floorf(height / 18.0f);
+	const float line = (float)XSDK_TEXT_CELL_HEIGHT;
+	// The lines at the top left, longer down with the forecast's; the frame rate and the logos at the top right;
+	// and the lines at the bottom, of which Google's stay when the others are hidden.
+	const AtlasBox text_taken[] = {
+		{ 0.0f, 0.0f, left + NAMES_CLEAR_RIGHT, top + line * (app->field_drawn >= 0 ? 15.0f : 9.0f) },
+		{ width - left - NAMES_CLEAR_LOGOS, 0.0f, width, top + line * 4.5f },
+		{ 0.0f, height - top - line * 7.5f, width, height },
+	};
+	const AtlasBox owners_taken[] = {
+		{ width - left - NAMES_CLEAR_LOGOS, 0.0f, width, top + line * 4.5f },
+		{ 0.0f, height - top - line * 3.5f, width, height },
+	};
+	const AtlasView view = {
+		.width = width,
+		.height = height,
+		.cell_width = (float)XSDK_TEXT_CELL_WIDTH,
+		.cell_height = line,
+		// Under Google's tiles the sphere has other latitudes than a map's.
+		.squashed = globe->earth_drawn,
+		.taken = app->hud ? text_taken : owners_taken,
+		.taken_count = app->hud ? 3 : globe->earth_drawn ? 2 : 0,
+	};
+	static AtlasLabel labels[ATLAS_LABELS_MAX];
+	const uint32_t count = atlas_labels(&globe->atlas, &app->camera, &view, labels, ATLAS_LABELS_MAX);
+	for (uint32_t i = 0; i < count; i++) {
+		xsdk_text_draw(labels[i].x + 1, labels[i].y + 1, 1, NAME_SHADOW_ARGB, labels[i].text);
+		xsdk_text_draw(labels[i].x, labels[i].y, 1, atlas_label_argb(labels[i].kind), labels[i].text);
+	}
+	if (count > app->labels_most)
+		app->labels_most = count;
+}
+
 static void draw_hud(const App *app, time_t utc)
 {
 	// Inside the part of the picture every television shows.
@@ -562,25 +638,17 @@ static void draw_hud(const App *app, time_t utc)
 	xsdk_text_draw(left, bottom - line * 9 / 2, 1, DIM_ARGB,
 		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: turn   B: clouds   X: text");
 	xsdk_text_draw(left, bottom - line * 7 / 2, 1, DIM_ARGB,
-		"LB/RB: forecast   Start: play 48 hours   D-pad: clock (up: now)   Y: screenshot   Back: exit");
+		"LB/RB: forecast   Start: play 48 hours   D-pad: clock (up: now, down: names)   Y: screenshot   Back: exit");
 	if (globe->earth_drawn) {
-		// Google's terms and Cesium's ask for these wherever the tiles show, with the logos at the top right:
-		// whose the pictures in view are, and Cesium's own words. Nothing of another map is on the screen.
-		char owners[OWNERS_MAX];
-		earth_draw_owners(&globe->earth, owners, sizeof owners);
-		(void)snprintf(text, sizeof text, "Map data: %s", owners[0] ? owners : "Google");
-		xsdk_text_draw(left, bottom - line * 2, 1, DIM_ARGB, text);
-		char credit[EARTH_CREDIT_MAX];
-		earth_loader_credit(credit);
-		(void)snprintf(text, sizeof text, "Google Photorealistic 3D Tiles, through Cesium ion. %.70s", credit);
-		xsdk_text_draw(left, bottom - line, 1, DIM_ARGB, text);
-		xsdk_text_draw(left, bottom, 1, DIM_ARGB, "Clouds: NOAA nowCOAST.   Time: Open-Meteo.");
+		draw_owners(app, left, bottom);
 		return;
 	}
 	// OpenFreeMap asks for these words wherever its tiles show.
 	if (globe->city.shown > 0.0f)
 		xsdk_text_draw(left, bottom - line * 6, 1, DIM_ARGB,
 			"Buildings: OpenFreeMap \xC2\xA9 OpenMapTiles Data from OpenStreetMap");
+	if (app->atlas_on)
+		xsdk_text_draw(left, bottom - line * 5 / 2, 1, DIM_ARGB, "Borders and names: Natural Earth.");
 	// EOX's licence asks for these words; with Google's tiles on the way, none of EOX's are fetched or shown.
 	if (!app->with_earth)
 		xsdk_text_draw(left, bottom - line * 3 / 2, 1, DIM_ARGB,
@@ -831,6 +899,7 @@ static void run(App *app)
 			.field = checking ? -1 : app->field_drawn,
 			.field_amount = app->field_amount,
 			.clouds = app->clouds_amount,
+			.borders = app->atlas_on && !checking ? 1.0f : 0.0f,
 		};
 		if (app->hud && !checking)
 			legend_place(app, globe_frame.legend);
@@ -897,8 +966,18 @@ static void run(App *app)
 			status_at = now;
 			status_frames = 0;
 		}
-		if (app->hud && !checking)
-			draw_hud(app, utc);
+		if (!checking) {
+			if (globe_frame.borders * atlas_borders_shown(app->camera.clear) > 0.0f && app->globe.line_memory)
+				app->border_frames++;
+			if (app->atlas_on)
+				draw_names(app);
+			// Google's terms ask for the tiles' owners wherever the tiles show, so X doesn't hide those.
+			if (app->hud)
+				draw_hud(app, utc);
+			else if (app->globe.earth_drawn)
+				draw_owners(app, (int32_t)(app->width / 20),
+					(int32_t)app->height - (int32_t)(app->height / 18) - (int32_t)XSDK_TEXT_CELL_HEIGHT);
+		}
 		// The resolve copies eDRAM into the front buffer, then clears eDRAM for the next frame.
 		xsdk_gpu_resolve(address, app->width, app->height, SPACE_ARGB);
 		if (frame == CHECK_FRAME)
@@ -1023,6 +1102,7 @@ int main(void)
 	static App app;
 	app.with_earth = with_earth;
 	app.hud = true;
+	app.atlas_on = true;
 	// The globe stays where it is put: it turns by itself only once A says so, and then after the sticks have been
 	// let go for a while.
 	app.turning = false;
@@ -1067,6 +1147,11 @@ int main(void)
 		app_check("app: satellite tiles reached the globe as textures", app.globe.tiles_taken > 0);
 		app_check("app: every patch of ground in view came to show its own tile", app.sharp_frames > 0);
 	}
+	app_log("app: the borders, %u ribbons, were drawn in %u frames, and of %u places with names %u stood in a frame "
+		"at the most", (unsigned)app.globe.atlas.ribbon_count, (unsigned)app.border_frames,
+		(unsigned)app.globe.atlas.place_count, (unsigned)app.labels_most);
+	app_check("app: the atlas built in was read, its borders were drawn and names of places stood on the screen",
+		app.globe.atlas.ribbon_count > 10000 && app.border_frames > 0 && app.labels_most > 0);
 	TerrainLoaderCounts land;
 	terrain_loader_counts(&land);
 	app_log("app: of the land's heights, %u tiles from the cache, %u from the network in %u KB, %u failed, %u held at "
