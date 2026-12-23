@@ -21,5 +21,7 @@ extern const Asset asset_land;
 extern const Asset asset_ca_roots;
 // The borders and the names, as the build makes them of Natural Earth's files (src/atlas.h, tools/atlas.c).
 extern const Asset asset_atlas;
+// The car, as the build makes it of Khronos's sample model (src/car.h, tools/car.c).
+extern const Asset asset_car;
 
 #endif

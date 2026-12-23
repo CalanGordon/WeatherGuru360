@@ -19,10 +19,14 @@ if(NOT APP_DEPS_LIBRARIES)
 	message(FATAL_ERROR "APP_DEPS (\"${APP_DEPS}\") holds no libraries in lib/")
 endif()
 
-# The workflow's "borders and names" step makes this of Natural Earth's files (tools/atlas.c, src/atlas.h).
-set(APP_ATLAS "" CACHE PATH "The folder of atlas.bin, the borders and the names")
+# The workflow's "borders and names" step makes atlas.bin of Natural Earth's files (tools/atlas.c, src/atlas.h),
+# and its "car" step car.bin of Khronos's sample model (tools/car.c, src/car.h), in the same folder.
+set(APP_ATLAS "" CACHE PATH "The folder of atlas.bin, the borders and the names, and of car.bin, the car")
 if(NOT EXISTS "${APP_ATLAS}/atlas.bin")
 	message(FATAL_ERROR "APP_ATLAS (\"${APP_ATLAS}\") must hold atlas.bin, which tools/atlas.c makes")
+endif()
+if(NOT EXISTS "${APP_ATLAS}/car.bin")
+	message(FATAL_ERROR "APP_ATLAS (\"${APP_ATLAS}\") must hold car.bin, which tools/car.c makes")
 endif()
 
 add_executable(app
@@ -30,6 +34,8 @@ add_executable(app
 	src/assets.c
 	src/atlas.c
 	src/camera.c
+	src/car.c
+	src/car_draw.c
 	src/city.c
 	src/city_draw.c
 	src/city_loader.c
@@ -68,11 +74,11 @@ target_link_libraries(app PRIVATE ${APP_DEPS_LIBRARIES})
 
 # stb's code isn't this app's, and warns under -Wall -Wextra; the last option wins.
 set_source_files_properties(src/stb_impl.c PROPERTIES COMPILE_OPTIONS "-w")
-# The maps, the certificate roots and the atlas are built into the .xex with #embed (src/assets.c).
+# The maps, the certificate roots, the atlas and the car are built into the .xex with #embed (src/assets.c).
 set_source_files_properties(src/assets.c PROPERTIES
 	COMPILE_OPTIONS "--embed-dir=${APP_DEPS}/share;--embed-dir=${APP_ATLAS}"
 	OBJECT_DEPENDS
-		"${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_day.jpg;${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_night.jpg;${APP_DEPS}/share/cacert.pem;${APP_ATLAS}/atlas.bin")
+		"${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_day.jpg;${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_night.jpg;${APP_DEPS}/share/cacert.pem;${APP_ATLAS}/atlas.bin;${APP_ATLAS}/car.bin")
 
 # GLSL goes through glslang and xost's compiler into app_shaders.h (src/globe.c). The workflow builds glslang, which
 # the toolchain release doesn't hold, and puts it where xsdk looks for it.
@@ -81,6 +87,8 @@ xsdk_add_shaders(app
 	src/shaders/atmo.vert
 	src/shaders/bar.frag
 	src/shaders/bar.vert
+	src/shaders/car.frag
+	src/shaders/car.vert
 	src/shaders/city.frag
 	src/shaders/city.vert
 	src/shaders/cloud.frag

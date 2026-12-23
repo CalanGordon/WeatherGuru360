@@ -37,6 +37,9 @@ env:
   # Natural Earth's borders and names, which tools/atlas.c makes into the file the app has built in: one tag of
   # github.com/nvkelso/natural-earth-vector.
   NATURAL_EARTH_TAG: v5.1.2
+  # The car the app has built in, which tools/car.c makes of Khronos's sample model "Car Concept": one commit
+  # of github.com/KhronosGroup/glTF-Sample-Assets.
+  CAR_MODEL_SHA: 7d4ba189827916452eeadc82d4b712dbc6280a6f
 
 jobs:
   build:
@@ -221,6 +224,34 @@ jobs:
           cc -std=gnu17 -O2 -Wall -Wextra -Werror tools/atlas.c src/json.c -lm -o "$RUNNER_TEMP/atlas"
           "$RUNNER_TEMP/atlas" "$RUNNER_TEMP/natural-earth" "$XSDK_HOME/cache/atlas/atlas.bin"
           echo "atlas.bin: $(stat -c %s "$XSDK_HOME/cache/atlas/atlas.bin") bytes"
+
+      - name: Look for the car's model in the cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/car-model
+          key: car-model-${{ env.CAR_MODEL_SHA }}
+
+      - name: Make the car
+        run: |
+          # Khronos's sample model "Car Concept" (Eric Chadwick, Darmstadt Graphics Group GmbH, CC BY 4.0), at one
+          # commit of github.com/KhronosGroup/glTF-Sample-Assets and kept in the cache from a build to the next,
+          # made into the one file the app has built in (tools/car.c, src/car.h). Of its pictures only those the
+          # tool reads are fetched: none is a logo, which the model's licence leaves out.
+          set -euo pipefail
+          from="https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/$CAR_MODEL_SHA/Models/CarConcept/glTF"
+          mkdir -p "$RUNNER_TEMP/car-model" "$XSDK_HOME/cache/atlas"
+          for name in CarConcept.gltf CarConcept.data.bin Occlusion.png Dot_C.png Tireside_C.png Mechanical_ORM.png; do
+            file="$RUNNER_TEMP/car-model/$name"
+            if [ ! -s "$file" ]; then
+              curl -sSfL --retry 3 --max-time 300 -o "$file.part" "$from/$name"
+              mv "$file.part" "$file"
+            fi
+          done
+          cc -std=gnu17 -O2 -w -Ithird_party/stb -c src/stb_impl.c -o "$RUNNER_TEMP/car_stb.o"
+          cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tools/car.c src/json.c \
+            "$RUNNER_TEMP/car_stb.o" -lm -o "$RUNNER_TEMP/car"
+          "$RUNNER_TEMP/car" "$RUNNER_TEMP/car-model" "$XSDK_HOME/cache/atlas/car.bin"
+          echo "car.bin: $(stat -c %s "$XSDK_HOME/cache/atlas/car.bin") bytes"
 
       - name: Test what runs anywhere
         env:

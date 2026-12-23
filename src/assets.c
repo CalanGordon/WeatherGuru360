@@ -22,8 +22,13 @@ static const unsigned char atlas[] = {
 #embed <atlas.bin>
 };
 
+static const unsigned char car[] = {
+#embed <car.bin>
+};
+
 const Asset asset_earth_day = { earth_day, sizeof earth_day };
 const Asset asset_earth_night = { earth_night, sizeof earth_night };
 const Asset asset_land = { land, sizeof land };
 const Asset asset_ca_roots = { ca_roots, sizeof ca_roots };
 const Asset asset_atlas = { atlas, sizeof atlas };
+const Asset asset_car = { car, sizeof car };
