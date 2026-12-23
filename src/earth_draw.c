@@ -38,6 +38,12 @@ enum {
 	ARRIVAL_WAIT_FRAMES = 30,
 	RETRY_FRAMES = 240,
 	GONE_FRAMES = 0x40000000,
+	// A tree three quarters full forgets, every so many frames, the tile sets no view has gone under for the
+	// first of these; one that is full, those of the second, before it would start again.
+	PRUNE_EVERY_FRAMES = 300,
+	PRUNE_IDLE_FRAMES = 900,
+	PRUNE_FULL_IDLE_FRAMES = 120,
+	PRUNES_LOGGED = 30,
 	// xsdk draws at most 65,535 indices a call; this many are whole triangles and whole words.
 	DRAW_INDICES_MOST = 65532,
 };
@@ -45,13 +51,17 @@ enum {
 static const float TAKE_BUDGET_MS = 4.0f;
 // How many pixels a tile may be wrong by before the tiles under it are wanted, and the most that goes up to while
 // the view asks for more than can be held. Google's tiles have about fourteen texels to the length they are wrong
-// by, so at sixteen pixels a texel of a tile's picture is about a pixel of the screen.
-static const float ERROR_BASE = 16.0f;
+// by, so at sixteen pixels a texel of a tile's picture is about a pixel of the screen. But a city's towers at
+// sixteen are spikes and slabs, which the console's first run from low down showed, and it drew 50 tiles of the
+// 320 it could: at eight they are a level finer, with four times the tiles.
+static const float ERROR_BASE = 8.0f;
 static const float ERROR_MOST = 128.0f;
 // In Earth radii: a tile wider than the first is of a whole region and stays held, and one wider than the second
 // is too coarse to stand the camera on.
 static const float PIN_RADIUS = 0.05f;
 static const float STAND_RADIUS = 0.001f;
+// What a mesh has for its tile once the tree has forgotten the tile, until the mesh's memory is free.
+static const uint32_t FORGOTTEN = 0xFFFFFFFEu;
 
 static const XsdkVertexElement layout[] = {
 	{ .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 0 },
@@ -100,7 +110,9 @@ void earth_draw_create(EarthDraw *earth)
 	}
 	earth->held = calloc(EARTH_HELD_MAX, sizeof *earth->held);
 	earth->unit_taken = calloc((size_t)EARTH_CHUNKS_MAX * CHUNK_UNITS, 1);
-	if (!earth->held || !earth->unit_taken || !earth_tree_create(&earth->tree, EARTH_NODES_MAX, EARTH_NAMES_BYTES)) {
+	earth->remap = malloc((size_t)EARTH_NODES_MAX * sizeof *earth->remap);
+	if (!earth->held || !earth->unit_taken || !earth->remap ||
+		!earth_tree_create(&earth->tree, EARTH_NODES_MAX, EARTH_NAMES_BYTES)) {
 		app_log("earth: no memory for the tree of tiles, so there are none");
 		return;
 	}
@@ -170,6 +182,7 @@ void earth_draw_destroy(EarthDraw *earth)
 		earth_tree_free(&earth->root);
 	free(earth->held);
 	free(earth->unit_taken);
+	free(earth->remap);
 	memset(earth, 0, sizeof *earth);
 }
 
@@ -259,6 +272,47 @@ static void start_tree(EarthDraw *earth)
 	earth->generation++;
 	if (earth->has_root && !earth_tree_graft(&earth->tree, EARTH_NONE, &earth->root))
 		app_log("earth: the first tile set has %u tiles, more than the tree holds", (unsigned)earth->root.count);
+}
+
+// Forgets the tile sets no view has gone under for so many frames, and the meshes under them, so the tree has
+// room again without starting anew. What is on its way for a tile that stays is told where the tile is now; the
+// rest is known by the tree's number and dropped. False if nothing went.
+static bool prune_tree(EarthDraw *earth, uint32_t idle)
+{
+	const uint32_t before = earth->tree.count;
+	earth->prune_frame = earth->frame;
+	const uint32_t gone = earth->remap ? earth_tree_prune(&earth->tree, earth->frame, idle, earth->remap) : 0;
+	if (gone == 0)
+		return false;
+	for (uint32_t i = 0; i < EARTH_HELD_MAX; i++) {
+		EarthHeld *const held = &earth->held[i];
+		// Neither a place with no mesh nor one whose tile went before.
+		if (held->node >= before)
+			continue;
+		held->node = earth->remap[held->node];
+		if (held->node != EARTH_NONE)
+			continue;
+		// Its tile is forgotten: the mesh goes as one given up does, with no tile to tell.
+		held->node = FORGOTTEN;
+		if (!held->dying) {
+			held->dying = true;
+			held->dying_frame = earth->frame;
+		}
+	}
+	const uint32_t generation = earth->generation++;
+	earth_loader_moved(earth->remap, before, generation, earth->generation);
+	EarthLoaded *const arrived = &earth->arrived;
+	if (earth->arrival_waits && arrived->kind != EARTH_LOADED_ROOT && arrived->generation == generation &&
+		arrived->node < before && earth->remap[arrived->node] != EARTH_NONE) {
+		arrived->node = earth->remap[arrived->node];
+		arrived->generation = earth->generation;
+	}
+	earth->prunes++;
+	earth->pruned += gone;
+	if (earth->prunes <= PRUNES_LOGGED)
+		app_log("earth: the tree of tiles neared full at %u tiles, and forgot the %u under tile sets no view had gone "
+			"under for %u frames", (unsigned)before, (unsigned)gone, (unsigned)idle);
+	return true;
 }
 
 // Copies words into GPU memory with volatile 32-bit stores (xsdk:docs/PITFALLS.md, "Plain stores to GPU memory").
@@ -432,7 +486,11 @@ static bool take_arrival(EarthDraw *earth)
 		fail_node(earth, node, loaded->gone ? GONE_FRAMES : RETRY_FRAMES);
 	} else if (loaded->kind == EARTH_LOADED_SET) {
 		if (earth_tree_graft(&earth->tree, node, &loaded->set)) {
+			earth->tree.nodes[node].seen_frame = earth->frame;
 			earth->sets_taken++;
+		} else if (earth->tree.full && prune_tree(earth, PRUNE_FULL_IDLE_FRAMES)) {
+			// With room made, the set is taken the next frame, under its tile where that is now.
+			return false;
 		} else if (earth->tree.full) {
 			earth->restarts++;
 			app_log("earth: the tree of tiles is full at %u tiles and %u bytes of names, and starts again from its "
@@ -468,6 +526,11 @@ void earth_draw_prepare(EarthDraw *earth, const Camera *camera, uint32_t frame, 
 		return;
 	earth->frame = frame;
 	bury(earth);
+	const EarthTree *const tree = &earth->tree;
+	const bool nearly_full = tree->count > tree->nodes_max / 4 * 3 || tree->names_bytes > tree->names_max / 4 * 3 ||
+		(tree->grafts_max > 0 && tree->graft_count > tree->grafts_max / 4 * 3);
+	if (nearly_full && frame - earth->prune_frame >= PRUNE_EVERY_FRAMES)
+		(void)prune_tree(earth, PRUNE_IDLE_FRAMES);
 	const double start = seconds_now();
 	for (uint32_t taken = 0; taken < TAKES_A_FRAME; taken++) {
 		if (!earth->arrival_waits) {

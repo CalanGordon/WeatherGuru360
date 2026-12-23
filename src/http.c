@@ -14,7 +14,8 @@
 #include "threads.h"
 #include "xsdk/net.h"
 
-static const char USER_AGENT[] = "WeatherGuru360/0.5 (Xbox 360 homebrew; libcurl)";
+// Google sends a tile set gzipped only to a client whose name says gzip, besides the header that asks for it.
+static const char USER_AGENT[] = "WeatherGuru360/0.6 (Xbox 360 homebrew; libcurl; gzip)";
 
 enum {
 	CONNECT_TIMEOUT_MS = 15000,
@@ -23,7 +24,7 @@ enum {
 	// connections that never were made and transfers that stopped part of the way, for a minute on end, and each
 	// one held its thread for 15 to 30 s before it was tried again.
 	QUICK_CONNECT_TIMEOUT_MS = 8000,
-	QUICK_STALL_SECONDS = 8,
+	QUICK_STALL_SECONDS = 6,
 	// XAM's sockets start with 16 KB buffers, which hold a download to about 0.6 MB/s; one socket takes up to 255 KB
 	// (xsdk:docs/GUIDE.md, "Downloading").
 	RECEIVE_BUFFER_BYTES = 255 * 1024,
@@ -48,6 +49,11 @@ enum {
 	LINK_EVERY_MS = 1000,
 	FAILURES_LOGGED = 40,
 	QUIETS_LOGGED = 12,
+	// A request whose thread has had no turn of libcurl's for this long is held up, in a call that doesn't come
+	// back or off its core; so many are logged, and how the requests have gone is, every so many seconds.
+	HELD_UP_MS = 4000,
+	HELD_UP_LOGGED = 12,
+	TALLY_EVERY_S = 60,
 	LOOKS_A_QUIET = 6,
 	LINK_CHANGES_LOGGED = 20,
 };
@@ -60,10 +66,17 @@ const XsdkNetworkLimits xsdk_network_limits = {
 	.send_kb = 16,
 };
 
-// One request, for its callbacks: where its answer goes and when it last heard anything.
+// One request, for its callbacks: where its answer goes, when it began and last heard anything, when libcurl
+// last had a turn at it, which of the handles it is on, and whether it is one to give up as soon as it stalls
+// and was.
 typedef struct {
 	HttpAnswer *answer;
 	double heard_at;
+	double began_at;
+	double ran_at;
+	uint32_t handle;
+	bool quick;
+	bool stalled;
 } Transfer;
 
 // A bare connection: what curl made of it, and how long the name and the whole took.
@@ -83,6 +96,11 @@ static pthread_mutex_t watch_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
 	CURL *curl;
 	bool small_buffer;
+	// Of the request it is on now, 0 for none: when it began, when libcurl last had a turn, and whether the
+	// watch has said it is held up.
+	double began_at;
+	double ran_at;
+	bool held_up;
 } handles[HANDLES_MAX];
 static uint32_t handles_opened;
 static uint32_t waiting;
@@ -94,6 +112,7 @@ static HttpWatch seen;
 // Whether the router answered the watch's first look: if it didn't, its silence later says nothing.
 static bool router_known;
 static uint32_t failures_logged;
+static uint32_t held_ups;
 static pthread_t watch_thread;
 static bool watch_started;
 static volatile bool watch_done;
@@ -266,15 +285,41 @@ static size_t on_header(char *data, size_t size, size_t count, void *context)
 	return length;
 }
 
-// A transfer ends as soon as the app is stopping.
+// A transfer ends as soon as the app is stopping, and one to give up quickly as soon as nothing has arrived for
+// some seconds: libcurl's own count of a stall is of the speed over five seconds, which gave a transfer up 14 s
+// or more after its last byte, and while one hung every other waited with it.
 static int on_progress(void *context, curl_off_t download_total, curl_off_t download_now, curl_off_t upload_total,
 	curl_off_t upload_now)
 {
-	(void)context;
 	(void)download_total;
 	(void)download_now;
 	(void)upload_total;
 	(void)upload_now;
+	Transfer *const transfer = context;
+	// The watch's own connections have no request to keep.
+	if (!transfer)
+		return stopping;
+	const double now = seconds_now();
+	if (now - transfer->ran_at >= 0.25) {
+		const double ran_at = transfer->ran_at;
+		transfer->ran_at = now;
+		bool was_held_up = false;
+		pthread_mutex_lock(&watch_lock);
+		if (transfer->handle < HANDLES_MAX) {
+			was_held_up = handles[transfer->handle].held_up;
+			handles[transfer->handle].held_up = false;
+			handles[transfer->handle].ran_at = now;
+		}
+		pthread_mutex_unlock(&watch_lock);
+		if (was_held_up)
+			app_log("http: %.1f s in, a request %.1f s old has libcurl's turn again, %.1f s after its last",
+				now - started_at, now - transfer->began_at, now - ran_at);
+	}
+	const double last = transfer->heard_at > transfer->began_at ? transfer->heard_at : transfer->began_at;
+	if (transfer->quick && now - last > (double)QUICK_STALL_SECONDS) {
+		transfer->stalled = true;
+		return 1;
+	}
 	return stopping;
 }
 
@@ -352,7 +397,7 @@ static bool fetch(CURL *curl, const char *url, uint32_t timeout_seconds, bool qu
 {
 	memset(answer, 0, sizeof *answer);
 	answer->date = -1;
-	Transfer transfer = { .answer = answer };
+	Transfer transfer = { .answer = answer, .handle = HANDLES_MAX, .quick = quick };
 	// A reset keeps the handle's open connections.
 	curl_easy_reset(curl);
 	const struct curl_blob roots = {
@@ -361,11 +406,19 @@ static bool fetch(CURL *curl, const char *url, uint32_t timeout_seconds, bool qu
 		.flags = CURL_BLOB_NOCOPY,
 	};
 	const double start = seconds_now();
+	transfer.began_at = start;
+	transfer.ran_at = start;
 	bool small_buffer = false;
 	pthread_mutex_lock(&watch_lock);
-	for (uint32_t i = 0; i < HANDLES_MAX; i++)
-		if (handles[i].curl == curl)
-			small_buffer = handles[i].small_buffer;
+	for (uint32_t i = 0; i < HANDLES_MAX; i++) {
+		if (handles[i].curl != curl)
+			continue;
+		small_buffer = handles[i].small_buffer;
+		handles[i].began_at = start;
+		handles[i].ran_at = start;
+		handles[i].held_up = false;
+		transfer.handle = i;
+	}
 	if (++waiting == 2)
 		waiting_since = start;
 	waited_at = start;
@@ -379,6 +432,7 @@ static bool fetch(CURL *curl, const char *url, uint32_t timeout_seconds, bool qu
 	curl_easy_setopt(curl, CURLOPT_HEADERDATA, &transfer);
 	curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 	curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, on_progress);
+	curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &transfer);
 	curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, on_socket);
 	curl_easy_setopt(curl, CURLOPT_SOCKOPTDATA, (void *)(uintptr_t)(small_buffer ? 0 : RECEIVE_BUFFER_BYTES));
 	curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, answer->error);
@@ -392,6 +446,8 @@ static bool fetch(CURL *curl, const char *url, uint32_t timeout_seconds, bool qu
 	const double end = seconds_now();
 	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &answer->http_status);
 	curl_easy_getinfo(curl, CURLINFO_TOTAL_TIME, &answer->seconds);
+	if (transfer.stalled)
+		(void)snprintf(answer->error, sizeof answer->error, "nothing arrived for %d s", (int)QUICK_STALL_SECONDS);
 	if (code != CURLE_OK && !answer->error[0])
 		(void)snprintf(answer->error, sizeof answer->error, "%s", curl_easy_strerror(code));
 	if (code == CURLE_OK && answer->http_status != 200)
@@ -402,7 +458,9 @@ static bool fetch(CURL *curl, const char *url, uint32_t timeout_seconds, bool qu
 	waited_at = end;
 	const uint32_t others = waiting;
 	seen.requests[small_buffer]++;
-	seen.silent[small_buffer] += code == CURLE_OPERATION_TIMEDOUT;
+	seen.silent[small_buffer] += code == CURLE_OPERATION_TIMEDOUT || transfer.stalled;
+	if (transfer.handle < HANDLES_MAX)
+		handles[transfer.handle].began_at = 0.0;
 	const bool log_it = code != CURLE_OK && !stopping && failures_logged < FAILURES_LOGGED;
 	failures_logged += log_it;
 	pthread_mutex_unlock(&watch_lock);
@@ -421,11 +479,11 @@ bool http_fetch_quick(CURL *curl, const char *url, uint32_t timeout_seconds, Htt
 	return fetch(curl, url, timeout_seconds, true, answer, NULL);
 }
 
-bool http_fetch_packed(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer)
+static bool fetch_packed(CURL *curl, const char *url, uint32_t timeout_seconds, bool quick, HttpAnswer *answer)
 {
 	// libcurl is built without zlib, so the header is this app's own and so is the unpacking.
 	struct curl_slist *const headers = curl_slist_append(NULL, "Accept-Encoding: gzip");
-	const bool fetched = fetch(curl, url, timeout_seconds, false, answer, headers);
+	const bool fetched = fetch(curl, url, timeout_seconds, quick, answer, headers);
 	curl_slist_free_all(headers);
 	if (!fetched || !gzip_is(answer->bytes, answer->size_bytes))
 		return fetched;
@@ -442,6 +500,16 @@ bool http_fetch_packed(CURL *curl, const char *url, uint32_t timeout_seconds, Ht
 	answer->size_bytes = size_bytes;
 	answer->room_bytes = size_bytes;
 	return true;
+}
+
+bool http_fetch_packed(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer)
+{
+	return fetch_packed(curl, url, timeout_seconds, false, answer);
+}
+
+bool http_fetch_quick_packed(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer)
+{
+	return fetch_packed(curl, url, timeout_seconds, true, answer);
 }
 
 bool http_fetch_as(CURL *curl, const char *url, const char *header, uint32_t timeout_seconds, HttpAnswer *answer)
@@ -543,6 +611,7 @@ static void *watch(void *context)
 	double link_at = seconds_now();
 	uint32_t link_changes = 0;
 	uint32_t looks_this_quiet = 0;
+	double tally_at = seconds_now();
 	while (!stopping) {
 		nanosleep(&tick, NULL);
 		const double now = seconds_now();
@@ -576,10 +645,36 @@ static void *watch(void *context)
 			seen.total_seconds += (float)length;
 			seen.longest_seconds = (float)length > seen.longest_seconds ? (float)length : seen.longest_seconds;
 		}
+		// A request whose thread libcurl hasn't had a turn on: said once for each.
+		double held_up_age = 0.0;
+		double held_up_for = 0.0;
+		for (uint32_t i = 0; i < HANDLES_MAX; i++) {
+			if (!handles[i].curl || handles[i].began_at <= 0.0 || handles[i].held_up ||
+				(now - handles[i].ran_at) * 1000.0 < (double)HELD_UP_MS)
+				continue;
+			handles[i].held_up = true;
+			held_ups++;
+			held_up_age = now - handles[i].began_at;
+			held_up_for = now - handles[i].ran_at;
+		}
+		const bool say_held_up = held_up_for > 0.0 && held_ups <= HELD_UP_LOGGED;
+		const bool tally = now - tally_at >= (double)TALLY_EVERY_S;
+		const HttpWatch so_far = seen;
 		seen.waiting = waits;
 		seen.quiet_seconds = quiet ? (float)(now - quiet_from) : 0.0f;
 		const uint32_t quiets = seen.quiets;
 		pthread_mutex_unlock(&watch_lock);
+		if (say_held_up)
+			app_log("http: %.1f s in, a request %.1f s old has had no turn of libcurl's for %.1f s: its thread is "
+				"kept in one call, or off its core", now - started_at, held_up_age, held_up_for);
+		if (tally) {
+			tally_at = now;
+			app_log("http: %.0f s in, of %u requests %u ended in silence: %u of %u on sockets with a 255 KB buffer "
+				"and %u of %u on those with XAM's 63 KB; it went quiet %u times, %.0f s in all", now - started_at,
+				(unsigned)(so_far.requests[0] + so_far.requests[1]), (unsigned)(so_far.silent[0] + so_far.silent[1]),
+				(unsigned)so_far.silent[0], (unsigned)so_far.requests[0], (unsigned)so_far.silent[1],
+				(unsigned)so_far.requests[1], (unsigned)so_far.quiets, (double)so_far.total_seconds);
+		}
 		if (ends && quiets <= QUIETS_LOGGED)
 			app_log("http: %.1f s in, %s, after %.1f s of nothing", now - started_at,
 				last_heard > quiet_from ? "bytes arrive again" : "the requests have ended", length);

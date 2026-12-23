@@ -2153,6 +2153,101 @@ static void check_earth_view(void)
 	free(json);
 }
 
+// A tree that nears full forgets the tile sets no view has gone under for a while, and closes up over them.
+static void check_earth_prune(void)
+{
+	char *const json = malloc(EARTH_TEST_ROOM);
+	EarthTree set;
+	EarthTree tree;
+	uint32_t remap[64];
+	if (!json || !earth_tree_create(&set, EARTH_SET_NODES_MAX, EARTH_SET_NAMES_BYTES) ||
+		!earth_tree_create(&tree, 64, 8192)) {
+		check("earth: memory for the tests of a tree's pruning", false);
+		free(json);
+		return;
+	}
+	// The first set, 21 tiles; under its tile 2_3_3 a set of 5, one of them a tile set's, with a set of 5 under
+	// that one; and under its tile 2_0_0, taken last, a set of 5 of half the size.
+	bool made = earth_tree_read(&set, json, make_tile_set(json, 2, 4000.0, "2_3_3")) &&
+		earth_tree_graft(&tree, EARTH_NONE, &set);
+	const uint32_t first = tile_named(&tree, "/v1/t/2_3_3.json?part=1");
+	const uint32_t other = tile_named(&tree, "/v1/t/2_0_0.glb");
+	const uint32_t names_before = tree.names_bytes;
+	made = made && first != EARTH_NONE && other != EARTH_NONE &&
+		earth_tree_read(&set, json, make_tile_set(json, 1, 1000.0, "1_1_1")) && earth_tree_graft(&tree, first, &set);
+	const uint32_t inner = tile_named(&tree, "/v1/t/1_1_1.json?part=1");
+	made = made && inner != EARTH_NONE && earth_tree_read(&set, json, make_tile_set(json, 1, 250.0, NULL)) &&
+		earth_tree_graft(&tree, inner, &set);
+	const uint32_t names_gone = tree.names_bytes - names_before;
+	made = made && earth_tree_read(&set, json, make_tile_set(json, 1, 500.0, NULL));
+	if (made) {
+		tree.nodes[other].content = EARTH_CONTENT_TILESET;
+		made = earth_tree_graft(&tree, other, &set);
+	}
+	if (!made || tree.count != 36) {
+		check("earth: four tile sets make a tree of 36 tiles to prune", false);
+		earth_tree_free(&tree);
+		earth_tree_free(&set);
+		free(json);
+		return;
+	}
+	const uint32_t names_all = tree.names_bytes;
+	tree.nodes[first].seen_frame = 100;
+	tree.nodes[inner].seen_frame = 1000;
+	tree.nodes[other].seen_frame = 1000;
+	const uint32_t gone = earth_tree_prune(&tree, 1000, 300, remap);
+	bool moved = gone == 10 && tree.count == 26 && tree.graft_count == 2 && !tree.full &&
+		tree.names_bytes == names_all - names_gone;
+	for (uint32_t i = 0; i < 36; i++)
+		moved = moved && remap[i] == (i < 21 ? i : i < 31 ? EARTH_NONE : i - 10);
+	check("earth: a tile set no view has gone under for a while is forgotten with the set under it, however lately "
+		"that one was seen, and the sets taken after them move down into their room", moved);
+	const EarthNode *const cut = &tree.nodes[first];
+	const EarthNode *const kept = &tree.nodes[other];
+	check("earth: the tile whose set was forgotten waits for its file again, under its own name",
+		cut->state == EARTH_WAITING && cut->child_count == 0 && cut->first_child == EARTH_NONE &&
+		strcmp(earth_uri(&tree, first), "/v1/t/2_3_3.json?part=1") == 0);
+	check("earth: a set that stays is under its tile still, its tiles under each other and under their own names",
+		kept->state == EARTH_HELD && kept->child_count == 1 && kept->first_child == 21 &&
+		tree.nodes[21].child_count == 4 && tree.nodes[21].first_child == 22 && tree.nodes[21].depth == 3 &&
+		fabsf(tree.nodes[21].error * (float)EARTH_RADIUS_M - 50.0f) < 0.01f &&
+		strcmp(earth_uri(&tree, 21), "/v1/t/0_0_0.glb") == 0 && strcmp(earth_uri(&tree, 25), "/v1/t/1_1_1.glb") == 0 &&
+		strcmp(earth_uri(&tree, 22), "/v1/t/1_0_0.glb") == 0);
+
+	const bool again = earth_tree_read(&set, json, make_tile_set(json, 1, 1000.0, "1_1_1")) &&
+		earth_tree_graft(&tree, first, &set) && tree.count == 31 && tree.nodes[first].first_child == 26 &&
+		tree.graft_count == 3;
+	tree.nodes[first].seen_frame = 1000;
+	bool still = again && earth_tree_prune(&tree, 1200, 300, remap) == 0 && tree.count == 31;
+	for (uint32_t i = 0; i < 31; i++)
+		still = still && remap[i] == i;
+	check("earth: a set forgotten is taken again when its file comes again, and nothing goes while every set has "
+		"been seen lately", still);
+
+	// From 5 km up the view wants the sixteen tiles of 1 km, two of which are the sets' tiles. From 20 km, with
+	// the four of 2 km held, it wants nothing finer than those.
+	EarthChosen chosen;
+	EarthView view = view_down(5000.0);
+	earth_select(&tree, &view, 2000, &chosen);
+	const bool marked = tree.nodes[first].seen_frame == 2000 && tree.nodes[other].seen_frame == 2000;
+	hold(&tree, "/v1/t/1_0_0.glb", EARTH_HELD);
+	hold(&tree, "/v1/t/1_1_0.glb", EARTH_HELD);
+	hold(&tree, "/v1/t/1_0_1.glb", EARTH_HELD);
+	hold(&tree, "/v1/t/1_1_1.glb", EARTH_HELD);
+	view = view_down(20000.0);
+	earth_select(&tree, &view, 2500, &chosen);
+	check("earth: a view that goes under a tile set marks it with its frame, and one from too far to want the tiles "
+		"under it leaves the mark as it was",
+		marked && tree.nodes[first].seen_frame == 2000 && tree.nodes[other].seen_frame == 2000);
+	check("earth: so from far off every set but the first is forgotten in time, and not before",
+		earth_tree_prune(&tree, 2900, 900, remap) == 0 && earth_tree_prune(&tree, 2901, 900, remap) == 10 &&
+		tree.count == 21 && tree.graft_count == 1 && tree.nodes[first].state == EARTH_WAITING &&
+		tree.nodes[other].state == EARTH_WAITING && tree.nodes[other].child_count == 0);
+	earth_tree_free(&tree);
+	earth_tree_free(&set);
+	free(json);
+}
+
 static void put_le_u32(uint8_t *bytes, uint32_t value)
 {
 	for (uint32_t i = 0; i < 4; i++)
@@ -2377,6 +2472,7 @@ int main(void)
 	check_json();
 	check_earth_tree();
 	check_earth_view();
+	check_earth_prune();
 	check_earth_mesh();
 	check_dxt();
 	app_log_checks();

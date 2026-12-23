@@ -16,8 +16,8 @@
 
 enum {
 	// The meshes held at once, and the blocks their memory comes in.
-	EARTH_HELD_MAX = 2048,
-	EARTH_CHUNKS_MAX = 12,
+	EARTH_HELD_MAX = 4096,
+	EARTH_CHUNKS_MAX = 18,
 	// Whose the meshes' pictures are: so many names, each so long with its end.
 	EARTH_OWNERS_MAX = 32,
 	EARTH_OWNER_MAX = 64,
@@ -75,6 +75,9 @@ typedef struct {
 	EarthTree root;
 	bool has_root;
 	uint32_t generation;
+	// Where each tile is after the tree forgot some, and the frame it last looked for some to forget.
+	uint32_t *remap;
+	uint32_t prune_frame;
 	EarthHeld *held;
 	uint32_t held_count;
 	// The frame's tiles.
@@ -93,6 +96,8 @@ typedef struct {
 	uint32_t sets_taken;
 	uint32_t dropped;
 	uint32_t evicted;
+	uint32_t prunes;
+	uint32_t pruned;
 	uint32_t restarts;
 	uint32_t units_most;
 	uint32_t held_most;

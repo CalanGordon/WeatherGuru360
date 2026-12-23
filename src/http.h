@@ -52,8 +52,10 @@ bool http_fetch(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswe
 bool http_fetch_packed(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer);
 
 // The same as http_fetch, for a small file from a server that answers at once: a connection that isn't made in
-// 8 s, or a transfer that hears nothing for 8, is given up, so the caller can ask again on a new connection.
+// 8 s, or a transfer that hears nothing for 6, is given up, so the caller can ask again on a new connection.
 bool http_fetch_quick(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer);
+// Both: given up as quickly, and unpacked if the server sent it gzipped.
+bool http_fetch_quick_packed(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer);
 
 // The same as http_fetch, with a header line of the caller's, as "Authorization: Bearer ...". The line is never
 // logged.

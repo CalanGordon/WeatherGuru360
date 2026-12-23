@@ -29,8 +29,9 @@ enum {
 	SESSION_LEAST_S = 600,
 	REFUSALS_BEFORE_NEW = 6,
 	FAILURES_LOGGED = 10,
-	// A picture's side at the most, texels: Google's are 256 or 512.
-	PICTURE_MOST = 512,
+	// A picture's side at the most, texels: Google's are 256 or 512 a side, and 512 by 1,024 for a mesh of a
+	// city from a few kilometres up, which the first builds halved and so showed at half its sharpness.
+	PICTURE_MOST = 1024,
 	URL_MAX = 1536,
 	KEY_MAX = 256,
 	SERVER_MAX = 128,
@@ -245,7 +246,7 @@ static bool open_session(CURL *curl)
 	read_credits(curl, endpoint);
 	free(answer.bytes);
 
-	if (!http_fetch(curl, root_url, FETCH_TIMEOUT_S, &answer)) {
+	if (!http_fetch_packed(curl, root_url, FETCH_TIMEOUT_S, &answer)) {
 		note_trouble("Google's first tile set didn't arrive", answer.error);
 		free(answer.bytes);
 		return false;
@@ -384,7 +385,10 @@ static void load(CURL *curl, const EarthWant *want, EarthLoaded *loaded, char ur
 	char why[EARTH_WHY_MAX] = "its address is too long";
 	HttpAnswer answer = { 0 };
 	const double start = seconds_now();
-	const bool answered = addressed && http_fetch_quick(curl, url, FETCH_TIMEOUT_S, &answer);
+	// A tile set is text, which Google sends gzipped at half its length or less; a mesh is mostly its JPEG.
+	const bool answered = addressed && (want->content == EARTH_CONTENT_TILESET ?
+		http_fetch_quick_packed(curl, url, FETCH_TIMEOUT_S, &answer) :
+		http_fetch_quick(curl, url, FETCH_TIMEOUT_S, &answer));
 	float pictures_s = 0.0f;
 	bool made = false;
 	if (answered && want->content == EARTH_CONTENT_TILESET) {
@@ -521,6 +525,9 @@ static void *work(void *context)
 		pthread_mutex_lock(&lock);
 		fetching[worker].busy = false;
 		busy_count--;
+		// Its tile is where the tree has it now, which may not be where it was when asked for.
+		loaded->node = fetching[worker].node;
+		loaded->generation = fetching[worker].generation;
 		// next_wanted left room for it.
 		done[done_count++] = *loaded;
 		pthread_mutex_unlock(&lock);
@@ -576,6 +583,28 @@ bool earth_loader_stop(void)
 	memset(key, 0, sizeof key);
 	memset(session, 0, sizeof session);
 	return true;
+}
+
+void earth_loader_moved(const uint32_t *remap, uint32_t count, uint32_t generation, uint32_t new_generation)
+{
+	pthread_mutex_lock(&lock);
+	for (uint32_t i = 0; i < WORKERS; i++) {
+		if (!fetching[i].busy || fetching[i].generation != generation || fetching[i].node >= count ||
+			remap[fetching[i].node] == EARTH_NONE)
+			continue;
+		fetching[i].node = remap[fetching[i].node];
+		fetching[i].generation = new_generation;
+	}
+	for (uint32_t i = 0; i < done_count; i++) {
+		if (done[i].kind == EARTH_LOADED_ROOT || done[i].generation != generation || done[i].node >= count ||
+			remap[done[i].node] == EARTH_NONE)
+			continue;
+		done[i].node = remap[done[i].node];
+		done[i].generation = new_generation;
+	}
+	// The list is of the tree as it was: the next frame's takes its place.
+	wanted_count = 0;
+	pthread_mutex_unlock(&lock);
 }
 
 void earth_loader_want(const EarthWant *wants, uint32_t count)

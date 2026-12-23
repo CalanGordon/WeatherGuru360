@@ -559,7 +559,7 @@ static void draw_hud(const App *app, time_t utc)
 
 	const int32_t bottom = (int32_t)app->height - top - line;
 	xsdk_text_draw(left, bottom - line * 9 / 2, 1, DIM_ARGB,
-		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: spin   B: clouds   X: text");
+		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: turn   B: clouds   X: text");
 	xsdk_text_draw(left, bottom - line * 7 / 2, 1, DIM_ARGB,
 		"LB/RB: forecast   Start: play 48 hours   D-pad: clock (up: now)   Y: screenshot   Back: exit");
 	if (globe->earth_drawn) {
@@ -1022,9 +1022,9 @@ int main(void)
 	static App app;
 	app.with_earth = with_earth;
 	app.hud = true;
-	app.turning = true;
-	// Turning from the start, not after a wait as it does once the sticks have been touched.
-	app.idle_seconds = TURN_AFTER_SECONDS * 2.0f;
+	// The globe stays where it is put: it turns by itself only once A says so, and then after the sticks have been
+	// let go for a while.
+	app.turning = false;
 	app.clouds_at = -1.0;
 	app.clouds_on = true;
 	app.clouds_amount = 1.0f;
@@ -1087,10 +1087,11 @@ int main(void)
 			(unsigned)loads.meshes, (unsigned)(loads.network_bytes / 1024), (unsigned)loads.failed,
 			(double)loads.slowest_s, (double)loads.slowest_pictures_s);
 		app_log("app: %u of those meshes and %u tile sets taken, a mesh put on the GPU in %.1f ms at most; %u dropped "
-			"for want of room, %u given up for others, the tree started again %u times; at most %u held in %u MB of "
-			"%u", (unsigned)earth->meshes_taken, (unsigned)earth->sets_taken, (double)earth->slowest_take_ms,
-			(unsigned)earth->dropped, (unsigned)earth->evicted, (unsigned)earth->restarts, (unsigned)earth->held_most,
-			(unsigned)(earth->units_most / 256), (unsigned)(earth->units / 256));
+			"for want of room, %u given up for others; the tree forgot %u tiles out of view in %u goes and started "
+			"again %u times; at most %u held in %u MB of %u", (unsigned)earth->meshes_taken,
+			(unsigned)earth->sets_taken, (double)earth->slowest_take_ms, (unsigned)earth->dropped,
+			(unsigned)earth->evicted, (unsigned)earth->pruned, (unsigned)earth->prunes, (unsigned)earth->restarts,
+			(unsigned)earth->held_most, (unsigned)(earth->units_most / 256), (unsigned)(earth->units / 256));
 		app_log("app: at most %u of Google's tiles drawn in a frame, and %u triangles; the finest of level %u; %u "
 			"frames drew them, %u with every tile as fine as the view asked", (unsigned)earth->tiles_most,
 			(unsigned)earth->triangles_most, (unsigned)earth->finest_most, (unsigned)app.earth_frames,

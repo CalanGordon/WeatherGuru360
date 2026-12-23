@@ -17,7 +17,7 @@ hours, or played through them.
 | Left stick | fly over the globe |
 | Right stick | tip the view up toward the horizon and turn it; click it to look straight down again, north up |
 | Triggers | right goes down toward the ground, left back out to space |
-| A | stop or start the globe's slow turn |
+| A | set the globe turning slowly, or stop it again; it starts still |
 | B | hide or show the clouds |
 | LB and RB | go through the forecast's fields painted over the globe: temperature, humidity, rain, and none |
 | Start | play the forecast's 48 hours, from now, again and again; Start or the D-pad stops it |
@@ -57,9 +57,9 @@ field of the forecast (LB and RB) shows it on the globe's own maps, as Google's 
 tiles; putting the forecast away brings the tiles back. Nothing of Google's is kept on the console's drive.
 `mac/push-ion-token.sh --remove` takes the token off the console, and the app is as it was without it.
 
-Google's tiles are streamed and never kept, so the view is as good as the console's link. On a cable it sharpens
-steadily. On Wi-Fi, a link that drops out leaves the view as it is until it comes back, and the screen says
-meanwhile that the network has been silent.
+Google's tiles are streamed and never kept on disk, so the view sharpens as fast as they arrive: the nearer
+the ground, the more of them. When nothing arrives for some seconds the screen says that the network has been
+silent, and the app gives the requests up and asks again.
 
 Made from [x360-app-template](https://github.com/CalanGordon/x360-app-template), and what follows is the template's
 own account of how it is built and shipped, which holds here too. This app adds two things to the template's build,

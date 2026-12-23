@@ -108,7 +108,8 @@ meshes. Without the token it is as described above, and both ways are kept worki
   chance past that, and they stand only within 1.3 km of the place looked at: a part of trees all further
   off isn't drawn.
 - `src/earth.c`: Google's Photorealistic 3D Tiles, with no xsdk call in it: the tree of tiles as its tile sets
-  (JSON, read by `src/json.c`) arrive and are grafted on, each tile a box, how far wrong it is and a file's
+  (JSON, read by `src/json.c`) arrive and are grafted on, and are forgotten again once no view has gone under
+  them for a while and the tree nears full; each tile a box, how far wrong it is and a file's
   name; which tiles a view draws and which files it wants (a tile's children take its place once all of them
   that show are held, and until then the tile stands in for them); a tile's file, a binary glTF of positions,
   picture coordinates, indices and a JPEG; and Google's metres from the Earth's centre as the app's place,
@@ -212,16 +213,30 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   up. `src/earth_loader.c`'s threads make their first connection one after another.
 - **Google's tiles are light for the console:** 100 tiles of 19,000 triangles drew at 58 frames a second with the
   clouds on, and 500 meshes from far out took 18 MB.
-- **The console's link stops for seconds to minutes at a time, and looks to be Wi-Fi:** its link's bits are 0x21,
-  active with none of a cable's speeds. Build 11ed853's run opened its session in 2 s and then heard nothing
-  from any server from 14 s in to 60: connections never made, transfers stopped part of the way, 16 requests
-  lost; then 91 meshes came in 13 s. From the Mac, with Aurora on screen and nobody known to be at the
-  console, it stopped answering FTP for 140 s and for 10 s within a quarter of an hour, the Mac's router
-  answering all the while. Earlier runs' `Operation too slow` and `Connection timed out` lines were
-  probably the same thing. So when tiles don't come, read
-  the watch's lines first (`http: ... nothing has arrived for ...`), before the code that chooses tiles; and
-  the cure is a cable or a better signal, not the app, which can only say so on screen, give a stopped
-  request up after 8 s and ask again.
+- **Requests to Google go silent together, 12 to 16 s at a time, with the link up; the link looks to be Wi-Fi.**
+  Its bits are 0x21, active with none of a cable's speeds. Build 11ed853's run heard nothing from any server from
+  14 s in to 60. Build 94e9d2c's watch then looked during five such silences in its first two minutes, and each
+  time found Google's name in milliseconds, made a bare connection to it in 0.02 s and had the router's answer
+  in 0.001 s, while six requests heard nothing: tile sets stopped part of the way and new connections never
+  finished TLS. Each silence ended the second the stopped transfers were given up and their connections
+  closed, and after 135 s there were no more in three minutes, 1,700 files. So it isn't the link dropping, and
+  what holds the sockets isn't known: a transfer that has stopped seems to hold the others up until it is
+  closed. libcurl's own count of a stall is of the speed over five seconds, so its 8 s were 14 to 18;
+  `src/http.c` now gives a quick request up itself, 6 s after its last byte. From the Mac, with Aurora on screen,
+  the console also stopped answering FTP for 140 s once and for 10 s once. When tiles don't come, read the
+  watch's lines first (`http: ... nothing has arrived for ...`), before the code that chooses tiles.
+- **Four of a run's first six TLS handshakes never finish,** in every run, and aren't given up at their 8 s
+  either: they end 21 to 30 s later when Google hangs up, about when the clouds' map has been made ready, which
+  takes one thread 17 s. So their threads were not running libcurl; whether kept off their cores or in a call
+  isn't known. The watch now logs a request whose thread libcurl hasn't had a turn on for 4 s.
+- **A tree of 60,000 tiles filled in a minute over a city,** its 10 MB of names first, at 195 bytes a tile, and
+  starting again threw away every mesh on screen: four times in five minutes. The tree is twice the size now
+  and, three quarters full, forgets the tile sets no view has gone under for a while (`earth_tree_prune`).
+- **Sixteen pixels of error is too coarse for a city:** from 1.3 km up its towers were spikes and slabs, with
+  50 tiles drawn of 320 and 12 MB held of 96. Eight is a level finer. The pictures have one level, so finer
+  still would have them shimmer: at eight a picture has two to three texels to a pixel.
+- **Google's pictures are up to 512 by 1,024,** for a mesh of a city from a few kilometres up; halved to fit 512
+  they were half as sharp.
 - **The coarser tiles are asked for before the tile sets under them.** With the sets first, a view from far
   out asked for six of them at once, 174 KB each, and drew nothing of Google's until they came; in a silence
   that left the plain map up for a minute, which looked like a view that doesn't sharpen.

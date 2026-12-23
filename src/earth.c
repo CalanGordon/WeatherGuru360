@@ -64,6 +64,7 @@ void earth_tree_free(EarthTree *tree)
 {
 	free(tree->nodes);
 	free(tree->names);
+	free(tree->grafts);
 	memset(tree, 0, sizeof *tree);
 }
 
@@ -73,6 +74,7 @@ void earth_tree_clear(EarthTree *tree)
 	// The first name is the empty one, which a tile with no file has.
 	tree->names[0] = 0;
 	tree->names_bytes = 1;
+	tree->graft_count = 0;
 	tree->full = false;
 }
 
@@ -212,6 +214,17 @@ bool earth_tree_graft(EarthTree *tree, uint32_t parent, const EarthTree *set)
 		tree->full = true;
 		return false;
 	}
+	if (!tree->grafts) {
+		const uint32_t grafts_max = tree->nodes_max / 2 + 16;
+		tree->grafts = malloc((size_t)grafts_max * sizeof *tree->grafts);
+		if (!tree->grafts)
+			return false;
+		tree->grafts_max = grafts_max;
+	}
+	if (tree->graft_count == tree->grafts_max) {
+		tree->full = true;
+		return false;
+	}
 	const uint32_t base = tree->count;
 	const uint32_t names = tree->names_bytes;
 	const uint32_t depth = parent == EARTH_NONE ? 0 : (uint32_t)tree->nodes[parent].depth + 1;
@@ -227,12 +240,103 @@ bool earth_tree_graft(EarthTree *tree, uint32_t parent, const EarthTree *set)
 	}
 	tree->count += set->count;
 	tree->names_bytes += set->names_bytes;
+	tree->grafts[tree->graft_count++] = (EarthGraft){ .parent = parent, .first_node = base, .first_name = names };
 	if (parent != EARTH_NONE) {
 		tree->nodes[parent].first_child = base;
 		tree->nodes[parent].child_count = 1;
 		tree->nodes[parent].state = EARTH_HELD;
 	}
 	return true;
+}
+
+// The set a tile came in: the last whose tiles start at or before it.
+static uint32_t graft_of(const EarthTree *tree, uint32_t node)
+{
+	uint32_t low = 0;
+	uint32_t high = tree->graft_count;
+	while (high - low > 1) {
+		const uint32_t middle = low + (high - low) / 2;
+		if (tree->grafts[middle].first_node <= node)
+			low = middle;
+		else
+			high = middle;
+	}
+	return low;
+}
+
+uint32_t earth_tree_prune(EarthTree *tree, uint32_t frame, uint32_t idle, uint32_t *remap)
+{
+	const uint32_t count = tree->count;
+	const uint32_t graft_count = tree->graft_count;
+	// Which sets go: one no view has gone under for so long, and every set under one that goes. The tile a set is
+	// the file of is in a set taken before it, so one pass knows.
+	uint32_t going = 0;
+	for (uint32_t i = 0; i < graft_count; i++) {
+		EarthGraft *const graft = &tree->grafts[i];
+		graft->going = 0;
+		if (graft->parent == EARTH_NONE || graft->parent >= count)
+			continue;
+		EarthNode *const parent = &tree->nodes[graft->parent];
+		const bool under = graft->parent >= tree->grafts[0].first_node &&
+			tree->grafts[graft_of(tree, graft->parent)].going != 0;
+		if (!under && frame <= parent->seen_frame + idle)
+			continue;
+		graft->going = 1;
+		going++;
+		if (!under) {
+			parent->first_child = EARTH_NONE;
+			parent->child_count = 0;
+			parent->state = EARTH_WAITING;
+		}
+	}
+	if (going == 0) {
+		for (uint32_t i = 0; i < count; i++)
+			remap[i] = i;
+		return 0;
+	}
+
+	// The sets that stay move down over those that go, in the order they were taken, and their names with them.
+	uint32_t node_at = tree->grafts[0].first_node;
+	uint32_t name_at = tree->grafts[0].first_name;
+	uint32_t kept = 0;
+	for (uint32_t i = 0; i < node_at; i++)
+		remap[i] = i;
+	for (uint32_t i = 0; i < graft_count; i++) {
+		const EarthGraft graft = tree->grafts[i];
+		const uint32_t nodes_end = i + 1 < graft_count ? tree->grafts[i + 1].first_node : count;
+		const uint32_t names_end = i + 1 < graft_count ? tree->grafts[i + 1].first_name : tree->names_bytes;
+		if (graft.going) {
+			for (uint32_t node = graft.first_node; node < nodes_end; node++)
+				remap[node] = EARTH_NONE;
+			continue;
+		}
+		const uint32_t node_shift = graft.first_node - node_at;
+		const uint32_t name_shift = graft.first_name - name_at;
+		if (node_shift > 0)
+			memmove(&tree->nodes[node_at], &tree->nodes[graft.first_node],
+				(size_t)(nodes_end - graft.first_node) * sizeof tree->nodes[0]);
+		if (name_shift > 0)
+			memmove(tree->names + name_at, tree->names + graft.first_name, names_end - graft.first_name);
+		for (uint32_t node = graft.first_node; node < nodes_end; node++) {
+			remap[node] = node - node_shift;
+			tree->nodes[node - node_shift].uri -= name_shift;
+		}
+		tree->grafts[kept++] = (EarthGraft){ .parent = graft.parent, .first_node = node_at, .first_name = name_at };
+		node_at += nodes_end - graft.first_node;
+		name_at += names_end - graft.first_name;
+	}
+	// A tile's own tiles, and a set's tile, are where they moved to: none of them went, or the tile would have.
+	for (uint32_t node = 0; node < node_at; node++)
+		if (tree->nodes[node].first_child != EARTH_NONE)
+			tree->nodes[node].first_child = remap[tree->nodes[node].first_child];
+	for (uint32_t i = 0; i < kept; i++)
+		if (tree->grafts[i].parent != EARTH_NONE)
+			tree->grafts[i].parent = remap[tree->grafts[i].parent];
+	tree->count = node_at;
+	tree->names_bytes = name_at;
+	tree->graft_count = kept;
+	tree->full = false;
+	return count - node_at;
 }
 
 // Whether a place is under or over a tile: the point toward it as far from the Earth's centre as the box's middle
@@ -273,7 +377,7 @@ uint32_t earth_find(const EarthTree *tree, const double direction[3])
 }
 
 typedef struct {
-	const EarthTree *tree;
+	EarthTree *tree;
 	const EarthView *view;
 	EarthChosen *chosen;
 	uint32_t frame;
@@ -398,8 +502,10 @@ static bool choose(Choice *choice, uint32_t index, bool standing_in)
 		return true;
 	const bool held = node->state == EARTH_HELD;
 	if (node->content == EARTH_CONTENT_TILESET) {
-		if (held)
+		if (held) {
+			choice->tree->nodes[index].seen_frame = choice->frame;
 			return node->child_count > 0 && choose_under(choice, node, standing_in);
+		}
 		if (!standing_in)
 			want(choice, index, distance);
 		return false;
@@ -425,7 +531,7 @@ static bool choose(Choice *choice, uint32_t index, bool standing_in)
 	return choose_whole(choice, node, true);
 }
 
-void earth_select(const EarthTree *tree, const EarthView *view, uint32_t frame, EarthChosen *chosen)
+void earth_select(EarthTree *tree, const EarthView *view, uint32_t frame, EarthChosen *chosen)
 {
 	chosen->drawn_count = 0;
 	chosen->want_count = 0;

@@ -93,6 +93,10 @@ void earth_loader_start(const char *token);
 // After http_stop: waits a few seconds for the threads to end. False if one is still busy, and so left to the
 // title's exit: libcurl must then be left as it is too.
 bool earth_loader_stop(void);
+// The tree forgot some tiles: `remap` says where each of its `count` is now, EARTH_NONE for one forgotten. What
+// is on its way for a tile that stays, asked of the tree numbered `generation`, is its tile's under the new
+// number; the rest keeps the old and is dropped when it arrives. Drawing thread.
+void earth_loader_moved(const uint32_t *remap, uint32_t count, uint32_t generation, uint32_t new_generation);
 // The files the view wants now, the most wanted first, in place of the last list. Drawing thread.
 void earth_loader_want(const EarthWant *wants, uint32_t count);
 // Something that has arrived, if anything has; earth_loaded_free gives it back.

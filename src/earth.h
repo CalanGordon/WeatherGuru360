@@ -20,16 +20,17 @@
 
 enum {
 	EARTH_NONE = 0xFFFFFFFFu,
-	// The tiles the app's tree holds at most, and the bytes of their files' names: a flight over a city reads a few
-	// thousand, and a tree that fills is started again from its root. A tile set by itself has a few hundred.
-	EARTH_NODES_MAX = 60000,
-	EARTH_NAMES_BYTES = 10 * 1024 * 1024,
+	// The tiles the app's tree holds at most, and the bytes of their files' names: a flight over a city reads
+	// fifty thousand a minute, at 195 bytes of name each, and a tree that nears full forgets the tile sets no
+	// view has gone under for a while (earth_tree_prune). A tile set by itself has up to 1,500.
+	EARTH_NODES_MAX = 120000,
+	EARTH_NAMES_BYTES = 24 * 1024 * 1024,
 	EARTH_SET_NODES_MAX = 4096,
 	EARTH_SET_NAMES_BYTES = 1024 * 1024,
 	EARTH_URI_MAX = 512,
 	// A mesh's parts, each with a picture of its own.
 	EARTH_PARTS_MAX = 8,
-	EARTH_DRAWN_MAX = 320,
+	EARTH_DRAWN_MAX = 640,
 	EARTH_WANTS_MAX = 24,
 	EARTH_COPYRIGHT_MAX = 128,
 	EARTH_WHY_MAX = 96,
@@ -71,7 +72,19 @@ typedef struct {
 	// is asked for again.
 	uint32_t held;
 	uint32_t retry_frame;
+	// Of a tile set that is held: the last frame whose view went under it. earth_select keeps it.
+	uint32_t seen_frame;
 } EarthNode;
+
+// A tile set as a tree took it: the tile whose file it is, EARTH_NONE for the first, and where its tiles and
+// their names start. They end where the next set's start, as sets are taken one after another.
+typedef struct {
+	uint32_t parent;
+	uint32_t first_node;
+	uint32_t first_name;
+	// While the tree is pruned: whether the set goes.
+	uint32_t going;
+} EarthGraft;
 
 typedef struct {
 	EarthNode *nodes;
@@ -80,6 +93,10 @@ typedef struct {
 	char *names;
 	uint32_t names_bytes;
 	uint32_t names_max;
+	// The tile sets taken, in the order they were: made when the first is.
+	EarthGraft *grafts;
+	uint32_t graft_count;
+	uint32_t grafts_max;
 	// A tile set had more tiles than there was room left for.
 	bool full;
 } EarthTree;
@@ -97,6 +114,11 @@ void earth_tree_trim(EarthTree *tree);
 // Adds a tile set's tiles to a tree: as its root, for `parent` EARTH_NONE and an empty tree, or as what is under
 // the tile whose file the set is, which is then EARTH_HELD. False, with nothing changed, without room.
 bool earth_tree_graft(EarthTree *tree, uint32_t parent, const EarthTree *set);
+// Forgets the tile sets no view has gone under for more than `idle` frames before `frame`, each with every set
+// under it, and closes the tree up over them: the tile whose file such a set is waits for it again. `remap`,
+// with room for as many tiles as the tree held, gets where each is now, EARTH_NONE for one forgotten. The first
+// tile set always stays. How many tiles went.
+uint32_t earth_tree_prune(EarthTree *tree, uint32_t frame, uint32_t idle, uint32_t *remap);
 // The name of a tile's file as its tile set gives it, a path on the server; "" if it has none.
 const char *earth_uri(const EarthTree *tree, uint32_t node);
 // The finest tile with a mesh held that lies under or over a place, given as the unit vector to it from the
@@ -136,7 +158,7 @@ typedef struct {
 
 // Chooses a frame's tiles. A tile is drawn in place of those under it until all of those the view sees are held,
 // and those under it are drawn in its place while its own mesh isn't.
-void earth_select(const EarthTree *tree, const EarthView *view, uint32_t frame, EarthChosen *chosen);
+void earth_select(EarthTree *tree, const EarthView *view, uint32_t frame, EarthChosen *chosen);
 
 // A part of a mesh as its file holds it, little-endian: three floats a vertex, two floats of where in the picture,
 // indices of 1, 2 or 4 bytes each, and the picture's own file, a JPEG.
