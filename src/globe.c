@@ -768,6 +768,9 @@ static void draw_clouds_frame(const Globe *globe, const Camera *camera, Vec3 sun
 
 void globe_draw_clouds(const Globe *globe, const Camera *camera, const GlobeFrame *frame)
 {
+	// From the street no cloud is drawn: a photograph has its own sky.
+	if (globe->street_drawn)
+		return;
 	const float amount = clouds_shown(globe, frame);
 	if (amount > 0.0f)
 		draw_clouds_frame(globe, camera, sun_direction(frame->utc), amount);
@@ -1139,6 +1142,7 @@ static void draw_logos(const Globe *globe, const GlobeFrame *frame)
 
 void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 {
+	globe->street_drawn = frame->street && globe->street.ready;
 	if (globe->with_earth) {
 		earth_draw_prepare(&globe->earth, camera, frame->number, frame->height);
 		take_logos(globe);
@@ -1228,6 +1232,19 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 	CloudsLayer layer;
 	clouds_layer(camera->height, &layer);
 	const bool under_clouds = camera->height < layer.base;
+	// From the street, the photographs of it are the ground and all that stands on it, under the air's own sky
+	// where they show none. None of Google's tiles are drawn then, nor their logos, nor the clouds, which a
+	// photograph has its own of.
+	if (globe->street_drawn) {
+		GlobeFrame clear = *frame;
+		clear.clouds = 0.0f;
+		draw_air(globe, camera, sun, &clear);
+		const Vec3 up = vec3_normalize(camera->eye);
+		const float high = sun.x * up.x + sun.y * up.y + sun.z * up.z;
+		street_draw(&globe->street, camera, fminf(fmaxf(high * 4.0f + 0.3f, 0.0f), 1.0f));
+		draw_car(globe, camera, sun, frame);
+		return;
+	}
 	if (globe->earth_drawn) {
 		const float shown = clouds_shown(globe, frame);
 		const EarthLook look = {
@@ -1445,6 +1462,7 @@ void globe_destroy(Globe *globe)
 {
 	city_draw_destroy(&globe->city);
 	car_draw_destroy(&globe->car);
+	street_draw_destroy(&globe->street);
 	if (globe->with_earth)
 		earth_draw_destroy(&globe->earth);
 	for (uint32_t i = 0; i < EARTH_LOGOS; i++)

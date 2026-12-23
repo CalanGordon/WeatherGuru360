@@ -11,6 +11,7 @@
 #include "atlas.h"
 #include "camera.h"
 #include "car_draw.h"
+#include "street_draw.h"
 #include "city_draw.h"
 #include "clouds.h"
 #include "earth_draw.h"
@@ -143,6 +144,10 @@ typedef struct {
 	EarthDraw earth;
 	// The car, which the app places and drives (src/car.h): its model on the GPU.
 	CarDraw car;
+	// The street's photographs (street_draw.h), which the app makes room for if it has a token for them, and
+	// whether this frame draws them in place of the ground.
+	StreetDraw street;
+	bool street_drawn;
 	XsdkTexture logos[EARTH_LOGOS];
 	uint32_t logo_width[EARTH_LOGOS];
 	uint32_t logo_height[EARTH_LOGOS];
@@ -167,6 +172,8 @@ typedef struct {
 	float legend[4];
 	// The car to draw where it stands, or NULL for none.
 	const Car *car;
+	// Whether the street's photographs are drawn in place of the ground and what stands on it.
+	bool street;
 	// How much of the borders shows, 0 to 1: the app's to turn off.
 	float borders;
 	// How much of the clouds shows, 0 to 1: the app's to turn off.

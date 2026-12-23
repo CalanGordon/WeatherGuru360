@@ -9,7 +9,8 @@ layout(set = 0, binding = 0) uniform sampler2D u_photo;
 layout(push_constant) uniform Push {
 	// x, y: the focal length as a share of the photograph's width and of its height. z, w: how the lens bends.
 	vec4 lens;
-	// x: 1 for a panorama. y: how much daylight there is, 0 to 1.
+	// x: 1 for a panorama. y: how much daylight there is, 0 to 1. z, w: the share of the texture the photograph
+	// takes, across and down.
 	vec4 light;
 } pc;
 
@@ -23,6 +24,10 @@ void main()
 	float bend = 1.0 + out2 * (pc.lens.z + out2 * pc.lens.w);
 	float u = mix(0.5 + across * pc.lens.x * bend, v_uv.x, pc.light.x);
 	float v = mix(0.5 + down * pc.lens.y * bend, v_uv.y, pc.light.x);
+	// A panorama comes round again at its sides. Past any other edge the mesh shows the edge.
+	u = mix(u, u - floor(u), pc.light.x);
+	u = clamp(u, 0.002, 0.998) * pc.light.z;
+	v = clamp(v, 0.002, 0.998) * pc.light.w;
 	vec3 photo = texture(u_photo, vec2(u, v)).rgb;
 	// A photograph has its own day's light in it: by night it is only dimmed.
 	float lit = 0.12 + 0.88 * pc.light.y;

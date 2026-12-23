@@ -1625,7 +1625,7 @@ static void draw_street(const StreetShown &shown, const Camera &camera, float da
 	float constants[STREET_VERTEX_CONSTANTS];
 	street_vertex_constants(&shown.mesh, camera.eye_exact, constants);
 	float lens[STREET_PIXEL_CONSTANTS];
-	street_pixel_constants(&shown.photo, daylight, lens);
+	street_pixel_constants(&shown.photo, daylight, 1.0f, 1.0f, lens);
 	std::vector<StreetCorner> corners(shown.mesh.vertex_count);
 	{
 		using namespace glsl::street_vert;

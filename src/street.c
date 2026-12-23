@@ -9,7 +9,7 @@
 
 static const double PI = 3.14159265358979323846;
 // The most photographs an answer is asked to hold.
-enum { ASKED_MOST = 64 };
+enum { ASKED_MOST = STREET_ASKED_MAX };
 // Nothing of a mesh is drawn further off than this, metres, nor nearer the camera than that: the sky's vertices
 // are anywhere, and what is at the lens is noise.
 static const float DEPTH_MOST = 200.0f;
@@ -448,7 +448,8 @@ void street_vertex_constants(const StreetMesh *mesh, const double eye[3], float 
 	constants[3] = 0.0f;
 }
 
-void street_pixel_constants(const StreetPhoto *photo, float daylight, float constants[STREET_PIXEL_CONSTANTS])
+void street_pixel_constants(const StreetPhoto *photo, float daylight, float across, float down,
+	float constants[STREET_PIXEL_CONSTANTS])
 {
 	constants[0] = photo->focal * photo->across;
 	constants[1] = photo->focal * photo->down;
@@ -456,6 +457,6 @@ void street_pixel_constants(const StreetPhoto *photo, float daylight, float cons
 	constants[3] = photo->k2;
 	constants[4] = photo->spherical ? 1.0f : 0.0f;
 	constants[5] = daylight;
-	constants[6] = 0.0f;
-	constants[7] = 0.0f;
+	constants[6] = across;
+	constants[7] = down;
 }

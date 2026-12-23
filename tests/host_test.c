@@ -3322,11 +3322,11 @@ static void check_street(void)
 		float constants[STREET_VERTEX_CONSTANTS];
 		street_vertex_constants(&mesh, eye, constants);
 		float lens[STREET_PIXEL_CONSTANTS];
-		street_pixel_constants(&photo, 0.7f, lens);
+		street_pixel_constants(&photo, 0.7f, 1.0f, 0.75f, lens);
 		check("street: a mesh is drawn from where its camera stood, from the eye, with its photograph's lens",
 			fabs((double)constants[0] + 1e-6) < 1e-10 && fabs((double)constants[2] - 2e-6) < 1e-10 &&
 			lens[0] == photo.focal && lens[1] == photo.focal && lens[2] == photo.k1 && lens[4] == 0.0f &&
-			lens[5] == 0.7f);
+			lens[5] == 0.7f && lens[6] == 1.0f && lens[7] == 0.75f);
 		street_mesh_free(&mesh);
 	}
 	check("street: half a mesh's file, or none, is no mesh",

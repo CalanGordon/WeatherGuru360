@@ -27,6 +27,7 @@
 #include "http.h"
 #include "net.h"
 #include "shot.h"
+#include "street_loader.h"
 #include "sun.h"
 #include "terrain_loader.h"
 #include "threads.h"
@@ -198,6 +199,15 @@ typedef struct {
 	uint32_t car_asked;
 	uint32_t car_on_meshes;
 	bool shot_car;
+	// The street: whether a Mapillary token is here, whether the user has its photographs on, whether they
+	// are what is drawn now, for how long they have been, whose the nearest is, and counts.
+	bool with_street;
+	bool street_on;
+	bool street_view;
+	float street_seconds;
+	char street_creator[STREET_NAME_MAX];
+	uint32_t street_entered;
+	bool shot_street;
 	// Seconds the D-pad has moved the clock from now, and how long it has been held.
 	double clock_offset;
 	float clock_held_seconds;
@@ -350,6 +360,15 @@ static void steer_forecast(App *app, uint16_t pressed, uint16_t buttons, float s
 static bool car_ground(void *context, const double towards[3], float *metres)
 {
 	App *const app = context;
+	// On the street the ground is the street's: level about each photograph, at its own ground's height.
+	if (app->street_view) {
+		double away_m = 0.0;
+		const StreetHeld *const held = street_draw_nearest(&app->globe.street, towards, EARTH_RADIUS_M, &away_m);
+		if (held) {
+			*metres = held->ground_m;
+			return true;
+		}
+	}
 	app->car_asked++;
 	if (app->earth_view) {
 		float height = 0.0f;
@@ -378,6 +397,81 @@ static double sphere_radius_m(const App *app)
 
 // A puts the car on the ground where the camera looks, facing the way the camera does, and the driver in it;
 // A again lets the camera fly, and leaves the car where it stands.
+// The street's photographs show once one was taken within this of the car, metres, and until none is within
+// that: between the two the view doesn't flicker from one ground to the other.
+static const double STREET_ENTER_M = 22.0;
+static const double STREET_LEAVE_M = 32.0;
+static const float SHOT_AFTER_STREET_SECONDS = 5.0f;
+
+// How high the ground is where a photograph was taken, metres: the lowest of what the app has there and a few
+// metres about, as Google's meshes have a tree's crown or a parked car as ground and the camera stood on a road.
+static float street_ground(App *app, const double at[3])
+{
+	const bool view = app->street_view;
+	app->street_view = false;
+	const double level = sqrt(at[0] * at[0] + at[2] * at[2]);
+	const double east[3] = { level > 1e-9 ? at[2] / level : 1.0, 0.0, level > 1e-9 ? -at[0] / level : 0.0 };
+	const double north[3] = { at[1] * east[2] - at[2] * east[1], at[2] * east[0] - at[0] * east[2],
+		at[0] * east[1] - at[1] * east[0] };
+	static const double about[5][2] = { { 0.0, 0.0 }, { 3.0, 0.0 }, { -3.0, 0.0 }, { 0.0, 3.0 }, { 0.0, -3.0 } };
+	float lowest = 0.0f;
+	for (uint32_t i = 0; i < 5; i++) {
+		double towards[3];
+		double size = 0.0;
+		for (int axis = 0; axis < 3; axis++) {
+			towards[axis] = at[axis] + (east[axis] * about[i][0] + north[axis] * about[i][1]) / EARTH_RADIUS_M;
+			size += towards[axis] * towards[axis];
+		}
+		size = sqrt(size);
+		for (int axis = 0; axis < 3; axis++)
+			towards[axis] /= size;
+		float metres = 0.0f;
+		(void)car_ground(app, towards, &metres);
+		lowest = i == 0 ? metres : fminf(lowest, metres);
+	}
+	app->street_view = view;
+	return lowest;
+}
+
+// The street (street.h): while the car is driven, Mapillary's photographs of where it is are asked for, held as
+// they arrive, and shown in place of the ground once one was taken near the car.
+static void street_frame(App *app, float seconds)
+{
+	if (!app->with_street)
+		return;
+	StreetDraw *const street = &app->globe.street;
+	const bool wanted = street->ready && app->street_on && app->driving && app->car.placed;
+	static char held[STREET_SHOWN_MAX][STREET_ID_MAX];
+	const uint32_t held_count = street_draw_ids(street, held);
+	const double lat = asin(fmin(fmax(app->car.towards[1], -1.0), 1.0));
+	const double lon = atan2(app->car.towards[0], app->car.towards[2]);
+	street_loader_want(wanted, app->earth_view ? earth_latitude(lat) : lat, lon, app->earth_view,
+		sphere_radius_m(app), held, held_count);
+	// One a frame: a photograph's picture is half a megabyte to copy.
+	static StreetLoaded loaded;
+	if (street_loader_take(&loaded)) {
+		// One asked for on the other sphere has its place at another latitude than this one's.
+		if (wanted && loaded.squashed == app->earth_view) {
+			const double at[3] = { cos(loaded.photo.lat) * sin(loaded.photo.lon), sin(loaded.photo.lat),
+				cos(loaded.photo.lat) * cos(loaded.photo.lon) };
+			(void)street_draw_place(street, &loaded, street_ground(app, at), sphere_radius_m(app), app->car.towards);
+		}
+		street_loaded_free(&loaded);
+	}
+	double away_m = 0.0;
+	const StreetHeld *const nearest =
+		wanted ? street_draw_nearest(street, app->car.towards, sphere_radius_m(app), &away_m) : NULL;
+	const bool view = nearest && away_m < (app->street_view ? STREET_LEAVE_M : STREET_ENTER_M);
+	if (view && !app->street_view && app->street_entered++ < 8)
+		app_log("app: the street's photographs show: the nearest was taken %.0f m from the car, %u are held",
+			away_m, (unsigned)held_count);
+	app->street_view = view;
+	if (view) {
+		app->street_seconds += seconds;
+		(void)snprintf(app->street_creator, sizeof app->street_creator, "%s", nearest->photo.creator);
+	}
+}
+
 static void toggle_car(App *app)
 {
 	if (app->driving) {
@@ -421,6 +515,9 @@ static void drive_car(App *app, const INPUT_GAMEPAD *pad, uint16_t pressed, floa
 		CAMERA_TILT_MAX);
 	if (pressed & INPUT_GAMEPAD_RIGHT_THUMB)
 		app->chase_far = !app->chase_far;
+	// The street's photographs can be put away, for Google's own ground.
+	if (pressed & INPUT_GAMEPAD_LEFT_THUMB)
+		app->street_on = !app->street_on;
 }
 
 static float turn_within(float angle)
@@ -688,6 +785,21 @@ static void draw_owners(const App *app, int32_t left, int32_t bottom)
 		xsdk_text_draw(left, bottom - line * 3, 1, DIM_ARGB, CAR_CREDIT);
 }
 
+// Whose the street's photographs are: Mapillary's contributors', under a licence that asks for their names. None
+// of Google's tiles show then, so none of their lines do. These stay when X hides the app's own text.
+static void draw_street_owners(const App *app, int32_t left, int32_t bottom)
+{
+	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
+	char text[TEXT_LINE_MAX];
+	xsdk_text_draw(left, bottom - line * 2, 1, DIM_ARGB, CAR_CREDIT);
+	(void)snprintf(text, sizeof text,
+		"Street photographs: Mapillary (mapillary.com), CC BY-SA 4.0. The nearest is by %.31s.",
+		app->street_creator[0] ? app->street_creator : "a Mapillary contributor");
+	xsdk_text_draw(left, bottom - line, 1, DIM_ARGB, text);
+	xsdk_text_draw(left, bottom, 1, DIM_ARGB, app->atlas_on ?
+		"Time: Open-Meteo.   Names: Natural Earth." : "Time: Open-Meteo.");
+}
+
 // The names of the places in view (atlas.h), each over a shadow of itself so it reads over snow as over sea. None
 // goes over the app's own text, nor over the logos and the names Google's terms ask for.
 static void draw_names(App *app)
@@ -779,7 +891,10 @@ static void draw_hud(const App *app, time_t utc)
 	HttpWatch network;
 	http_watch(&network);
 	const unsigned silent_s = network.quiet_seconds >= (float)SILENCE_SHOWN_S ? (unsigned)network.quiet_seconds : 0;
-	if (globe->earth_drawn) {
+	if (globe->street_drawn) {
+		(void)snprintf(text, sizeof text, "Ground: street photographs from Mapillary, %u about the car",
+			(unsigned)globe->street.drawn);
+	} else if (globe->earth_drawn) {
 		char sharpening[64] = "";
 		if (globe->earth.chosen.wanted > 0 && silent_s > 0)
 			(void)snprintf(sharpening, sizeof sharpening, ", but the network has been silent for %u s", silent_s);
@@ -832,10 +947,16 @@ static void draw_hud(const App *app, time_t utc)
 	const int32_t help = bottom - (globe->earth_drawn && app->car.placed ? line : 0);
 	xsdk_text_draw(left, help - line * 9 / 2, 1, DIM_ARGB,
 		app->driving ?
-		"Left stick: steer   Triggers: go and brake   Right stick: look (click: back)   A: get out   B: clouds   X: text" :
+		(app->with_street ?
+		"Left stick: steer (click: street photos)   Triggers: go, brake   Right stick: look (click: far)   A: get out" :
+		"Left stick: steer   Triggers: go and brake   Right stick: look (click: back)   A: get out   B: clouds   X: text") :
 		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: car   B: clouds   X: text");
 	xsdk_text_draw(left, help - line * 7 / 2, 1, DIM_ARGB,
 		"LB/RB: forecast   Start: play 48 hours   D-pad: clock (up: now, down: names)   Y: screenshot   Back: exit");
+	if (globe->street_drawn) {
+		draw_street_owners(app, left, bottom);
+		return;
+	}
 	if (globe->earth_drawn) {
 		draw_owners(app, left, bottom);
 		return;
@@ -1090,6 +1211,8 @@ static void run(App *app)
 			app->camera.lat = app->globe.earth_drawn ? earth_sphere_latitude(app->camera.lat)
 				: earth_latitude(app->camera.lat);
 			app->earth_view = app->globe.earth_drawn;
+			// The street's photographs were placed on the sphere left behind.
+			street_draw_clear(&app->globe.street);
 			// The car stays over its place too, and its metres are the new sphere's.
 			if (app->car.placed) {
 				const double lat = asin(fmin(fmax(app->car.towards[1], -1.0), 1.0));
@@ -1101,6 +1224,8 @@ static void run(App *app)
 				app->car.radius_m = sphere_radius_m(app);
 			}
 		}
+		if (!checking)
+			street_frame(app, seconds);
 		stand_on_land(app, seconds, checking);
 		if (app->driving && !checking)
 			chase(app, seconds);
@@ -1109,6 +1234,7 @@ static void run(App *app)
 		GlobeFrame globe_frame = {
 			.utc = utc,
 			.plain = checking,
+			.street = app->street_view && !checking,
 			.number = frame,
 			.seconds = (float)app->seconds,
 			.width = (float)app->width,
@@ -1170,6 +1296,17 @@ static void run(App *app)
 				(double)app->car.speed * 3.6, (double)app->car.height, (unsigned)app->car_stopped,
 				(unsigned)app->car_asked, (unsigned)app->car_on_meshes,
 				app->with_earth ? (unsigned)earth_draw_grids(&app->globe.earth) : 0u);
+		if (now - status_at >= STATUS_SECONDS && app->with_street && app->driving) {
+			StreetLoaderCounts photos;
+			street_loader_counts(&photos);
+			const StreetDraw *const street = &app->globe.street;
+			app_log("app: the street: %s; asked %u times and answered %u, the last with %u photographs; %u made "
+				"ready, %u failed, %u placed, %u drawn last frame in %u triangles; shown for %.0f s",
+				!app->street_on ? "put away" : app->street_view ? "its photographs show" : "none near enough yet",
+				(unsigned)photos.asked, (unsigned)photos.answered, (unsigned)photos.listed, (unsigned)photos.made,
+				(unsigned)photos.failed, (unsigned)street->placed, (unsigned)street->drawn, (unsigned)street->triangles,
+				(double)app->street_seconds);
+		}
 		if (now - status_at >= STATUS_SECONDS && app->with_earth) {
 			EarthLoaderCounts loads;
 			earth_loader_counts(&loads);
@@ -1228,6 +1365,9 @@ static void run(App *app)
 			// Google's terms ask for the tiles' owners wherever the tiles show, so X doesn't hide those.
 			if (app->hud)
 				draw_hud(app, utc);
+			else if (app->globe.street_drawn)
+				draw_street_owners(app, (int32_t)(app->width / 20),
+					(int32_t)app->height - (int32_t)(app->height / 18) - (int32_t)XSDK_TEXT_CELL_HEIGHT);
 			else if (app->globe.earth_drawn)
 				draw_owners(app, (int32_t)(app->width / 20),
 					(int32_t)app->height - (int32_t)(app->height / 18) - (int32_t)XSDK_TEXT_CELL_HEIGHT);
@@ -1241,6 +1381,9 @@ static void run(App *app)
 		const char *why = NULL;
 		if (shot_button && !checking) {
 			why = "the Y button";
+		} else if (app->street_view && !app->shot_street && app->street_seconds >= SHOT_AFTER_STREET_SECONDS) {
+			app->shot_street = true;
+			why = "the street's photographs first shown";
 		} else if (app->driving && !app->shot_car && app->car_seconds >= SHOT_AFTER_CAR_SECONDS) {
 			app->shot_car = true;
 			why = "the car first driven";
@@ -1312,8 +1455,10 @@ static void stop_network(void)
 	const bool terrain_ended = terrain_loader_stop();
 	const bool weather_ended = weather_stop();
 	const bool earth_ended = earth_loader_stop();
+	const bool street_ended = street_loader_stop();
 	const bool watch_ended = http_watch_stop();
-	if (net_ended && tiles_ended && city_ended && terrain_ended && weather_ended && earth_ended && watch_ended)
+	if (net_ended && tiles_ended && city_ended && terrain_ended && weather_ended && earth_ended && street_ended &&
+		watch_ended)
 		http_finish();
 }
 
@@ -1342,6 +1487,12 @@ int main(void)
 	app_log(with_earth ? "app: an access token for Google's 3D tiles is here, so they are the ground"
 		: "app: no access token for Google's 3D tiles (ion.token), so the ground is EOX's tiles and OpenStreetMap's");
 	// The network's threads start now, so the clouds and the first tiles are on their way while the maps load.
+	// With the user's Mapillary token beside the .xex (mac/push-mapillary-token.sh), the car drives through
+	// the street's own photographs where there are any.
+	static char street_token[STREET_TOKEN_MAX];
+	const bool with_street = street_loader_token(street_token);
+	app_log(with_street ? "app: a Mapillary token is here, so the car drives through street photographs"
+		: "app: no Mapillary token (mapillary.token), so there are no street photographs");
 	const bool http = http_start();
 	if (http) {
 		// The watch says in the log where a silence of the network was, by trying the server most is asked of.
@@ -1355,10 +1506,15 @@ int main(void)
 			city_loader_start();
 		}
 		weather_start();
+		if (with_street)
+			street_loader_start(street_token);
 	}
 	memset(token, 0, sizeof token);
+	memset(street_token, 0, sizeof street_token);
 	static App app;
 	app.with_earth = with_earth;
+	app.with_street = with_street;
+	app.street_on = true;
 	app.hud = true;
 	app.atlas_on = true;
 	app.clouds_at = -1.0;
@@ -1373,6 +1529,8 @@ int main(void)
 		stop_network();
 		return 1;
 	}
+	if (with_street)
+		street_draw_create(&app.globe.street);
 	app_log("app: the globe was ready in %.2f s", seconds_now() - start);
 
 	status = xsdk_present_open(XSDK_DISPLAY_720P, BUFFERS, SWAP_INTERVAL, &app.width, &app.height);
@@ -1426,6 +1584,21 @@ int main(void)
 				app.car_on_meshes * 2 > app.car_asked);
 	} else {
 		app_log("app: no car was placed: A puts one where the camera looks");
+	}
+	if (app.with_street) {
+		StreetLoaderCounts photos;
+		street_loader_counts(&photos);
+		const StreetDraw *const street = &app.globe.street;
+		app_log("app: the street: asked %u times and answered %u, %u photographs made ready and %u failed (%s), "
+			"%u placed, %u too large, %u frames drew them, shown for %.0f s", (unsigned)photos.asked,
+			(unsigned)photos.answered, (unsigned)photos.made, (unsigned)photos.failed,
+			photos.trouble[0] ? photos.trouble : "no trouble", (unsigned)street->placed, (unsigned)street->too_large,
+			(unsigned)street->frames_drawn, (double)app.street_seconds);
+		app_check("street: its shaders, its memory and its textures were made", street->ready);
+		if (photos.asked > 0)
+			app_check("street: Mapillary answered when asked for a place's photographs", photos.answered > 0);
+		if (street->placed > 0 && app.street_seconds > 0.0f)
+			app_check("street: the photographs placed were drawn", street->frames_drawn > 0);
 	}
 	TerrainLoaderCounts land;
 	terrain_loader_counts(&land);

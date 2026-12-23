@@ -56,6 +56,8 @@ add_executable(app
 	src/shot.c
 	src/stb_impl.c
 	src/street.c
+	src/street_draw.c
+	src/street_loader.c
 	src/sun.c
 	src/terrain.c
 	src/terrain_loader.c

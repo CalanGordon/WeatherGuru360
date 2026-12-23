@@ -17,6 +17,8 @@ enum {
 	STREET_URL_MAX = 768,
 	// The address a place's photographs are asked at, without the token, which goes in a header.
 	STREET_QUERY_MAX = 512,
+	// The most photographs an answer is asked to hold.
+	STREET_ASKED_MAX = 200,
 	// A vertex: its place from the camera's, in the app's axes and Earth radii; where it is in the camera's own
 	// frame, x right, y down and z ahead, metres; and where on the photograph it is, for a panorama.
 	STREET_VERTEX_FLOATS = 8,
@@ -87,8 +89,10 @@ double street_away(const StreetPhoto *photo, const double towards[3], double rad
 uint32_t street_choose(const StreetPhoto *photos, uint32_t count, const double towards[3], double radius_m,
 	double reach_m, uint32_t *chosen, uint32_t most);
 // What a mesh is drawn with: where its camera stood from the eye, for street.vert; and the camera's lens and
-// how much daylight there is, 0 to 1, for street.frag.
+// how much daylight there is, 0 to 1, for street.frag, with the share of its texture the picture takes, across
+// and down.
 void street_vertex_constants(const StreetMesh *mesh, const double eye[3], float constants[STREET_VERTEX_CONSTANTS]);
-void street_pixel_constants(const StreetPhoto *photo, float daylight, float constants[STREET_PIXEL_CONSTANTS]);
+void street_pixel_constants(const StreetPhoto *photo, float daylight, float across, float down,
+	float constants[STREET_PIXEL_CONSTANTS]);
 
 #endif

@@ -2,7 +2,7 @@
 # mac/setup-mapillary-token.sh
 #
 # Once: stores a Mapillary access token in your macOS login Keychain, as the item 'weatherguru360-mapillary'.
-# Mapillary's street-level photographs are what the app's view from the street is to be made of. A free
+# Mapillary's street-level photographs are what the app's view from the street is made of. A free
 # account gives a token: sign in at https://www.mapillary.com/dashboard/developers, register an application
 # there, and copy its client token. macOS's own `security` asks for it, so it never passes through this
 # script, a file, your shell history or a chat. Run it again to change it.
