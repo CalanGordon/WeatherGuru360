@@ -30,6 +30,12 @@ static const float HORIZON_SLACK = 0.004f;
 // The room left about a name, in pixels, and the edge of the frame no name goes into, as a share of its size.
 static const float LABEL_APART = 5.0f;
 static const float FRAME_EDGE = 0.045f;
+// A name shows where the ground faces the camera by at least this, the cosine of the angle between the way up
+// there and the way to the camera: a share of the camera's distance from the place it looks at, between a
+// least and a most.
+static const double EDGE_BY_ALTITUDE = 0.35;
+static const double EDGE_LEAST = 0.03;
+static const double EDGE_MOST = 0.35;
 // The mark before a place's name: U+25C9 for a capital, U+2022 for a town, U+25C7 for an airport, U+25B2 for a
 // mountain and U+25BC for a place below the sea. All in xsdk's font.
 static const char *const MARKS[ATLAS_PLACE_KINDS] = { "", "\xE2\x97\x89", "\xE2\x80\xA2", "\xE2\x97\x87",
@@ -364,8 +370,11 @@ uint32_t atlas_labels(const Atlas *atlas, const Camera *camera, const AtlasView 
 			(double)camera->ground);
 		const double from_eye[3] = { towards[0] * lift - camera->eye_exact[0],
 			towards[1] * lift - camera->eye_exact[1], towards[2] * lift - camera->eye_exact[2] };
-		// Past the horizon, the Earth hides it.
-		if (towards[0] * from_eye[0] + towards[1] * from_eye[1] + towards[2] * from_eye[2] > 0.0)
+		// Past the horizon the Earth hides it, and close to the Earth's edge its name would hang over the sky:
+		// the further out the camera, the more of the edge is left bare.
+		const double away = sqrt(from_eye[0] * from_eye[0] + from_eye[1] * from_eye[1] + from_eye[2] * from_eye[2]);
+		const double edge = fmin(fmax((double)camera->altitude * EDGE_BY_ALTITUDE, EDGE_LEAST), EDGE_MOST);
+		if (towards[0] * from_eye[0] + towards[1] * from_eye[1] + towards[2] * from_eye[2] > -edge * away)
 			continue;
 		const float x = (float)from_eye[0];
 		const float y = (float)from_eye[1];
