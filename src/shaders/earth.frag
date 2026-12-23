@@ -37,9 +37,12 @@ void main()
 	// the ground nearer than that is given a grain of two sizes, which is no detail of the place, only a
 	// texture for the eye to rest on: more of it on what is green, where leaves and grass would be.
 	float away = sqrt(dot(v_from_eye, v_from_eye));
-	float coarse = (texture(u_grain, v_grain).r - pc.grain_middle.x) * clamp(1.0 - away * pc.grain.x, 0.0, 1.0);
-	float fine = (texture(u_grain, v_grain * pc.grain.z).r - pc.grain_middle.x) *
-		clamp(1.0 - away * pc.grain.y, 0.0, 1.0);
+	// Past where a grain is gone, every pixel looks the noise up at the one place. Left to look it up where it
+	// lies, far ground has each pixel many texels from the next, all over the noise, which a GPU is slow at.
+	float near = clamp(1.0 - away * pc.grain.x, 0.0, 1.0);
+	float nearer = clamp(1.0 - away * pc.grain.y, 0.0, 1.0);
+	float coarse = (texture(u_grain, v_grain * step(0.001, near)).r - pc.grain_middle.x) * near;
+	float fine = (texture(u_grain, v_grain * (pc.grain.z * step(0.001, nearer))).r - pc.grain_middle.x) * nearer;
 	float leafy = clamp((photo.g - max(photo.r, photo.b)) * 6.0, 0.0, 1.0);
 	vec3 day = photo * (1.0 + (coarse + fine) * pc.grain.w * (1.0 + leafy));
 

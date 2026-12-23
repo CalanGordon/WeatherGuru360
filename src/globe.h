@@ -117,6 +117,8 @@ typedef struct {
 	// draw takes after them. No memory if the atlas built in could not be read, and then neither shows.
 	Atlas atlas;
 	volatile uint32_t *line_memory;
+	// How many ribbons the last frame drew.
+	uint32_t ribbons_drawn;
 	// The buildings, which show once the camera is within a few kilometres of the ground.
 	CityDraw city;
 	// A small copy of the day map, for the app's check of what it drew.

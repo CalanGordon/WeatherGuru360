@@ -81,6 +81,9 @@ static const uint32_t TEXT_ARGB = 0xFFD8E4F0;
 static const uint32_t DIM_ARGB = 0xFF8098B0;
 // A place's name stands over a shadow of itself; and how far the app's text at the top left and the logos at
 // the top right reach across the frame, in pixels, where no name goes.
+// A status line with fewer frames a second than this counts as slow: the display takes 60, and 30 when a frame
+// takes two of its turns.
+static const double SLOW_FRAMES_A_SECOND = 25.0;
 static const uint32_t NAME_SHADOW_ARGB = 0xE0000000;
 static const float NAMES_CLEAR_RIGHT = 620.0f;
 static const float NAMES_CLEAR_LOGOS = 300.0f;
@@ -176,6 +179,10 @@ typedef struct {
 	bool atlas_on;
 	uint32_t border_frames;
 	uint32_t labels_most;
+	// The status lines logged once the first frames were checked, and how many of them had fewer than 25 frames
+	// a second.
+	uint32_t status_lines;
+	uint32_t status_slow;
 	uint16_t buttons_before;
 	float frame_seconds;
 	// The most buildings that stood in view at once, and the most triangles a frame drew of them.
@@ -834,6 +841,12 @@ static void run(App *app)
 	const double started = before;
 	double status_at = before;
 	uint32_t status_frames = 0;
+	// What the app itself spent on the frames since the last status line, up to handing each to the GPU, and how
+	// much of that on the names of places; and what it waited for the display to take a frame, which is long
+	// when the GPU is behind.
+	double work_seconds = 0.0;
+	double names_seconds = 0.0;
+	double wait_seconds = 0.0;
 	for (uint32_t frame = 0;; frame++) {
 		uint16_t buttons = 0;
 		const INPUT_GAMEPAD pad = read_pads(&buttons);
@@ -918,7 +931,11 @@ static void run(App *app)
 			app->patches_most = app->globe.patch_count;
 
 		uint32_t address;
+		const double waiting = seconds_now();
+		work_seconds += waiting - now;
 		const NTSTATUS status = xsdk_present_begin(&address, BEGIN_TIMEOUT_MS);
+		const double drawing = seconds_now();
+		wait_seconds += drawing - waiting;
 		if (!NT_SUCCESS(status)) {
 			app_log("app: xsdk_present_begin failed at frame %u: 0x%08X", (unsigned)frame, (unsigned)status);
 			return;
@@ -946,31 +963,56 @@ static void run(App *app)
 			earth_loader_counts(&loads);
 			app_log("app: %.0f s in, %.1f frames a second from %.1f km up over land %.0f m high, with %u of Google's "
 				"tiles drawn in %u triangles, the finest of level %u, %u more wanted, %u held in %u MB of %u, a tile "
-				"wrong by %.0f pixels at most; %u fetched, %u failed, %u being fetched; %u patches of the globe's own",
+				"wrong by %.0f pixels at most; %u fetched, %u failed, %u being fetched; %u patches of the globe's own; "
+				"%.1f ms a frame the app's own work, %.2f of them the names, and %.1f waiting; %u ribbons of borders",
 				now - started, (double)status_frames / (now - status_at), (double)app->camera.height * EARTH_RADIUS_KM,
 				(double)app->camera.under * TERRAIN_EARTH_RADIUS_M, (unsigned)earth->tiles_drawn,
 				(unsigned)earth->triangles_drawn, (unsigned)earth->chosen.finest, (unsigned)earth->chosen.wanted,
 				(unsigned)earth->held_count, (unsigned)(earth->units_taken / 256), (unsigned)(earth->units / 256),
 				(double)earth->most_error, (unsigned)loads.meshes, (unsigned)loads.failed, (unsigned)loads.busy,
-				(unsigned)app->globe.patch_count);
+				(unsigned)app->globe.patch_count, work_seconds * 1000.0 / (double)status_frames,
+				names_seconds * 1000.0 / (double)status_frames, wait_seconds * 1000.0 / (double)status_frames,
+				(unsigned)app->globe.ribbons_drawn);
+			// The first line is of the start, when maps are decoded and little is drawn.
+			if (now - started > STATUS_SECONDS * 1.5) {
+				app->status_lines++;
+				app->status_slow += (double)status_frames < SLOW_FRAMES_A_SECOND * (now - status_at);
+			}
 			status_at = now;
 			status_frames = 0;
+			work_seconds = 0.0;
+			names_seconds = 0.0;
+			wait_seconds = 0.0;
 		}
 		if (now - status_at >= STATUS_SECONDS) {
 			app_log("app: %.0f s in, %.1f frames a second from %.1f km up over land %.0f m high, with %u patches of "
-				"ground, %u spared, and %u triangles of buildings in %u tiles and %u blocks", now - started,
+				"ground, %u spared, and %u triangles of buildings in %u tiles and %u blocks; %.1f ms a frame the app's "
+				"own work, %.2f of them the names, and %.1f waiting; %u ribbons of borders", now - started,
 				(double)status_frames / (now - status_at), (double)app->camera.height * EARTH_RADIUS_KM,
 				(double)app->camera.under * TERRAIN_EARTH_RADIUS_M, (unsigned)app->globe.patch_count,
 				(unsigned)app->globe.patches_spared, (unsigned)city->triangles_drawn, (unsigned)city->tiles_drawn,
-				(unsigned)city->blocks_held);
+				(unsigned)city->blocks_held, work_seconds * 1000.0 / (double)status_frames,
+				names_seconds * 1000.0 / (double)status_frames, wait_seconds * 1000.0 / (double)status_frames,
+				(unsigned)app->globe.ribbons_drawn);
+			// The first line is of the start, when maps are decoded and little is drawn.
+			if (now - started > STATUS_SECONDS * 1.5) {
+				app->status_lines++;
+				app->status_slow += (double)status_frames < SLOW_FRAMES_A_SECOND * (now - status_at);
+			}
 			status_at = now;
 			status_frames = 0;
+			work_seconds = 0.0;
+			names_seconds = 0.0;
+			wait_seconds = 0.0;
 		}
 		if (!checking) {
 			if (globe_frame.borders * atlas_borders_shown(app->camera.clear) > 0.0f && app->globe.line_memory)
 				app->border_frames++;
-			if (app->atlas_on)
+			if (app->atlas_on) {
+				const double names_start = seconds_now();
 				draw_names(app);
+				names_seconds += seconds_now() - names_start;
+			}
 			// Google's terms ask for the tiles' owners wherever the tiles show, so X doesn't hide those.
 			if (app->hud)
 				draw_hud(app, utc);
@@ -978,6 +1020,7 @@ static void run(App *app)
 				draw_owners(app, (int32_t)(app->width / 20),
 					(int32_t)app->height - (int32_t)(app->height / 18) - (int32_t)XSDK_TEXT_CELL_HEIGHT);
 		}
+		work_seconds += seconds_now() - drawing;
 		// The resolve copies eDRAM into the front buffer, then clears eDRAM for the next frame.
 		xsdk_gpu_resolve(address, app->width, app->height, SPACE_ARGB);
 		if (frame == CHECK_FRAME)
@@ -1152,6 +1195,10 @@ int main(void)
 		(unsigned)app.globe.atlas.place_count, (unsigned)app.labels_most);
 	app_check("app: the atlas built in was read, its borders were drawn and names of places stood on the screen",
 		app.globe.atlas.ribbon_count > 10000 && app.border_frames > 0 && app.labels_most > 0);
+	app_log("app: of %u status lines, %u had fewer than %.0f frames a second", (unsigned)app.status_lines,
+		(unsigned)app.status_slow, SLOW_FRAMES_A_SECOND);
+	app_check("app: nine status lines in ten after the start had 25 frames a second or more",
+		app.status_slow * 10 <= app.status_lines);
 	TerrainLoaderCounts land;
 	terrain_loader_counts(&land);
 	app_log("app: of the land's heights, %u tiles from the cache, %u from the network in %u KB, %u failed, %u held at "

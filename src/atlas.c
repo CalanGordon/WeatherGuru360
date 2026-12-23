@@ -51,6 +51,12 @@ static const float LINE_EDGE_DARK = 0.5f;
 static const float LINE_STRENGTH = 0.9f;
 static const float LINE_STRENGTH_OTHER = 0.5f;
 static const float LINE_HORIZON_FADE = 0.06f;
+// What a batch's ball is widened by when a view's ribbons are chosen, in Earth radii, and by how much more for
+// each Earth radius between the camera and the place it looks at; and how far past the sea's horizon land
+// may still show, as a share of the camera's distance from the Earth's centre.
+static const float RUN_SLACK = 0.0025f;
+static const float RUN_SLACK_BY_ALTITUDE = 0.01f;
+static const float RUN_HORIZON_SLACK = 0.003f;
 
 static uint32_t get_u32(const uint8_t *at)
 {
@@ -128,6 +134,87 @@ static uint8_t weight_of(const AtlasPlace *place)
 	return (uint8_t)((rank > 15 ? 15 : rank) * 8 + KIND_AFTER[place->kind]);
 }
 
+// The ball a batch's ribbons lie in, from the ends gathered for it.
+static void close_batch(AtlasBatch *batch, double (*ends)[3], uint32_t end_count)
+{
+	double middle[3] = { 0.0, 0.0, 0.0 };
+	for (uint32_t i = 0; i < end_count; i++) {
+		for (int axis = 0; axis < 3; axis++)
+			middle[axis] += ends[i][axis];
+	}
+	const double length = sqrt(middle[0] * middle[0] + middle[1] * middle[1] + middle[2] * middle[2]);
+	// Ends that lie about the Earth's middle have no middle of their own on it: any will do, the ball being as
+	// wide as they need.
+	if (length > 1e-9) {
+		for (int axis = 0; axis < 3; axis++)
+			middle[axis] /= length;
+	} else {
+		middle[0] = 1.0;
+	}
+	double reach = 0.0;
+	for (uint32_t i = 0; i < end_count; i++) {
+		double off = 0.0;
+		for (int axis = 0; axis < 3; axis++)
+			off += (ends[i][axis] - middle[axis]) * (ends[i][axis] - middle[axis]);
+		reach = fmax(reach, sqrt(off));
+	}
+	for (int axis = 0; axis < 3; axis++)
+		batch->towards[axis] = (float)middle[axis];
+	batch->reach = (float)reach;
+}
+
+// Puts the ribbons into batches, in their order. A batch ends where a level does or its agreed borders do, when
+// it is full, and at a line's end once it is half full, as the next line may be a long way off.
+static bool make_batches(Atlas *atlas, const uint32_t level_lines[ATLAS_LEVELS])
+{
+	atlas->batches = malloc(((size_t)atlas->ribbon_count / (ATLAS_BATCH_RIBBONS / 2) + atlas->line_count +
+		ATLAS_LEVELS * ATLAS_LINE_KINDS + 1) * sizeof *atlas->batches);
+	if (!atlas->batches)
+		return false;
+	static double ends[ATLAS_BATCH_RIBBONS * 2][3];
+	uint32_t ribbon = 0;
+	uint32_t line = 0;
+	AtlasBatch *batch = NULL;
+	for (uint32_t level = 0; level < ATLAS_LEVELS; level++) {
+		atlas->level_batch[level] = atlas->batch_count;
+		const uint32_t agreed_end = atlas->level_first[level] + atlas->level_agreed[level];
+		for (uint32_t i = 0; i < level_lines[level]; i++, line++) {
+			const uint32_t first = get_u32(atlas->lines + (size_t)line * ATLAS_LINE_BYTES);
+			const uint32_t count = get_u32(atlas->lines + (size_t)line * ATLAS_LINE_BYTES + 4);
+			const uint8_t *at = atlas->points + (size_t)first * ATLAS_POINT_BYTES;
+			double from[3];
+			atlas_towards(get_angle(at), get_angle(at + 4), from);
+			for (uint32_t corner = 1; corner < count; corner++, ribbon++) {
+				double to[3];
+				at += ATLAS_POINT_BYTES;
+				atlas_towards(get_angle(at), get_angle(at + 4), to);
+				if (batch && (batch->count == ATLAS_BATCH_RIBBONS || ribbon == agreed_end)) {
+					close_batch(batch, ends, batch->count * 2);
+					batch = NULL;
+				}
+				if (!batch) {
+					batch = &atlas->batches[atlas->batch_count++];
+					*batch = (AtlasBatch){ .first = ribbon };
+				}
+				memcpy(ends[batch->count * 2], from, sizeof from);
+				memcpy(ends[batch->count * 2 + 1], to, sizeof to);
+				batch->count++;
+				memcpy(from, to, sizeof from);
+			}
+			if (batch && batch->count >= ATLAS_BATCH_RIBBONS / 2) {
+				close_batch(batch, ends, batch->count * 2);
+				batch = NULL;
+			}
+		}
+		if (batch) {
+			close_batch(batch, ends, batch->count * 2);
+			batch = NULL;
+		}
+	}
+	atlas->level_batch[ATLAS_LEVELS] = atlas->batch_count;
+	return true;
+}
+
 bool atlas_open(Atlas *atlas, const void *file, size_t size_bytes)
 {
 	memset(atlas, 0, sizeof *atlas);
@@ -186,7 +273,9 @@ bool atlas_open(Atlas *atlas, const void *file, size_t size_bytes)
 	atlas->names_bytes = names_bytes;
 	atlas->ribbon_count = ribbons;
 	atlas->entries = malloc((size_t)(place_count ? place_count : 1) * sizeof *atlas->entries);
-	if (!atlas->entries) {
+	if (!atlas->entries || !make_batches(atlas, level_lines)) {
+		free(atlas->entries);
+		free(atlas->batches);
 		memset(atlas, 0, sizeof *atlas);
 		return false;
 	}
@@ -219,6 +308,7 @@ bool atlas_open(Atlas *atlas, const void *file, size_t size_bytes)
 void atlas_close(Atlas *atlas)
 {
 	free(atlas->entries);
+	free(atlas->batches);
 	memset(atlas, 0, sizeof *atlas);
 }
 
@@ -296,6 +386,52 @@ void atlas_pixel_constants(uint32_t line_kind, float shown, float constants[ATLA
 float atlas_ribbon_half_width(void)
 {
 	return LINE_HALF_WIDTH;
+}
+
+uint32_t atlas_runs(const Atlas *atlas, const Camera *camera, uint32_t level, uint32_t kind, AtlasRun *runs,
+	uint32_t room)
+{
+	if (level >= ATLAS_LEVELS || room == 0)
+		return 0;
+	const uint32_t agreed_end = atlas->level_first[level] + atlas->level_agreed[level];
+	const float eye[3] = { (float)camera->eye_exact[0], (float)camera->eye_exact[1], (float)camera->eye_exact[2] };
+	const float eye_from_centre = sqrtf(eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2]);
+	// How far past the frame's side a ball's middle may be, for each Earth radius of its reach.
+	const float slant_x = sqrtf(1.0f + camera->tan_half_fov_x * camera->tan_half_fov_x);
+	const float slant_y = sqrtf(1.0f + camera->tan_half_fov_y * camera->tan_half_fov_y);
+	uint32_t count = 0;
+	for (uint32_t i = atlas->level_batch[level]; i < atlas->level_batch[level + 1]; i++) {
+		const AtlasBatch *const batch = &atlas->batches[i];
+		if ((batch->first < agreed_end) != (kind == ATLAS_LINE_AGREED))
+			continue;
+		// The sphere under Google's tiles has its places up to a tenth of a degree from a map's, and the ribbons
+		// are some pixels wide: so a ball is taken as a little wider than it is.
+		const float reach = batch->reach + RUN_SLACK + camera->altitude * RUN_SLACK_BY_ALTITUDE;
+		// Past the horizon: no point of the ball is over the plane that touches the Earth below it and holds
+		// the camera. Land that stands high shows from a little further.
+		const float over = batch->towards[0] * eye[0] + batch->towards[1] * eye[1] + batch->towards[2] * eye[2];
+		if (over + reach * eye_from_centre < 1.0f - RUN_HORIZON_SLACK * eye_from_centre)
+			continue;
+		// Off the frame's sides: the ball's middle, from the camera, by the camera's own axes.
+		const float from_eye[3] = { batch->towards[0] - eye[0], batch->towards[1] - eye[1],
+			batch->towards[2] - eye[2] };
+		const float ahead = from_eye[0] * camera->forward.x + from_eye[1] * camera->forward.y +
+			from_eye[2] * camera->forward.z;
+		const float across = from_eye[0] * camera->right.x + from_eye[1] * camera->right.y +
+			from_eye[2] * camera->right.z;
+		const float upward = from_eye[0] * camera->up.x + from_eye[1] * camera->up.y + from_eye[2] * camera->up.z;
+		if (fabsf(across) - ahead * camera->tan_half_fov_x > reach * slant_x ||
+			fabsf(upward) - ahead * camera->tan_half_fov_y > reach * slant_y)
+			continue;
+		if (count > 0 && runs[count - 1].first + runs[count - 1].count == batch->first)
+			runs[count - 1].count += batch->count;
+		else if (count < room)
+			runs[count++] = (AtlasRun){ batch->first, batch->count };
+		else
+			// No room for a run of its own: the last run is drawn on to here, with what lies between.
+			runs[count - 1].count = batch->first + batch->count - runs[count - 1].first;
+	}
+	return count;
 }
 
 uint32_t atlas_level(float clear)

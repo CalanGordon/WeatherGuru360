@@ -1017,6 +1017,10 @@ struct BordersDrawn {
 	uint32_t pixels = 0;
 	double worst_pixels = 0.0;
 	double worst_width = 0.0;
+	// How many ribbons were chosen for the view and gone through, of the level's.
+	uint32_t chosen = 0;
+	// The ends of ribbons left out that lie in the frame: there should be none.
+	uint32_t missed = 0;
 };
 
 // Where a place given from the camera lands in the frame, in pixels; false behind the camera.
@@ -1052,10 +1056,23 @@ static BordersDrawn draw_borders(const Atlas &atlas, const Camera &camera, bool 
 	// The level of detail the app draws from this height.
 	const uint32_t level = atlas_level(camera.clear);
 	const uint32_t agreed_end = atlas.level_first[level] + atlas.level_agreed[level];
-	for (uint32_t ribbon = atlas.level_first[level]; ribbon < atlas.level_first[level + 1]; ribbon++) {
-		if (ribbon == atlas.level_first[level] || ribbon == agreed_end) {
+	std::vector<uint32_t> chosen;
+	for (uint32_t kind = 0; kind < ATLAS_LINE_KINDS; kind++) {
+		static AtlasRun runs[ATLAS_RUNS_MAX];
+		const uint32_t run_count = atlas_runs(&atlas, &camera, level, kind, runs, ATLAS_RUNS_MAX);
+		for (uint32_t run = 0; run < run_count; run++) {
+			for (uint32_t i = 0; i < runs[run].count; i++)
+				chosen.push_back(runs[run].first + i);
+		}
+	}
+	drawn.chosen = (uint32_t)chosen.size();
+	uint32_t kind_set = ATLAS_LINE_KINDS;
+	for (const uint32_t ribbon : chosen) {
+		const uint32_t kind = ribbon < agreed_end ? ATLAS_LINE_AGREED : ATLAS_LINE_OTHER;
+		if (kind != kind_set) {
+			kind_set = kind;
 			float pixel_constants[ATLAS_PIXEL_CONSTANTS];
-			atlas_pixel_constants(ribbon < agreed_end ? ATLAS_LINE_AGREED : ATLAS_LINE_OTHER, shown, pixel_constants);
+			atlas_pixel_constants(kind, shown, pixel_constants);
 			static_assert(sizeof glsl::line_frag::pc == sizeof pixel_constants, "line.frag takes two vec4");
 			memcpy(&glsl::line_frag::pc, pixel_constants, sizeof pixel_constants);
 		}
@@ -1151,6 +1168,28 @@ static BordersDrawn draw_borders(const Atlas &atlas, const Camera &camera, bool 
 					break;
 				}
 			}
+		}
+	}
+	// A test of the choice: no ribbon left out of the runs has an end in the frame, on this side of the Earth.
+	std::vector<bool> is_chosen(atlas.ribbon_count, false);
+	for (const uint32_t ribbon : chosen)
+		is_chosen[ribbon] = true;
+	for (uint32_t ribbon = atlas.level_first[level]; ribbon < atlas.level_first[level + 1]; ribbon++) {
+		if (is_chosen[ribbon])
+			continue;
+		const float *const first = &vertices[(size_t)ribbon * ATLAS_RIBBON_VERTICES * ATLAS_VERTEX_FLOATS];
+		for (int end = 0; end < 2; end++) {
+			double towards[3] = { (double)first[end * 3], (double)first[end * 3 + 1], (double)first[end * 3 + 2] };
+			if (squashed)
+				atlas_squash(towards);
+			const double from_eye[3] = { towards[0] * lift - camera.eye_exact[0],
+				towards[1] * lift - camera.eye_exact[1], towards[2] * lift - camera.eye_exact[2] };
+			const double over = towards[0] * from_eye[0] + towards[1] * from_eye[1] + towards[2] * from_eye[2];
+			double x = 0.0;
+			double y = 0.0;
+			if (over < 0.0 && frame_place(camera, from_eye, &x, &y) && x >= 0.0 && x < (double)WIDTH && y >= 0.0 &&
+				y < (double)HEIGHT)
+				drawn.missed++;
 		}
 	}
 	return drawn;
@@ -1703,10 +1742,13 @@ int main(int argc, char **argv)
 			const BordersDrawn squashed = draw_borders(scene.atlas, camera, true, nullptr);
 			const bool placed = drawn.ribbons > 5 && drawn.pixels > 500 && drawn.worst_pixels < 0.5 &&
 				drawn.worst_width < 0.25 && squashed.ribbons > 5 && squashed.worst_pixels < 0.5 &&
-				squashed.worst_width < 0.25;
-			printf("%s: preview: line.vert puts the borders' ribbons on their lines, their width across: %s: %u "
+				squashed.worst_width < 0.25 && drawn.missed == 0 && squashed.missed == 0;
+			printf("%s: preview: line.vert puts the borders' ribbons on their lines, their width across, and none "
+				"in the frame is left undrawn: %s: %u ribbons chosen of the level's %u, %u "
 				"ribbons in the frame over %u pixels, to %.3f pixels and %.3f of width; on the sphere under Google's "
-				"tiles %u, to %.3f and %.3f\n", placed ? "PASS" : "FAIL", border_views[i].name, (unsigned)drawn.ribbons,
+				"tiles %u, to %.3f and %.3f\n", placed ? "PASS" : "FAIL", border_views[i].name, (unsigned)drawn.chosen,
+				(unsigned)(scene.atlas.level_first[atlas_level(camera.clear) + 1] -
+					scene.atlas.level_first[atlas_level(camera.clear)]), (unsigned)drawn.ribbons,
 				(unsigned)drawn.pixels, drawn.worst_pixels, drawn.worst_width, (unsigned)squashed.ribbons,
 				squashed.worst_pixels, squashed.worst_width);
 			failed = failed || !placed;

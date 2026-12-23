@@ -2268,6 +2268,58 @@ static uint32_t label_letters(const AtlasLabel *label)
 	return count;
 }
 
+// The ribbons a view is given to draw (atlas_runs): how many, and into `missed` how many ends of the level's other
+// ribbons lie in the frame on this side of the Earth, which should be none. `vertices` are every ribbon's.
+static uint32_t ribbons_chosen(const Atlas *atlas, const Camera *camera, float (*vertices)[ATLAS_VERTEX_FLOATS],
+	float width, float height, uint32_t *missed, uint32_t *runs_most)
+{
+	const uint32_t level = atlas_level(camera->clear);
+	uint8_t *const chosen = calloc(atlas->ribbon_count, 1);
+	uint32_t count = 0;
+	*missed = 0;
+	*runs_most = 0;
+	if (!chosen)
+		return 0;
+	for (uint32_t kind = 0; kind < ATLAS_LINE_KINDS; kind++) {
+		static AtlasRun runs[ATLAS_RUNS_MAX];
+		const uint32_t run_count = atlas_runs(atlas, camera, level, kind, runs, ATLAS_RUNS_MAX);
+		if (run_count > *runs_most)
+			*runs_most = run_count;
+		for (uint32_t run = 0; run < run_count; run++) {
+			for (uint32_t i = 0; i < runs[run].count; i++, count++)
+				chosen[runs[run].first + i]++;
+		}
+	}
+	const float *const m = camera->ground_projection.m;
+	for (uint32_t ribbon = atlas->level_first[level]; ribbon < atlas->level_first[level + 1]; ribbon++) {
+		// A ribbon is in one run at the most.
+		if (chosen[ribbon] > 1)
+			*missed += 1000;
+		if (chosen[ribbon])
+			continue;
+		const float *const first = vertices[ribbon * ATLAS_RIBBON_VERTICES];
+		for (int end = 0; end < 2; end++) {
+			const double towards[3] = { (double)first[end * 3], (double)first[end * 3 + 1],
+				(double)first[end * 3 + 2] };
+			const double from_eye[3] = { towards[0] - camera->eye_exact[0], towards[1] - camera->eye_exact[1],
+				towards[2] - camera->eye_exact[2] };
+			if (towards[0] * from_eye[0] + towards[1] * from_eye[1] + towards[2] * from_eye[2] >= 0.0)
+				continue;
+			const float x = (float)from_eye[0];
+			const float y = (float)from_eye[1];
+			const float z = (float)from_eye[2];
+			const float w = m[3] * x + m[7] * y + m[11] * z + m[15];
+			if (w <= 0.0f)
+				continue;
+			const float at_x = ((m[0] * x + m[4] * y + m[8] * z + m[12]) / w * 0.5f + 0.5f) * width;
+			const float at_y = (0.5f - (m[1] * x + m[5] * y + m[9] * z + m[13]) / w * 0.5f) * height;
+			*missed += at_x >= 0.0f && at_x < width && at_y >= 0.0f && at_y < height;
+		}
+	}
+	free(chosen);
+	return count;
+}
+
 // The atlas the build made of Natural Earth's files (tools/atlas.c): the borders as ribbons and the names a view
 // shows. The build says where it is; without that, as on a machine that only compiles this, there is nothing to
 // check and the check fails saying so.
@@ -2373,10 +2425,48 @@ static void check_atlas(void)
 	check("atlas: under Google's tiles a place has their latitude, by division and by the shader's series alike",
 		squashed_right && plain[0] == 1.0f && plain[1] == 0.0f && plain[2] == 0.0f && plain[3] == 0.0f);
 
-	// The names a view shows. From 2,500 km over Europe: countries and capitals, none over another, all in the
-	// frame, and Paris where Paris is.
 	const float width = 1280.0f;
 	const float height = 720.0f;
+	// A view is given only the ribbons it may show: none with an end in the frame is left out, from far out,
+	// from a tipped view near the ground and from one that looks along the ground; and from near the ground
+	// they are a small share of the level's.
+	float (*const every)[ATLAS_VERTEX_FLOATS] = malloc((size_t)atlas.ribbon_count * ATLAS_RIBBON_BYTES);
+	if (every) {
+		atlas_ribbons(&atlas, every);
+		const Camera views[] = {
+			{ .lat = 10.0 * degree, .lon = 20.0 * degree, .altitude = 2.3f },
+			{ .lat = 48.0 * degree, .lon = 10.0 * degree, .altitude = 0.4f },
+			{ .lat = 47.6 * degree, .lon = 7.6 * degree, .altitude = 0.05f, .tilt = 1.0f, .heading = 2.0f },
+			{ .lat = 47.6 * degree, .lon = 7.6 * degree, .altitude = 0.004f, .tilt = 1.45f, .heading = 5.0f },
+			{ .lat = 49.0 * degree, .lon = -100.0 * degree, .altitude = 0.01f, .tilt = 1.3f, .heading = 1.57f },
+			{ .lat = -22.0 * degree, .lon = -65.0 * degree, .altitude = 0.02f },
+		};
+		bool none_missed = true;
+		bool few_chosen = true;
+		for (size_t i = 0; i < sizeof views / sizeof views[0]; i++) {
+			Camera camera = views[i];
+			camera_update(&camera, width / height);
+			const uint32_t level = atlas_level(camera.clear);
+			const uint32_t of = atlas.level_first[level + 1] - atlas.level_first[level];
+			uint32_t missed = 0;
+			uint32_t runs_most = 0;
+			const uint32_t chosen = ribbons_chosen(&atlas, &camera, every, width, height, &missed, &runs_most);
+			printf("atlas: from %.0f km, tipped %.0f degrees, %u of the level's %u ribbons are drawn in %u runs at "
+				"most, and %u ends in the frame are left out\n", (double)camera.altitude * 6371.0,
+				(double)camera.tilt / degree, (unsigned)chosen, (unsigned)of, (unsigned)runs_most, (unsigned)missed);
+			none_missed = none_missed && missed == 0 && chosen > 0;
+			if (camera.altitude < 0.06f)
+				few_chosen = few_chosen && chosen < of / 4;
+		}
+		check("atlas: no ribbon with an end in a view's frame is left undrawn", none_missed);
+		check("atlas: a view from near the ground is given under a quarter of the borders to draw", few_chosen);
+		free(every);
+	} else {
+		check("atlas: there is memory for every ribbon", false);
+	}
+
+	// The names a view shows. From 2,500 km over Europe: countries and capitals, none over another, all in the
+	// frame, and Paris where Paris is.
 	const AtlasView view = { .width = width, .height = height, .cell_width = 10.0f, .cell_height = 20.0f };
 	static AtlasLabel labels[ATLAS_LABELS_MAX];
 	Camera europe = { .lat = 48.0 * degree, .lon = 10.0 * degree, .altitude = 0.4f };

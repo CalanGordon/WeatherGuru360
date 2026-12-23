@@ -898,8 +898,9 @@ static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun, const G
 
 // The borders, over the ground, the clouds and the air: lines on a map, which nothing hides but the Earth
 // itself. They lie as high as the land looked at stands, so close to the ground they are on it there.
-static void draw_borders(const Globe *globe, const Camera *camera, const GlobeFrame *frame)
+static void draw_borders(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 {
+	globe->ribbons_drawn = 0;
 	const float shown = frame->borders * atlas_borders_shown(camera->clear);
 	if (!globe->line_memory || shown <= 0.0f)
 		return;
@@ -914,22 +915,32 @@ static void draw_borders(const Globe *globe, const Camera *camera, const GlobeFr
 	xsdk_built_shader_set_literals(&line_frag);
 	xsdk_gpu_set_vertex_constants(LINE_VERT_PUSH, vertex_constants, LINE_VERT_PUSH_REGISTERS);
 	const uint32_t indices = xsdk_gpu_address(globe->line_memory) + atlas->ribbon_count * ATLAS_RIBBON_BYTES;
-	// The level of detail for this height: its borders both sides agree on, then the others, fainter.
+	// The level of detail for this height: its borders both sides agree on, then the others, fainter. Of each,
+	// only the ribbons the view may show (atlas_runs).
 	const uint32_t level = atlas_level(camera->clear);
-	uint32_t ribbon = atlas->level_first[level];
-	const uint32_t ends[ATLAS_LINE_KINDS] = { ribbon + atlas->level_agreed[level], atlas->level_first[level + 1] };
+	static AtlasRun runs[ATLAS_RUNS_MAX];
+	uint32_t drawn = 0;
 	for (uint32_t kind = 0; kind < ATLAS_LINE_KINDS; kind++) {
+		const uint32_t run_count = atlas_runs(atlas, camera, level, kind, runs, ATLAS_RUNS_MAX);
+		if (run_count == 0)
+			continue;
 		float pixel_constants[ATLAS_PIXEL_CONSTANTS];
 		atlas_pixel_constants(kind, shown, pixel_constants);
 		xsdk_gpu_set_pixel_constants(LINE_FRAG_PUSH, pixel_constants, LINE_FRAG_PUSH_REGISTERS);
-		while (ribbon < ends[kind]) {
-			const uint32_t count = ends[kind] - ribbon < ATLAS_DRAW_RIBBONS ? ends[kind] - ribbon : ATLAS_DRAW_RIBBONS;
-			xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->line_memory) + ribbon * ATLAS_RIBBON_BYTES,
-				count * ATLAS_RIBBON_BYTES);
-			xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, indices, count * ATLAS_RIBBON_INDICES, false);
-			ribbon += count;
+		for (uint32_t run = 0; run < run_count; run++) {
+			uint32_t ribbon = runs[run].first;
+			const uint32_t end = ribbon + runs[run].count;
+			while (ribbon < end) {
+				const uint32_t count = end - ribbon < ATLAS_DRAW_RIBBONS ? end - ribbon : ATLAS_DRAW_RIBBONS;
+				xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->line_memory) + ribbon * ATLAS_RIBBON_BYTES,
+					count * ATLAS_RIBBON_BYTES);
+				xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, indices, count * ATLAS_RIBBON_INDICES, false);
+				ribbon += count;
+				drawn += count;
+			}
 		}
 	}
+	globe->ribbons_drawn = drawn;
 }
 
 // The shown field's colours as a bar, where the frame says, for the text beside it to put numbers to.

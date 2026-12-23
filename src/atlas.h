@@ -54,6 +54,10 @@ enum {
 	ATLAS_RIBBON_VERTICES = 4,
 	ATLAS_RIBBON_INDICES = 6,
 	ATLAS_RIBBON_BYTES = ATLAS_RIBBON_VERTICES * ATLAS_VERTEX_BYTES,
+	// The ribbons are looked at for a view a batch at a time, this many that lie together or fewer; and a view's
+	// batches are drawn as runs of them, this many at the most.
+	ATLAS_BATCH_RIBBONS = 64,
+	ATLAS_RUNS_MAX = 96,
 	// As many ribbons as one draw's 65,535 indices reach.
 	ATLAS_DRAW_RIBBONS = 10922,
 	// The names a frame shows at the most, and the bytes of one with its mark before it and a height after it.
@@ -63,6 +67,21 @@ enum {
 	ATLAS_LABELS_MAX = 40,
 	ATLAS_LABEL_BYTES = 72,
 };
+
+// Ribbons that follow one another, and the ball they lie in: its middle, a unit vector, and how far from it they
+// reach, in Earth radii. A view that has none of the ball has none of them, and doesn't draw them.
+typedef struct {
+	float towards[3];
+	float reach;
+	uint32_t first;
+	uint32_t count;
+} AtlasBatch;
+
+// Ribbons to draw: the first, and how many.
+typedef struct {
+	uint32_t first;
+	uint32_t count;
+} AtlasRun;
 
 typedef struct {
 	float towards[3];
@@ -88,6 +107,11 @@ typedef struct {
 	uint32_t ribbon_count;
 	uint32_t level_first[ATLAS_LEVELS + 1];
 	uint32_t level_agreed[ATLAS_LEVELS];
+	// The ribbons in batches, in their order, none across a level's end or the end of its agreed borders; and the
+	// first batch of each level, with the end of the last after them. From malloc.
+	AtlasBatch *batches;
+	uint32_t batch_count;
+	uint32_t level_batch[ATLAS_LEVELS + 1];
 	// The places, the most worth naming first: from malloc.
 	AtlasEntry *entries;
 } Atlas;
@@ -159,6 +183,11 @@ void atlas_ribbon_indices(uint16_t *indices, uint32_t count);
 // The names a view shows, the most worth showing first and none over another or over what the frame has taken:
 // up to `room`, and how many.
 uint32_t atlas_labels(const Atlas *atlas, const Camera *camera, const AtlasView *view, AtlasLabel *labels,
+	uint32_t room);
+// The ribbons of a level and a kind of line that a view may show, as runs, a run as long as it can be: up to
+// `room` of them, and how many. None of the others is in the frame; past `room`, the last run takes the rest.
+// Drawing every ribbon from close by had the GPU work through 200,000 vertices for the few in view.
+uint32_t atlas_runs(const Atlas *atlas, const Camera *camera, uint32_t level, uint32_t kind, AtlasRun *runs,
 	uint32_t room);
 // The level of the borders to draw from a height above the land, in Earth radii: the finest under 1,500 km,
 // the coarsest over 10,000 km.
