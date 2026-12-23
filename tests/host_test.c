@@ -3319,15 +3319,15 @@ static void check_street(void)
 		street_cell_box(north_row, north_column, north_box);
 		const double high_m = (box[2] - box[0]) * radius_m;
 		const double wide_m = (box[3] - box[1]) * radius_m * cos(lat);
-		check("street: a place is in its cell of the list, 200 m a side, and the cells beside and over it start where "
+		check("street: a place is in its cell of the list, 100 m a side, and the cells beside and over it start where "
 			"it ends",
-			box[0] <= lat && lat < box[2] && box[1] <= lon && lon < box[3] && fabs(high_m - 200.0) < 0.5 &&
-			fabs(wide_m - 200.0) < 1.0 && east_row == row && fabs(east_box[1] - box[3]) < 1e-12 &&
+			box[0] <= lat && lat < box[2] && box[1] <= lon && lon < box[3] && fabs(high_m - STREET_CELL_M) < 0.5 &&
+			fabs(wide_m - STREET_CELL_M) < 1.0 && east_row == row && fabs(east_box[1] - box[3]) < 1e-12 &&
 			north_row == row + 1 && fabs(north_box[0] - box[2]) < 1e-12 && north_box[1] <= lon && lon < north_box[3]);
 		check("street: a place is no way from its own cell, and as far from another as that cell's nearest edge",
 			street_cell_away(row, column, lat, lon) == 0.0 &&
 			fabs(street_cell_away(east_row, east_column, lat, lon) - (box[3] - lon) * cos(lat) * radius_m) < 0.01 &&
-			street_cell_away(row + 3, column, lat, lon) > 400.0);
+			street_cell_away(row + 3, column, lat, lon) > 1.99 * STREET_CELL_M);
 		char cell_query[STREET_QUERY_MAX];
 		street_cell_query(cell_query, row, column);
 		double asked_box[4] = { 0 };

@@ -465,6 +465,8 @@ static const double RAIL_BRISK_STRIDE_M = 4.0;
 static const double RAIL_STRIDE_M = 2.0;
 // Google's tiles are chosen from this far over the car while it is on the photographs, in metres.
 static const double RAIL_ABOVE_M = 150.0;
+// The photographs end where the way on has none and the list has every one within this of the car, metres.
+static const double RAIL_LIST_M = 60.0;
 
 // The list of the photographs about the car (street_loader_list), less those found wanting.
 static StreetPhoto street_list[STREET_KNOWN_MAX];
@@ -727,7 +729,7 @@ static void street_frame(App *app, float seconds)
 	const double radius_m = sphere_radius_m(app);
 	if (!(street->ready && app->street_on && app->driving && app->car.placed)) {
 		rail_leave(app, false);
-		street_loader_want(false, 0.0, 0.0, app->earth_view, radius_m, NULL, 0);
+		street_loader_want(false, 0.0, 0.0, 0.0, app->earth_view, radius_m, NULL, 0);
 		return;
 	}
 	const uint32_t number = app->street_list_number;
@@ -800,10 +802,15 @@ static void street_frame(App *app, float seconds)
 					app->rail_waited = 0.0f;
 					app->rail_planned = false;
 				}
-			} else if (!back && street_list_count > 0) {
-				// Nowhere to go on to, and not for want of a list: the photographs end.
-				app->rail_waited += seconds;
-				if (app->rail_waited > RAIL_END_SECONDS) {
+			} else if (!back) {
+				// Nowhere to go on to. Where the list has all there is about the car, the photographs end here;
+				// where it hasn't yet, they may go on, and the car waits for it.
+				const double at_lat = app->earth_view ? earth_latitude(app->rail_at.lat) : app->rail_at.lat;
+				if (!street_loader_settled(at_lat, app->rail_at.lon, RAIL_LIST_M)) {
+					app->rail_waits++;
+					app->rail_wait_seconds += seconds;
+					app->rail_waited = 0.0f;
+				} else if ((app->rail_waited += seconds) > RAIL_END_SECONDS) {
 					app->rail_waited = 0.0f;
 					rail_leave(app, true);
 				}
@@ -826,6 +833,7 @@ static void street_frame(App *app, float seconds)
 	// Off the rail: the photograph to join it at, and the one after it, are those wanted.
 	double ask_lat = asin(fmin(fmax(app->car.towards[1], -1.0), 1.0));
 	double ask_lon = atan2(app->car.towards[0], app->car.towards[2]);
+	double ask_heading = (double)app->car.heading;
 	uint32_t entry = 0;
 	double entry_heading = 0.0;
 	bool entering = false;
@@ -833,6 +841,7 @@ static void street_frame(App *app, float seconds)
 		const StreetPhoto *const base = app->rail_moving ? &app->rail_to : &app->rail_at;
 		ask_lat = base->lat;
 		ask_lon = base->lon;
+		ask_heading = app->rail_moving ? app->rail_heading_to : app->rail_heading;
 	} else {
 		rail_wanted_count = 0;
 		rail_route_count = 0;
@@ -858,8 +867,8 @@ static void street_frame(App *app, float seconds)
 	for (uint32_t i = 0; i < rail_wanted_count; i++)
 		if (!street_draw_find(street, rail_wanted[i].id))
 			fetch[fetch_count++] = rail_wanted[i];
-	street_loader_want(true, app->earth_view ? earth_latitude(ask_lat) : ask_lat, ask_lon, app->earth_view, radius_m,
-		fetch, fetch_count);
+	street_loader_want(true, app->earth_view ? earth_latitude(ask_lat) : ask_lat, ask_lon, ask_heading,
+		app->earth_view, radius_m, fetch, fetch_count);
 
 	// One a frame: a photograph's picture is half a megabyte to copy.
 	static StreetLoaded loaded;

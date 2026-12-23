@@ -31,11 +31,12 @@ enum {
 	// The threads that make photographs ready, which run on the first hardware threads off the drawing thread's
 	// core (src/threads.h), and the one the list's thread runs on.
 	MAKERS = 3,
+	LISTERS = 2,
 	LIST_THREAD = 3,
-	THREADS = MAKERS + 1,
+	THREADS = MAKERS + LISTERS,
 	// The list's cells are looked for this many each way about a place, and so many are remembered.
-	CELLS_EACH_WAY = 2,
-	CELLS_MAX = 48,
+	CELLS_EACH_WAY = 4,
+	CELLS_MAX = 128,
 	// Photographs whose files' addresses are known, and those that couldn't be made, which aren't tried again.
 	KNOWN_MAX = 64,
 	BAD_MAX = 64,
@@ -45,6 +46,11 @@ enum {
 // cells further than that when it needs the room.
 static const double LIST_REACH_M = 300.0;
 static const double KEEP_REACH_M = 550.0;
+// The cells are asked for in the order of their way from a place this far ahead of the car, metres, and a
+// share of their way from the car itself.
+static const double AHEAD_M = 120.0;
+static const double BESIDE_SHARE = 0.3;
+static const double SPHERE_M = 6378137.0;
 
 static const char TOKEN_PATH[] = "game:/mapillary.token";
 
@@ -63,6 +69,7 @@ static struct {
 	bool wanted;
 	double lat;
 	double lon;
+	double heading;
 	bool squashed;
 	double radius_m;
 	StreetPhoto photos[STREET_SHOWN_MAX];
@@ -80,6 +87,12 @@ static uint32_t store_number;
 static bool store_squashed;
 static Cell cells[CELLS_MAX];
 static uint32_t cell_count;
+// The cell each of the list's threads is asking for.
+static struct {
+	bool asking;
+	int32_t row;
+	int32_t column;
+} lister[LISTERS];
 // Where photographs' files are, the last asked for over the first; the photographs each maker is asking that
 // of, and the one it is making; and those that couldn't be made.
 static StreetAddresses known[KNOWN_MAX];
@@ -268,10 +281,11 @@ static void ask_cell(CURL *curl, int32_t row, int32_t column, double lat, double
 		pthread_mutex_unlock(&lock);
 		return;
 	}
-	if (store_count + count > STREET_KNOWN_MAX || cell_count >= CELLS_MAX)
-		forget_far(lat, lon, KEEP_REACH_M);
-	if (store_count + count > STREET_KNOWN_MAX || cell_count >= CELLS_MAX)
-		forget_far(lat, lon, LIST_REACH_M);
+	// Room is made by forgetting what is furthest off, and nothing nearer than the cell that has arrived.
+	const double away = street_cell_away(row, column, lat, lon);
+	for (double reach = KEEP_REACH_M; reach > away && reach > 0.0 &&
+		(store_count + count > STREET_KNOWN_MAX || cell_count >= CELLS_MAX); reach -= 50.0)
+		forget_far(lat, lon, reach);
 	Cell *cell = cell_of(row, column);
 	if (!cell && cell_count < CELLS_MAX) {
 		cell = &cells[cell_count++];
@@ -305,11 +319,12 @@ static void ask_cell(CURL *curl, int32_t row, int32_t column, double lat, double
 			(unsigned)listed);
 }
 
-// The list's thread: it keeps the list to the cells about the place wanted, the nearest asked for first.
+// One of the list's threads: they keep the list to the cells about the place wanted, those the car is going
+// toward asked for first.
 static void *list_work(void *context)
 {
-	(void)context;
-	threads_move(LIST_THREAD, "the street's list thread");
+	const uint32_t worker = (uint32_t)(uintptr_t)context - MAKERS;
+	threads_move(LIST_THREAD - worker, "a thread of the street's list");
 	CURL *curl = NULL;
 	StreetPhoto *const answered = malloc(STREET_CELL_ASKED_MAX * sizeof *answered);
 	while (answered && !http_stopping()) {
@@ -318,6 +333,9 @@ static void *list_work(void *context)
 		const double lat = want.lat;
 		const double lon = want.lon;
 		const bool squashed = want.squashed;
+		// A place ahead of the car, by which the cells are ranked.
+		const double ahead_lat = lat + cos(want.heading) * AHEAD_M / SPHERE_M;
+		const double ahead_lon = lon + sin(want.heading) * AHEAD_M / (SPHERE_M * fmax(cos(lat), 0.01));
 		// On another sphere every latitude kept is wrong.
 		if (wanted && squashed != store_squashed) {
 			store_count = 0;
@@ -337,30 +355,54 @@ static void *list_work(void *context)
 				int32_t c;
 				street_cell_near(lat, lon, rows_off, columns_off, &r, &c);
 				const double away = street_cell_away(r, c, lat, lon);
-				if (away > LIST_REACH_M || (any && away >= nearest))
+				if (away > LIST_REACH_M)
+					continue;
+				// The car's own cell before any other.
+				const double rank = away <= 0.0 ? -1.0 :
+					street_cell_away(r, c, ahead_lat, ahead_lon) + away * BESIDE_SHARE;
+				if (any && rank >= nearest)
 					continue;
 				const Cell *const cell = cell_of(r, c);
 				if (cell && (cell->answered || cell->retry_at > now))
 					continue;
+				bool taken = false;
+				for (uint32_t other = 0; other < LISTERS; other++)
+					taken = taken || (other != worker && lister[other].asking && lister[other].row == r &&
+						lister[other].column == c);
+				if (taken)
+					continue;
 				any = true;
-				nearest = away;
+				nearest = rank;
 				row = r;
 				column = c;
 			}
 		}
+		const bool asks = any && http_online();
+		lister[worker].asking = asks;
+		lister[worker].row = row;
+		lister[worker].column = column;
 		pthread_mutex_unlock(&lock);
-		if (!any || !http_online()) {
+		if (!asks) {
 			idle();
 			idle();
 			continue;
 		}
-		if (!curl)
-			curl = http_open();
 		if (!curl) {
+			// The second's first connection is made a moment after the first's.
+			nanosleep(&(struct timespec){ .tv_nsec = (long)worker * 400 * 1000 * 1000 }, NULL);
+			curl = http_open();
+		}
+		if (!curl) {
+			pthread_mutex_lock(&lock);
+			lister[worker].asking = false;
+			pthread_mutex_unlock(&lock);
 			(void)http_sleep(1);
 			continue;
 		}
 		ask_cell(curl, row, column, lat, lon, squashed, answered);
+		pthread_mutex_lock(&lock);
+		lister[worker].asking = false;
+		pthread_mutex_unlock(&lock);
 	}
 	free(answered);
 	if (curl)
@@ -574,22 +616,23 @@ void street_loader_start(const char *with_token)
 	(void)snprintf(token, sizeof token, "%s", with_token);
 	pthread_mutex_unlock(&lock);
 	for (uint32_t i = 0; i < THREADS; i++) {
-		const bool lists = i == MAKERS;
+		const bool lists = i >= MAKERS;
 		if (pthread_create(&threads[started_count], NULL, lists ? list_work : make_work, (void *)(uintptr_t)i) != 0) {
-			app_log("street: pthread_create failed for %s", lists ? "the street's list thread" : "a street thread");
+			app_log("street: pthread_create failed for %s", lists ? "a thread of the street's list" : "a street thread");
 			continue;
 		}
 		started_count++;
 	}
 }
 
-void street_loader_want(bool wanted, double lat, double lon, bool squashed, double radius_m,
+void street_loader_want(bool wanted, double lat, double lon, double heading, bool squashed, double radius_m,
 	const StreetPhoto *photos, uint32_t count)
 {
 	pthread_mutex_lock(&lock);
 	want.wanted = wanted;
 	want.lat = lat;
 	want.lon = lon;
+	want.heading = heading;
 	want.squashed = squashed;
 	want.radius_m = radius_m;
 	want.count = count < STREET_SHOWN_MAX ? count : STREET_SHOWN_MAX;
@@ -620,6 +663,25 @@ uint32_t street_loader_list(StreetPhoto *photos, uint32_t *number)
 	*number = store_number;
 	pthread_mutex_unlock(&lock);
 	return count;
+}
+
+bool street_loader_settled(double lat, double lon, double reach_m)
+{
+	bool settled = true;
+	pthread_mutex_lock(&lock);
+	for (int32_t rows_off = -CELLS_EACH_WAY; rows_off <= CELLS_EACH_WAY && settled; rows_off++) {
+		for (int32_t columns_off = -CELLS_EACH_WAY; columns_off <= CELLS_EACH_WAY && settled; columns_off++) {
+			int32_t row;
+			int32_t column;
+			street_cell_near(lat, lon, rows_off, columns_off, &row, &column);
+			if (street_cell_away(row, column, lat, lon) > reach_m)
+				continue;
+			const Cell *const cell = cell_of(row, column);
+			settled = cell && cell->answered;
+		}
+	}
+	pthread_mutex_unlock(&lock);
+	return settled;
 }
 
 bool street_loader_failed(const char *id)

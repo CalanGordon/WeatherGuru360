@@ -96,7 +96,7 @@ uint32_t street_read(const char *json, size_t size_bytes, StreetPhoto *photos, u
 // and `columns_off` from the one a place is in, radians as a map has it; a cell's box, the least latitude and
 // longitude and the most; how far a place is from a cell, metres, 0 inside it; and the address that asks for
 // a cell's photographs, without their files' addresses, which is what makes an answer long.
-#define STREET_CELL_M 200.0
+#define STREET_CELL_M 100.0
 void street_cell_near(double lat, double lon, int32_t rows_off, int32_t columns_off, int32_t *row,
 	int32_t *column);
 void street_cell_box(int32_t row, int32_t column, double box[4]);

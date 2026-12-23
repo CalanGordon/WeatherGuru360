@@ -1,6 +1,6 @@
 // Fetches Mapillary's street-level photographs (src/street.h) on threads of its own, so no frame waits for the
-// network. One keeps a list of every photograph within 300 m of the place wanted, asked for a cell of 200 m at
-// a time, the nearest first, so the app knows the streets about the car well before it is in them. Three
+// network. Two keep a list of every photograph within 300 m of the place wanted, asked for a cell of 100 m at
+// a time, those ahead of the car first, so the app knows the streets about the car before it is in them. Three
 // make ready the photographs the app names, the first first: where a photograph's files are, asked for a few
 // at once, then its mesh and its picture, the picture as DXT1. They come with the user's own Mapillary token,
 // which goes in a header and is never logged, and nor is an address of a photograph, which is signed.
@@ -56,14 +56,18 @@ typedef struct {
 bool street_loader_token(char found[STREET_TOKEN_MAX]);
 void street_loader_start(const char *with_token);
 // Says where photographs are wanted, or that none are: the place's latitude as a map has it and its longitude,
-// radians; whether the app's sphere is the one under Google's tiles, where a place has another latitude, and
+// radians, and the way the car goes, radians from north, as the list's cells that way are asked for first;
+// whether the app's sphere is the one under Google's tiles, where a place has another latitude, and
 // that sphere's radius in metres; and which photographs of the list are to be made ready, the first first,
 // up to STREET_SHOWN_MAX, as the list gave them. Each frame, from the drawing thread.
-void street_loader_want(bool wanted, double lat, double lon, bool squashed, double radius_m,
+void street_loader_want(bool wanted, double lat, double lon, double heading, bool squashed, double radius_m,
 	const StreetPhoto *photos, uint32_t count);
 // The list, its latitudes the app's sphere's, if `number` isn't that of the list as it stands: `photos` has
 // room for STREET_KNOWN_MAX. Returns how many it holds, and the list's number, which changes when it does.
 uint32_t street_loader_list(StreetPhoto *photos, uint32_t *number);
+// Whether the list has every photograph within `reach_m` of a place, its latitude as a map has it: where it
+// has, a street that goes no further in the list goes no further.
+bool street_loader_settled(double lat, double lon, double reach_m);
 // Whether a photograph couldn't be made ready: it has no mesh, or a file of it couldn't be had.
 bool street_loader_failed(const char *id);
 // A photograph that has arrived, its latitude the app's sphere's. The caller frees it with street_loaded_free.

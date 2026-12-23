@@ -171,9 +171,10 @@ meshes. Without the token it is as described above, and both ways are kept worki
   into the camera's frame), and the way along a street: which photograph is next ahead of one, to its left,
   to its right or behind it (`street_next`), which were taken by one rig at one spot (`street_mates`), and
   which a car joins the street at (`street_enter`).
-  `src/street_loader.c` keeps, on a thread, a list of every photograph within 300 m of the car, asked for a
-  cell of 200 m at a time, the nearest first, without the files' addresses, which is what makes an answer
-  long (a cell of a city's middle has 900 photographs, and the server gives 2,000 at the most); and on
+  `src/street_loader.c` keeps, on two threads, a list of every photograph within 300 m of the car, asked for
+  a cell of 100 m at a time, those ahead of the car first, without the files' addresses, which is what makes
+  an answer long (a cell of a city's middle has 1,800 photographs, and the server gives 2,000 at the most,
+  5 ms a photograph); and on
   three more threads makes ready the photographs the app names, the first first: where a photograph's files
   are, asked for eight at once by name, then its mesh and its picture, the picture packed as DXT1. The
   user's Mapillary token goes in a
@@ -357,6 +358,24 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   U+25A0 to U+25FF, a box for anything else, and 4,096 letters a frame at most, past 3,072 of which the CPU
   may wait for the GPU. So `tools/atlas.c` writes a name in ASCII where the font lacks a letter of it, and
   40 names are the most in a frame.
+
+- **One thread for the street's list and its photographs was far too few.** Build 267c556's run went 19
+  photographs on in 115 s and waited 2,256 frames for them: the one thread asked the list again every 10 m,
+  1 to 4 s an answer, between a photograph's files, while Google's loader wanted 1,400 to 1,900 tiles for a
+  view along the street. Now the list has two threads of its own and is asked once for 300 m about the car, the
+  photographs have three, and Google's tiles are chosen from above while the car is on the photographs.
+- **Mapillary gives 2,000 photographs an answer at the most, and takes 5 ms a photograph over it.** A cell
+  of 100 m in a city's middle has 1,800, 125 KB gzipped without the files' addresses and 9 s; one of 200 m
+  came back cut off at 2,000, which is why the cells are 100 m. Where photographs are that many the list
+  holds only the nearest cells, 12,000 photographs, and forgets the furthest for a nearer one.
+  `image_ids=` gives the addresses of thirty photographs in about a second. Some photographs have a place
+  and a rotation and no mesh, 4 of 60 in the sample: those can't be shown, and the way on passes them over.
+- **A forward camera's photograph is only of what was ahead of it.** From its own place the frame is whole
+  ahead and empty beside and behind, and with the view tipped 10 degrees down a third of that run's frame was
+  empty under the photograph. So the view is level, and what is beside comes from the photographs taken
+  behind: a rig's side cameras 6 m back gave a shop's front that can be read (`previews/preview_39.jpg`).
+- **The console has 115 MB free once Google's 144 MB are taken,** of which the street's forty photographs
+  take 40.
 
 ## Where to look in xsdk
 
