@@ -18,7 +18,7 @@
 #include "../src/json.h"
 
 enum {
-	LINES_MAX = 4096,
+	LINES_MAX = 1 << 16,
 	POINTS_MAX = 400000,
 	PLACES_MAX = 16384,
 	NAMES_MAX = 1 << 20,
