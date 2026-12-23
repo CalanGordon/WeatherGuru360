@@ -2146,7 +2146,7 @@ int main(int argc, char **argv)
 			return 1;
 		}
 		const CarView car_views[] = {
-			{ "from behind, as it is driven, by day", 0.0f, 76.0f, 9.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.5f, false, true, false },
+			{ "from behind, as it is driven, by day", 0.0f, 78.0f, 7.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.5f, false, true, false },
 			{ "its front and its left, the wheels steered, by day", 150.0f, 74.0f, 7.0f, 0.4f, 0.6f, 0.0f, 0.0f, 1.5f,
 				false, true, false },
 			{ "its right side at dusk, nose up on a slope", -90.0f, 78.0f, 8.0f, 0.0f, 1.3f, 0.12f, 0.0f, 5.6f, false,

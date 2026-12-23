@@ -153,8 +153,8 @@ void car_axes(const Car *car, float left[3], float up[3], float ahead[3]);
 // `eye` is the camera's place.
 void car_group_constants(const Car *car, const CarModel *model, uint32_t group, const double eye[3],
 	float constants[CAR_VERTEX_CONSTANTS]);
-// What car.frag lights the car with, by the sun's way, a unit vector: for the car itself, or for the shadow
-// under it.
+// What car.frag lights the car with, by the sun's way, a unit vector, and by night by a moon overhead: for the
+// car itself, or for the shadow under it.
 void car_pixel_constants(const Car *car, const float sun[3], bool shadow, float constants[CAR_PIXEL_CONSTANTS]);
 
 #endif

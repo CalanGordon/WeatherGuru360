@@ -3154,8 +3154,9 @@ static void check_car(void)
 		car_pixel_constants(&car, noon, true, shadow);
 		car.braking = true;
 		car_pixel_constants(&car, midnight, false, night);
-		check("car: by day the sun lights it, by night its lamps do, the rear ones bright under the brake",
-			day[20] > 0.9f && night[20] < 0.01f && night[11] > day[11] + 0.5f && night[15] == 1.0f && day[15] == 0.0f &&
+		check("car: by day the sun lights it, by night the moon and its lamps do, the rear ones bright under the brake",
+			day[20] > 0.9f && night[20] < 0.1f && night[22] > night[20] && night[11] > day[11] + 0.5f &&
+				night[15] == 1.0f && day[15] == 0.0f &&
 				day[19] == 0.0f && shadow[19] == 1.0f && day[8] > night[8] * 5.0f);
 	}
 	free(file);

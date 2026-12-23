@@ -9,7 +9,7 @@ layout(location = 2) in vec4 v_colour;
 layout(location = 3) in vec4 v_look;
 layout(location = 0) out vec4 o_color;
 layout(push_constant) uniform Push {
-	// xyz: the unit vector to the sun.
+	// xyz: the unit vector to the light: the sun by day, and by night the moon, taken as overhead.
 	vec4 sun;
 	// xyz: up at the car. w: how much of the sky's light a surface has besides the sun's.
 	vec4 up;
@@ -19,7 +19,7 @@ layout(push_constant) uniform Push {
 	vec4 low;
 	// rgb: the ground. w: 1 for the shadow under the car, which is drawn with this shader too.
 	vec4 ground;
-	// rgb: the sun's light. w: how dark the shadow is.
+	// rgb: that light's colour. w: how dark the shadow is.
 	vec4 light;
 	vec4 spare;
 } pc;

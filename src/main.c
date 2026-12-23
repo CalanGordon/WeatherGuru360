@@ -110,10 +110,10 @@ static const float FOLLOW_SECONDS = 0.18f;
 // the point it looks at is; how far from straight down it looks, at first and at the least; how far the
 // right stick turns it about the car; how fast it comes round behind the car and closes on it, a second;
 // and how far over the ground under it it keeps.
-static const float CHASE_NEAR_M = 9.0f;
-static const float CHASE_FAR_M = 24.0f;
+static const float CHASE_NEAR_M = 7.0f;
+static const float CHASE_FAR_M = 20.0f;
 static const float CHASE_LOOK_M = 1.1f;
-static const float CHASE_TILT = 76.0f * APP_DEGREES;
+static const float CHASE_TILT = 78.0f * APP_DEGREES;
 static const float CHASE_TILT_LEAST = 30.0f * APP_DEGREES;
 static const float CHASE_TILT_STEP = 6.0f * APP_DEGREES;
 static const float CHASE_LOOK_MOST = 2.8f;

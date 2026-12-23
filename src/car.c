@@ -428,13 +428,23 @@ void car_pixel_constants(const Car *car, const float sun[3], bool shadow, float 
 	static const float high_night[3] = { 0.010f, 0.014f, 0.032f };
 	static const float low_night[3] = { 0.022f, 0.028f, 0.048f };
 	static const float ground_night[3] = { 0.012f, 0.014f, 0.022f };
+	// By night the moon lights it from overhead, dark and blue as the land about it is (earth.frag): the light
+	// comes from the sun by day and from over the car by night.
+	static const float moon[3] = { 0.050f, 0.068f, 0.120f };
+	float from[3];
+	float length = 0.0f;
 	for (int axis = 0; axis < 3; axis++) {
-		constants[axis] = sun[axis];
+		from[axis] = sun[axis] * day + (float)car->towards[axis] * (1.0f - day);
+		length += from[axis] * from[axis];
+	}
+	length = sqrtf(length);
+	for (int axis = 0; axis < 3; axis++) {
+		constants[axis] = length > 1e-6f ? from[axis] / length : (float)car->towards[axis];
 		constants[4 + axis] = (float)car->towards[axis];
 		constants[8 + axis] = high_night[axis] + (high_day[axis] * tint[axis] - high_night[axis]) * day;
 		constants[12 + axis] = low_night[axis] + (low_day[axis] * tint[axis] - low_night[axis]) * day;
 		constants[16 + axis] = ground_night[axis] + (ground_day[axis] * tint[axis] - ground_night[axis]) * day;
-		constants[20 + axis] = tint[axis] * day;
+		constants[20 + axis] = tint[axis] * day + moon[axis] * (1.0f - day);
 	}
 	// How much of the sky's light the sides have besides the sun's.
 	constants[3] = 0.0f;
