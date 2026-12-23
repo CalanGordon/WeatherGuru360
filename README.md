@@ -28,10 +28,15 @@ roads and the names are OpenStreetMap's, so the map works anywhere on Earth. Ove
 map's ground is those tiles seen from straight above, with the roads laid over them: Google's terms allow
 no map of somebody else's beside theirs.
 
-The **trees** of Google's tiles, which are lumps of the mesh with a photograph of leaves on them, sway a
-little in the wind and have a dapple of leaves that flutters with them, from close by. They are still
-Google's own mesh, where it is: Google's terms don't allow picking objects out of the tiles and putting
-models of one's own in their place.
+The **trees** of Google's tiles are lumps of the mesh with a photograph of leaves on them. From close by
+each has leaves drawn about it, three layers of them standing out of the crown, with gaps between that
+show the dark of the tree inside, and they sway and flutter in the wind. They are still Google's own
+mesh, where it is: Google's terms don't allow picking objects out of the tiles and putting models of
+one's own in their place.
+
+The ground's photographs are sharpened where they have an edge, a kerb or a line on the road, and
+smoothed where they are plain; what is bright glows a little; the colours are graded, warmer by day;
+and the frame's corners are a little darker than its middle, as a lens leaves them.
 
 | Control | What it does |
 |---|---|

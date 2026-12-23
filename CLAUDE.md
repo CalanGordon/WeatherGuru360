@@ -81,6 +81,8 @@ meshes. Without the token it is as described above, and both ways are kept worki
   step at a time, into a frame of the clouds' own, a quarter of the screen's pixels or fewer if the console
   takes too long over them, which sits in eDRAM past the display's and is resolved to a texture;
   `src/shaders/over.frag` lays that over the ground, and `src/shaders/globe.frag` keeps their shadows.
+  From under the clouds a ray that meets the ground comes to none, so their frame is drawn only in the rows
+  with a ray that clears the ground (`clouds_bounds`), and from a car looking down not at all.
 - `src/tiles.c`: the ground as a quadtree of tiles, with no xsdk call in it: which tiles a view needs, the patch of
   sphere each is drawn as, which are held as textures, and what a patch shows until its own arrives.
   `src/tile_loader.c` fetches them on four threads, from `cache/s2/` beside the `.xex` or from EOX.
@@ -139,10 +141,14 @@ meshes. Without the token it is as described above, and both ways are kept worki
   forgotten; asks for less detail when the view wants more than
   fits; and draws them with `src/shaders/earth.vert` and `earth.frag`: each from its mesh's middle, as the
   ground is drawn from the camera, the photograph as it is by day, under the clouds' shadows, and dimmed to
-  moonlight by night, and from closer than the photographs are sharp, under 300 m, with a grain over them
-  from the noise the clouds have, which is no detail of the place, only a texture for the eye to rest on:
-  whole on what is green, and an eighth of it on a road or a wall, where the whole of it was a mottle that
-  looked like noise. A picture whose sides are powers of two, the lesser 256 or more, is kept with two
+  moonlight by night. **The picture is read twice,** the second time a level blurrier (a sampler whose
+  least level is 1 and whose bias is 1): what the two differ by is an edge where it is much and the grit
+  of the picture's packing where it is little, so from under 300 m an edge is made more of and what is
+  plain is taken half the way to the blurrier one; what is bright has a little glow from the blurrier
+  one; and the colours are graded, a little more of them, the darks darker, warmer by day. What is green
+  has, from under 60 m, a grain from the noise the clouds have, which is no detail of the place, only a
+  texture for the eye to rest on, and a road or a wall an eighth of it, where the whole of it was a mottle
+  that looked like noise. A picture whose sides are powers of two, the lesser 256 or more, is kept with two
   halvings of itself (`image_to_dxt1_levels`), and the pictures are looked up between levels and four
   times over along a slant (`PICTURE_ANISOTROPY`), so a street seen along itself neither glitters nor
   smears. Two samples a pixel don't fit the frame's 10 MB of eDRAM at 720p, so there are none.
@@ -153,12 +159,18 @@ meshes. Without the token it is as described above, and both ways are kept worki
   and about it, and no bluer than a leaf is, as a copper roof is; and it isn't at the mesh's edge, where
   the next mesh's vertices wouldn't go with it. Only a mesh whose grid has cells of 2.6 m or less has any.
   The level rides in the whole twos of the vertex's first picture coordinate, as a vertex is five floats
-  and stays so. `earth.vert` sways a crown by 11 cm at the most, in two waves that cross the ground, a
+  and stays so. `earth.vert` sways a crown by 18 cm at the most, in two waves that cross the ground, a
   whole number of each to a repeat of the grain, so that meshes side by side sway as one; `earth.frag`
-  gives it more of the fine grain, which goes with the sway and flutters, and has it lighter at its top
-  than under it. Google's terms rule out telling objects in the tiles and making one's own of them ("Object
-  detection or identification"; overlays not "derived by hand or machine" from the tiles), so no tree is
-  taken out, listed, kept or replaced: this is how the tiles themselves are drawn.
+  has it darker, as the inside of a tree is. **Its leaves are drawn about it:** `earth_crown_make` keeps
+  the triangles whose corners all have a level again by themselves, each corner with the way out of the
+  crown there, in the mesh's own GPU memory after its indices, and `earth_draw_leaves` draws them three
+  times over with `src/shaders/leaf.vert` and `leaf.frag`, 14, 28 and 43 cm out, each layer keeping only
+  what a noise of blobs says is leaf, fewer the further out, lighter, and going further with the gust;
+  what isn't green in the photograph has none. They are whole within 70 m of the camera and have thinned
+  out to nothing by 150 m. A sway of 11 cm and no leaves, which the first build of this had, nobody could
+  see from 48 m over a car. Google's terms rule out telling objects in the tiles and making one's own of
+  them ("Object detection or identification"; overlays not "derived by hand or machine" from the tiles),
+  so no tree is taken out, listed, kept or replaced: this is how the tiles themselves are drawn.
   A mesh that reaches under 500 m from its middle also has its heights kept as a grid of 48 by 48 cells
   (`EarthGrid` in `src/earth.h`), each the highest of the mesh over the cell, made on the loader's thread and
   kept with the mesh: the mesh itself is on the GPU and too many triangles to ask, and the car and its
@@ -486,6 +498,17 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   U+25A0 to U+25FF, a box for anything else, and 4,096 letters a frame at most, past 3,072 of which the CPU
   may wait for the GPU. So `tools/atlas.c` writes a name in ASCII where the font lacks a letter of it, and
   40 names are the most in a frame.
+
+- **From a car the GPU took two refreshes over a frame,** 28 to 42 ms of waiting a frame and 19 to 30
+  frames a second with 25 to 95 tiles drawn (build 62aaa28's run), and the clouds were marched over the
+  whole of their frame, 7.5 ms, though from under them, looking down, no ray comes to one. Now they
+  aren't; and every 15 s a frame's passes are timed one after another, the GPU waited for after each
+  (`gpu: a frame's passes ...` in the log): read that first when the frame rate is the complaint.
+- **The air's glow had a floor,** 6% of its blue over all the ground however near, and at the horizon
+  all of it though the ground there was 300 m off: the blue haze at street level. `atmo.frag` now goes
+  by how far along the ray the ground is, all of the glow from 30 km or so and a twelfth from one. The
+  frame's corners are a quarter darker than its middle (`vignette.frag`), multiplied in after the air,
+  under the logos and the text.
 
 - **One thread for the street's list and its photographs was far too few.** Build 267c556's run went 19
   photographs on in 115 s and waited 2,256 frames for them: the one thread asked the list again every 10 m,

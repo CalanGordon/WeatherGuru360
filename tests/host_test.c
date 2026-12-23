@@ -1226,8 +1226,10 @@ static void check_clouds(void)
 	// Their constant for the air between: from the ground, cloud 80 km off is mostly lost in it and cloud 2 km
 	// overhead is not; from as high as the camera goes, none is lost.
 	float low_constants[CLOUDS_CONSTANTS];
-	clouds_layer(within.height, &layer);
-	clouds_constants(&layer, &within, sun, 1.0f, height, low_constants);
+	Camera low_down = { .lat = 0.0f, .lon = 0.0f, .altitude = CAMERA_ALTITUDE_MIN, .tilt = 60.0f * APP_DEGREES };
+	camera_update(&low_down, aspect);
+	clouds_layer(low_down.height, &layer);
+	clouds_constants(&layer, &low_down, sun, 1.0f, height, low_constants);
 	const float km = 1.0f / 6371.0f;
 	Camera high = { .lat = 0.0f, .lon = 0.0f, .altitude = CAMERA_ALTITUDE_MAX };
 	camera_update(&high, aspect);
