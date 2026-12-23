@@ -57,6 +57,10 @@ field of the forecast (LB and RB) shows it on the globe's own maps, as Google's 
 tiles; putting the forecast away brings the tiles back. Nothing of Google's is kept on the console's drive.
 `mac/push-ion-token.sh --remove` takes the token off the console, and the app is as it was without it.
 
+Google's tiles are streamed and never kept, so the view is as good as the console's link. On a cable it sharpens
+steadily. On Wi-Fi, a link that drops out leaves the view as it is until it comes back, and the screen says
+meanwhile that the network has been silent.
+
 Made from [x360-app-template](https://github.com/CalanGordon/x360-app-template), and what follows is the template's
 own account of how it is built and shipped, which holds here too. This app adds two things to the template's build,
 each built once on GitHub and kept in its cache: glslang for its shaders, and libcurl on Mbed TLS for HTTPS

@@ -51,8 +51,44 @@ bool http_fetch(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswe
 // and unpacking it if it does: answer->bytes is then the unpacked body.
 bool http_fetch_packed(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer);
 
+// The same as http_fetch, for a small file from a server that answers at once: a connection that isn't made in
+// 8 s, or a transfer that hears nothing for 8, is given up, so the caller can ask again on a new connection.
+bool http_fetch_quick(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer);
+
 // The same as http_fetch, with a header line of the caller's, as "Authorization: Bearer ...". The line is never
 // logged.
 bool http_fetch_as(CURL *curl, const char *url, const char *header, uint32_t timeout_seconds, HttpAnswer *answer);
+
+// What the watch has seen of the network as a whole.
+typedef struct {
+	// How many requests wait for an answer now, and for how long nothing at all has arrived though two or more
+	// of them wait: 0 while the network is well.
+	uint32_t waiting;
+	float quiet_seconds;
+	// Over the run: how often it went quiet so, the longest of it and the sum.
+	uint32_t quiets;
+	float longest_seconds;
+	float total_seconds;
+	// Looks the watch took while it was quiet, and how many of them found no way to the host, and none to the
+	// router though it had answered the first look.
+	uint32_t looks;
+	uint32_t far_lost;
+	uint32_t near_lost;
+	// Requests made, and those of them that ended in silence (a timeout): [0] on sockets with the large receive
+	// buffer, [1] on sockets left with XAM's own. Every other handle has the one and the rest the other, so a
+	// run says whether the buffer has a part in a silence.
+	uint32_t requests[2];
+	uint32_t silent[2];
+} HttpWatch;
+
+// Starts a thread that watches every thread's requests. When nothing arrives for some seconds though requests
+// wait, it logs so, and tries what still works: finding `host`, a bare connection to it, and the router, taken
+// to be the first address of the console's network. So the log says where a silence was: on the console's own
+// link, past the router, or only in the connections that were open. It logs the link's bits when they change,
+// and no address ever. After http_start.
+void http_watch_start(const char *host);
+// After http_stop: waits a few seconds for the thread to end. False if it is still busy.
+bool http_watch_stop(void);
+void http_watch(HttpWatch *watch);
 
 #endif

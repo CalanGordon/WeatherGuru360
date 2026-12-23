@@ -384,7 +384,7 @@ static void load(CURL *curl, const EarthWant *want, EarthLoaded *loaded, char ur
 	char why[EARTH_WHY_MAX] = "its address is too long";
 	HttpAnswer answer = { 0 };
 	const double start = seconds_now();
-	const bool answered = addressed && http_fetch(curl, url, FETCH_TIMEOUT_S, &answer);
+	const bool answered = addressed && http_fetch_quick(curl, url, FETCH_TIMEOUT_S, &answer);
 	float pictures_s = 0.0f;
 	bool made = false;
 	if (answered && want->content == EARTH_CONTENT_TILESET) {

@@ -57,6 +57,8 @@ enum {
 	TEXT_LINE_MAX = 128,
 	// The room for the names of whose pictures Google's tiles in view are: a line of the screen.
 	OWNERS_MAX = 100,
+	// How long the network is silent, with requests waiting, before the screen says so.
+	SILENCE_SHOWN_S = 5,
 	EARTH_RADIUS_KM = 6371,
 	EARTH_AROUND_M = 40075017,
 	// The heights below which a screenshot is taken by itself, the first time the ground there is sharp.
@@ -503,9 +505,15 @@ static void draw_hud(const App *app, time_t utc)
 	xsdk_text_draw(left, top + big_line + line * 7 / 2, 1, DIM_ARGB, text);
 
 	const Globe *const globe = &app->globe;
+	// A silence of the network is said on screen, as nothing sharpens while it lasts and nothing else says why.
+	HttpWatch network;
+	http_watch(&network);
+	const unsigned silent_s = network.quiet_seconds >= (float)SILENCE_SHOWN_S ? (unsigned)network.quiet_seconds : 0;
 	if (globe->earth_drawn) {
-		char sharpening[40] = "";
-		if (globe->earth.chosen.wanted > 0)
+		char sharpening[64] = "";
+		if (globe->earth.chosen.wanted > 0 && silent_s > 0)
+			(void)snprintf(sharpening, sizeof sharpening, ", but the network has been silent for %u s", silent_s);
+		else if (globe->earth.chosen.wanted > 0)
 			(void)snprintf(sharpening, sizeof sharpening, ", sharpening (%u to come)",
 				(unsigned)globe->earth.chosen.wanted);
 		(void)snprintf(text, sizeof text, "Ground: Google Photorealistic 3D Tiles, %u in view%s",
@@ -515,6 +523,9 @@ static void draw_hud(const App *app, time_t utc)
 		earth_loader_counts(&counts);
 		if (app->field_drawn >= 0)
 			(void)snprintf(text, sizeof text, "Ground: NASA Blue Marble, under the forecast");
+		else if (silent_s > 0)
+			(void)snprintf(text, sizeof text, "Ground: NASA Blue Marble. Google's 3D tiles are asked for, but the "
+				"network has been silent for %u s", silent_s);
 		else if (counts.trouble[0])
 			(void)snprintf(text, sizeof text, "Ground: NASA Blue Marble. Google's 3D tiles: %.80s", counts.trouble);
 		else
@@ -963,7 +974,8 @@ static void stop_network(void)
 	const bool terrain_ended = terrain_loader_stop();
 	const bool weather_ended = weather_stop();
 	const bool earth_ended = earth_loader_stop();
-	if (net_ended && tiles_ended && city_ended && terrain_ended && weather_ended && earth_ended)
+	const bool watch_ended = http_watch_stop();
+	if (net_ended && tiles_ended && city_ended && terrain_ended && weather_ended && earth_ended && watch_ended)
 		http_finish();
 }
 
@@ -994,6 +1006,8 @@ int main(void)
 	// The network's threads start now, so the clouds and the first tiles are on their way while the maps load.
 	const bool http = http_start();
 	if (http) {
+		// The watch says in the log where a silence of the network was, by trying the server most is asked of.
+		http_watch_start(with_earth ? "tile.googleapis.com" : "s3.amazonaws.com");
 		net_start();
 		terrain_loader_start();
 		if (with_earth) {
@@ -1115,6 +1129,24 @@ int main(void)
 	if (city.from_cache + city.from_network > city.empty)
 		app_check("app: the buildings that arrived reached the globe as meshes and were drawn",
 			app.globe.city.meshes_taken > 0 && app.city_triangles_most > 0);
+
+	// And of the network as a whole: the console's runs have had it fall silent for a minute at a time.
+	HttpWatch network;
+	http_watch(&network);
+	// A silence that lasted to the end is counted too.
+	const float longest_s = fmaxf(network.longest_seconds, network.quiet_seconds);
+	app_log("app: of the network's %u requests %u ended in silence: %u of %u on sockets with a 255 KB buffer and %u "
+		"of %u on those with XAM's 63 KB; it went quiet %u times, %.0f s at the longest and %.0f s in all, and of the "
+		"watch's %u looks then %u found no way to its server and %u none to the router",
+		(unsigned)(network.requests[0] + network.requests[1]), (unsigned)(network.silent[0] + network.silent[1]),
+		(unsigned)network.silent[0], (unsigned)network.requests[0], (unsigned)network.silent[1],
+		(unsigned)network.requests[1], (unsigned)network.quiets, (double)longest_s,
+		(double)(network.total_seconds + network.quiet_seconds), (unsigned)network.looks, (unsigned)network.far_lost,
+		(unsigned)network.near_lost);
+	app_check("net: no request ended in silence, a connection never made or a transfer that stopped",
+		network.silent[0] + network.silent[1] == 0);
+	app_check("net: whenever nothing arrived for some seconds, the router and the server could still be reached",
+		network.far_lost + network.near_lost == 0);
 
 	XsdkPresentStats stats;
 	xsdk_present_stats(&stats);

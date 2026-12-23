@@ -325,8 +325,10 @@ static bool seen(const EarthNode *node, const EarthView *view, float *distance)
 	return nearest_squared >= (double)hides * (double)hides;
 }
 
-// Lists a tile whose file the view wants, among the most wanted: tile sets first, as nothing under one can be
-// chosen without it, then the coarser, so the whole view sharpens together, then the nearer.
+// Lists a tile whose file the view wants, among the most wanted: the coarser first, so the whole view is covered
+// before any of it sharpens and sharpens together; of a level, tile sets first, as nothing under one can be
+// chosen without it; then the nearer. With tile sets before every mesh, as the first builds had it, a view from
+// far out asked for six sets at once and showed nothing of Google's until they came.
 static void want(Choice *choice, uint32_t index, float distance)
 {
 	const EarthNode *const node = &choice->tree->nodes[index];
@@ -334,7 +336,7 @@ static void want(Choice *choice, uint32_t index, float distance)
 		return;
 	EarthChosen *const chosen = choice->chosen;
 	chosen->wanted++;
-	const float weight = (node->content == EARTH_CONTENT_TILESET ? 1000.0f : 0.0f) + (float)(255 - node->depth) +
+	const float weight = 2.0f * (float)(255 - node->depth) + (node->content == EARTH_CONTENT_TILESET ? 1.0f : 0.0f) +
 		0.5f / (1.0f + distance * 100.0f);
 	uint32_t at = chosen->want_count;
 	if (at == EARTH_WANTS_MAX) {

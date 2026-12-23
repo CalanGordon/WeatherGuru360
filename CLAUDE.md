@@ -130,7 +130,11 @@ meshes. Without the token it is as described above, and both ways are kept worki
   globe's own maps and the tiles come back when it is put away; and the token is one person's, for their own
   use, with 1,000 sessions a month. The token, Google's key and the session are never logged, nor any address
   that holds one.
-- `src/http.c`: libcurl for every thread that asks the network anything. `src/net.c`: a thread that asks the time
+- `src/http.c`: libcurl for every thread that asks the network anything, and a watch of them all: when nothing
+  arrives for some seconds though requests wait, it logs so and tries what still works, the server's name, a
+  bare connection to it and the router, so the log says where a silence was; each request that fails is
+  logged with how far it got, under its server's name and nothing more of its address; and the screen says
+  when the network has gone silent. `src/net.c`: a thread that asks the time
   over plain HTTP and fetches the clouds over HTTPS, so no frame waits for the network. `src/threads.c` puts each
   thread on a core. `src/image.c` decodes pictures with stb (`third_party/stb`).
 - `src/forecast.c`: the forecast, with no xsdk call in it: reading the server's answer (DAP2, big-endian), the
@@ -208,6 +212,19 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   up. `src/earth_loader.c`'s threads make their first connection one after another.
 - **Google's tiles are light for the console:** 100 tiles of 19,000 triangles drew at 58 frames a second with the
   clouds on, and 500 meshes from far out took 18 MB.
+- **The console's link stops for seconds to minutes at a time, and looks to be Wi-Fi:** its link's bits are 0x21,
+  active with none of a cable's speeds. Build 11ed853's run opened its session in 2 s and then heard nothing
+  from any server from 14 s in to 60: connections never made, transfers stopped part of the way, 16 requests
+  lost; then 91 meshes came in 13 s. From the Mac, with Aurora on screen and nobody known to be at the
+  console, it stopped answering FTP for 140 s and for 10 s within a quarter of an hour, the Mac's router
+  answering all the while. Earlier runs' `Operation too slow` and `Connection timed out` lines were
+  probably the same thing. So when tiles don't come, read
+  the watch's lines first (`http: ... nothing has arrived for ...`), before the code that chooses tiles; and
+  the cure is a cable or a better signal, not the app, which can only say so on screen, give a stopped
+  request up after 8 s and ask again.
+- **The coarser tiles are asked for before the tile sets under them.** With the sets first, a view from far
+  out asked for six of them at once, 174 KB each, and drew nothing of Google's until they came; in a silence
+  that left the plain map up for a minute, which looked like a view that doesn't sharpen.
 
 ## Where to look in xsdk
 

@@ -2137,13 +2137,18 @@ static void check_earth_view(void)
 		"the tiles don't reach", finest && coarser &&
 		earth_find(&tree, (const double[3]){ 1.0, 0.0, 0.0 }) == EARTH_NONE);
 
-	// The same square with a tile set in place of one of the four: the set is asked for before any mesh.
-	bool sets_first = earth_tree_read(&tree, json, make_tile_set(json, 2, 4000.0, "1_1_0"));
+	// The same square with a tile set in place of one of the four: the coarse tile over them is asked for first,
+	// so there is something to draw while the set is on its way, then the set, then the meshes beside it.
+	bool coarse_first = earth_tree_read(&tree, json, make_tile_set(json, 2, 4000.0, "1_1_0"));
 	view = view_down(20000.0);
 	earth_select(&tree, &view, 0, &chosen);
-	sets_first = sets_first && chosen.want_count == 5 &&
-		chosen.wants[0] == tile_named(&tree, "/v1/t/1_1_0.json?part=1") && chosen.wants[1] == 0;
-	check("earth: a tile set the view needs is asked for before any mesh", sets_first);
+	coarse_first = coarse_first && chosen.want_count == 5 && chosen.wants[0] == 0 &&
+		chosen.wants[1] == tile_named(&tree, "/v1/t/1_1_0.json?part=1");
+	for (uint32_t i = 2; i < 5 && coarse_first; i++)
+		coarse_first = tree.nodes[chosen.wants[i]].depth == 1 &&
+			tree.nodes[chosen.wants[i]].content == EARTH_CONTENT_MESH;
+	check("earth: a coarse tile is asked for before a tile set under it, and the set before the meshes beside it",
+		coarse_first);
 	earth_tree_free(&tree);
 	free(json);
 }

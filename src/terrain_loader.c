@@ -125,7 +125,7 @@ static Outcome load(CURL **curl, TerrainKey key, TerrainKey *folder_of, int16_t 
 	char url[TERRAIN_NAME_MAX];
 	terrain_url(key, url);
 	HttpAnswer answer;
-	const bool answered = http_fetch(*curl, url, FETCH_TIMEOUT_S, &answer);
+	const bool answered = http_fetch_quick(*curl, url, FETCH_TIMEOUT_S, &answer);
 	*heights = answered ? decode(answer.bytes, answer.size_bytes, name) : NULL;
 	const bool decoded = *heights != NULL;
 
