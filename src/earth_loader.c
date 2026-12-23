@@ -111,7 +111,7 @@ bool earth_loader_token(char found[EARTH_TOKEN_MAX])
 static void note_trouble(const char *what, const char *why)
 {
 	pthread_mutex_lock(&lock);
-	(void)snprintf(counts.trouble, sizeof counts.trouble, "%s: %s", what, why);
+	(void)snprintf(counts.trouble, sizeof counts.trouble, "%.48s: %.44s", what, why);
 	pthread_mutex_unlock(&lock);
 	app_log("earth: %s: %s", what, why);
 }
