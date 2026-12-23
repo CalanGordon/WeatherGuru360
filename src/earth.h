@@ -291,6 +291,31 @@ void earth_grid_make(EarthGrid *grid, const double origin[3], const EarthGridPar
 // between the cells about the place. False where the grid has nothing.
 bool earth_grid_height(const EarthGrid *grid, const double direction[3], float *height);
 
+// Trees. Google's meshes have their trees in them as lumps with a photograph of leaves on them. The app
+// leaves them where and as they are, and only draws them more as trees: what of a mesh stands over the
+// ground about it and is green sways a little in earth.vert and has a leaf's dapple in earth.frag. Nothing
+// is taken out of the tiles, kept or put in their place: Google's terms allow no object of one's own made
+// from the tiles. How much a vertex is of a crown is a level, 0 to EARTH_LEAF_LEVELS, kept in the whole
+// twos of its first picture coordinate, which earth.vert takes off again.
+enum { EARTH_LEAF_LEVELS = 7 };
+// A part of a mesh as the GPU takes it, whose vertices earth_foliage changes, and how leafy the part's
+// picture is at each vertex, 0 to 255 (earth_leafy), or NULL.
+typedef struct {
+	float *vertices;
+	uint32_t vertex_count;
+	const uint8_t *leafy;
+} EarthFoliagePart;
+// How leafy a picture's colour, 0xAARRGGBB, is, 0 to 255: far greener than it is red or blue, and not bluer
+// than it is red, as a copper roof is.
+uint8_t earth_leafy(uint32_t argb);
+// Gives each vertex of a mesh its level: over 0 for one that stands 1.5 m or more over the ground about it,
+// the mesh's grid with whatever is narrower than 24 m taken off, is green itself and among green, and
+// isn't at the mesh's edge, where the next mesh's vertices wouldn't sway with it. Every first picture
+// coordinate is kept to 0..1 first. With no grid, or one whose cells are over 2.6 m, as a coarse mesh's
+// are, every level is 0. How many vertices have a level over 0.
+uint32_t earth_foliage(const EarthGrid *grid, const double origin[3], const EarthFoliagePart *parts,
+	uint32_t part_count);
+
 // The latitude a map means, from the one the app's sphere has a place at: the stretch along the poles' axis moves
 // each place by up to a tenth of a degree.
 double earth_latitude(double sphere_latitude);

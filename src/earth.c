@@ -1259,3 +1259,140 @@ uint32_t earth_map_tiles(const EarthTree *tree, const double place[3], float rea
 	}
 	return choice.count;
 }
+
+// A grid's cells are no more than this across for a tree to be told by them, metres; the ground under what
+// stands on it is found by taking off whatever is narrower than twice this far, so many cells at the most;
+// a crown starts this far over that ground and is whole from this far; and a mesh's last cells sway less,
+// to nothing at its edge, where the next mesh's vertices would not go with them.
+static const float FOLIAGE_CELL_MOST_M = 2.6f;
+static const float FOLIAGE_OPEN_M = 12.0f;
+enum { FOLIAGE_OPEN_CELLS_MOST = 9 };
+static const float FOLIAGE_OVER_M = 1.5f;
+static const float FOLIAGE_WHOLE_M = 5.0f;
+static const float FOLIAGE_EDGE_CELLS = 1.5f;
+static const float FOLIAGE_NONE = 1e30f;
+
+uint8_t earth_leafy(uint32_t argb)
+{
+	const int32_t red = (int32_t)(argb >> 16 & 0xFF);
+	const int32_t green = (int32_t)(argb >> 8 & 0xFF);
+	const int32_t blue = (int32_t)(argb & 0xFF);
+	// Far greener than it is red or blue, as earth.frag has it; and no bluer than it is red, by much, which
+	// a copper roof is and a leaf isn't.
+	int32_t leafy = (green - (red > blue ? red : blue)) * 6;
+	leafy = leafy < 0 ? 0 : leafy > 255 ? 255 : leafy;
+	const int32_t bluer = blue - red;
+	const int32_t kept = bluer <= 0 ? 24 : bluer >= 24 ? 0 : 24 - bluer;
+	return (uint8_t)(leafy * kept / 24);
+}
+
+// The least, or the greatest, of each cell and those within `reach` cells of it along a row or a column,
+// leaving out the cells that have nothing.
+static void foliage_spread(const float *from, float *to, uint32_t reach, bool along_rows, bool least)
+{
+	for (uint32_t row = 0; row < EARTH_GRID_CELLS; row++) {
+		for (uint32_t column = 0; column < EARTH_GRID_CELLS; column++) {
+			const uint32_t at = along_rows ? column : row;
+			const uint32_t first = at > reach ? at - reach : 0;
+			const uint32_t last = at + reach < EARTH_GRID_CELLS ? at + reach : EARTH_GRID_CELLS - 1;
+			float found = FOLIAGE_NONE;
+			for (uint32_t other = first; other <= last; other++) {
+				const float value = from[along_rows ? row * EARTH_GRID_CELLS + other : other * EARTH_GRID_CELLS + column];
+				if (value != FOLIAGE_NONE && (found == FOLIAGE_NONE || (least ? value < found : value > found)))
+					found = value;
+			}
+			to[row * EARTH_GRID_CELLS + column] = found;
+		}
+	}
+}
+
+uint32_t earth_foliage(const EarthGrid *grid, const double origin[3], const EarthFoliagePart *parts,
+	uint32_t part_count)
+{
+	// earth.vert takes a vertex's level from the whole twos of its first picture coordinate.
+	for (uint32_t p = 0; p < part_count; p++) {
+		for (uint32_t i = 0; i < parts[p].vertex_count; i++) {
+			float *const u = &parts[p].vertices[(size_t)i * EARTH_VERTEX_FLOATS + 3];
+			*u = *u >= 0.0f ? (*u <= 1.0f ? *u : 1.0f) : 0.0f;
+		}
+	}
+	if (!grid || grid->span <= 0.0f || grid->cells_per[0] <= 0.0f || grid->cells_per[1] <= 0.0f)
+		return 0;
+	const float cell_m[2] = { (float)(EARTH_RADIUS_M / grid->cells_per[0]),
+		(float)(EARTH_RADIUS_M / grid->cells_per[1]) };
+	if (cell_m[0] > FOLIAGE_CELL_MOST_M || cell_m[1] > FOLIAGE_CELL_MOST_M)
+		return 0;
+	enum { CELLS = EARTH_GRID_CELLS * EARTH_GRID_CELLS };
+	float *const work = malloc((size_t)CELLS * 4 * sizeof work[0]);
+	if (!work)
+		return 0;
+	float *const ground = work;
+	float *const spare = work + CELLS;
+	float *const leaf_sum = work + CELLS * 2;
+	float *const leaf_count = work + CELLS * 3;
+
+	// The ground under what stands on it: the least about each cell, then the greatest of those, which takes
+	// a tree and a lamp post off and leaves a slope and a wide roof as they are.
+	for (uint32_t i = 0; i < CELLS; i++)
+		spare[i] = grid->heights[i] == EARTH_GRID_NONE ? FOLIAGE_NONE
+			: grid->low + grid->span * ((float)(grid->heights[i] - 1) / 65534.0f);
+	uint32_t reach[2];
+	for (uint32_t axis = 0; axis < 2; axis++) {
+		reach[axis] = (uint32_t)ceilf(FOLIAGE_OPEN_M / cell_m[axis]);
+		reach[axis] = reach[axis] > FOLIAGE_OPEN_CELLS_MOST ? FOLIAGE_OPEN_CELLS_MOST : reach[axis];
+	}
+	foliage_spread(spare, ground, reach[0], true, true);
+	foliage_spread(ground, spare, reach[1], false, true);
+	foliage_spread(spare, ground, reach[0], true, false);
+	foliage_spread(ground, spare, reach[1], false, false);
+	memcpy(ground, spare, (size_t)CELLS * sizeof ground[0]);
+
+	// How leafy the picture is over each cell, from the vertices in it.
+	memset(leaf_sum, 0, (size_t)CELLS * 2 * sizeof leaf_sum[0]);
+	for (uint32_t pass = 0; pass < 2; pass++) {
+		uint32_t leaves = 0;
+		for (uint32_t p = 0; p < part_count; p++) {
+			const EarthFoliagePart *const part = &parts[p];
+			for (uint32_t i = 0; i < part->vertex_count && part->leafy; i++) {
+				float *const vertex = part->vertices + (size_t)i * EARTH_VERTEX_FLOATS;
+				float at[3];
+				grid_vertex(grid, origin, vertex, at);
+				const float x = (at[0] - grid->first[0]) * grid->cells_per[0];
+				const float y = (at[1] - grid->first[1]) * grid->cells_per[1];
+				int32_t cell_x = (int32_t)x;
+				int32_t cell_y = (int32_t)y;
+				cell_x = cell_x < 0 ? 0 : cell_x >= EARTH_GRID_CELLS ? EARTH_GRID_CELLS - 1 : cell_x;
+				cell_y = cell_y < 0 ? 0 : cell_y >= EARTH_GRID_CELLS ? EARTH_GRID_CELLS - 1 : cell_y;
+				const uint32_t cell = (uint32_t)cell_y * EARTH_GRID_CELLS + (uint32_t)cell_x;
+				const float own = (float)part->leafy[i] / 255.0f;
+				if (pass == 0) {
+					leaf_sum[cell] += own;
+					leaf_count[cell] += 1.0f;
+					continue;
+				}
+				if (ground[cell] == FOLIAGE_NONE || leaf_count[cell] <= 0.0f)
+					continue;
+				// A crown: over the ground, green itself and among green, and not at the mesh's edge.
+				const float over_m = (at[2] - ground[cell]) * (float)EARTH_RADIUS_M;
+				const float rise = (over_m - FOLIAGE_OVER_M) / (FOLIAGE_WHOLE_M - FOLIAGE_OVER_M);
+				const float about = leaf_sum[cell] / leaf_count[cell] * 3.0f - 0.2f;
+				const float itself = own * 3.0f - 0.2f;
+				float edge = x < y ? x : y;
+				edge = (float)EARTH_GRID_CELLS - x < edge ? (float)EARTH_GRID_CELLS - x : edge;
+				edge = (float)EARTH_GRID_CELLS - y < edge ? (float)EARTH_GRID_CELLS - y : edge;
+				edge /= FOLIAGE_EDGE_CELLS;
+				const float share = fminf(fmaxf(rise, 0.0f), 1.0f) * fminf(fmaxf(about, 0.0f), 1.0f) *
+					fminf(fmaxf(itself, 0.0f), 1.0f) * fminf(fmaxf(edge, 0.0f), 1.0f);
+				const uint32_t level = (uint32_t)(share * (float)EARTH_LEAF_LEVELS + 0.5f);
+				vertex[3] += 2.0f * (float)level;
+				leaves += level > 0;
+			}
+		}
+		if (pass == 1) {
+			free(work);
+			return leaves;
+		}
+	}
+	free(work);
+	return 0;
+}

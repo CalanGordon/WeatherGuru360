@@ -7,6 +7,8 @@
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_from_eye;
 layout(location = 2) in vec3 v_grain;
+// How much of a tree's crown this is, 0 to 1 (earth.vert).
+layout(location = 3) in float v_leaf;
 layout(location = 0) out vec4 o_color;
 layout(set = 0, binding = 0) uniform sampler2D u_picture;
 // The satellites' map of the clouds on a cube, looked up by direction from the Earth's centre.
@@ -48,7 +50,11 @@ void main()
 	float coarse = (texture(u_grain, v_grain * step(0.001, near)).r - pc.grain_middle.x) * near;
 	float fine = (texture(u_grain, v_grain * (pc.grain.z * step(0.001, nearer))).r - pc.grain_middle.x) * nearer;
 	float leafy = clamp((photo.g - max(photo.r, photo.b)) * 6.0, 0.0, 1.0);
-	vec3 day = photo * (1.0 + (coarse + fine) * pc.grain.w * (0.12 + 1.88 * leafy));
+	// A tree's crown, which is green and stands over the ground, has more of the fine grain, as leaves in
+	// light and shade, and is lighter at its top than under it, as a crown is.
+	float tree = v_leaf * leafy;
+	vec3 day = photo * (1.0 + (coarse + fine) * pc.grain.w * (0.12 + 1.88 * leafy) +
+		tree * (fine * 0.7 + v_leaf * 0.3 - 0.08));
 
 	float daylight = smoothstep(-0.10, 0.22, height);
 	float dusk = smoothstep(-0.10, 0.02, height) * (1.0 - smoothstep(0.02, 0.30, height));

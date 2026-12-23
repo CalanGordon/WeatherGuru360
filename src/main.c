@@ -1649,9 +1649,14 @@ static void map_update(App *app, float seconds, bool checking)
 			(unsigned)earth->map_triangles_most);
 		app_check("map: the little map has the roads about the car (a place with no road within 240 m has none)",
 			app->map_window.known && app->map_window.road_count > 0);
-		if (app->with_earth)
+		if (app->with_earth) {
 			app_check("map: over Google's tiles the map's ground is those tiles, from straight above",
 				earth->map_frames > 0);
+			app_log("earth: %u of the meshes taken so far have a tree in them, %u vertices that sway",
+				(unsigned)earth->leafy_meshes, (unsigned)earth->leafy_vertices);
+			app_check("earth: trees were found in the meshes about the car (a place with no tree has none)",
+				earth->leafy_meshes > 0);
+		}
 	}
 }
 

@@ -1357,6 +1357,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 			.cover_sampler = &globe->cover_sampler,
 			.shadows = CLOUDS_SHADOW * shown,
 			.shadow_height = clouds_shadow_height(&layer),
+			.seconds = frame->seconds,
 		};
 		// From under the clouds' base the land hides whatever cloud is behind it, so it is drawn over the clouds;
 		// from over it the clouds lie over the land.

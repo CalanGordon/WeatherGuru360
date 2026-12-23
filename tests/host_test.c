@@ -2214,6 +2214,126 @@ static void check_earth_view(void)
 	free(json);
 }
 
+// A lattice of 49 by 49 vertices over 60 m of ground at latitude 0, longitude 0, each as high as `height`
+// says, for the checks of the trees.
+enum { FOLIAGE_SIDE = 49, FOLIAGE_VERTICES = FOLIAGE_SIDE * FOLIAGE_SIDE };
+static const float FOLIAGE_SPAN_M = 60.0f;
+
+static float foliage_tree(float x, float y, float at_x, float at_y)
+{
+	const float away = (x - at_x) * (x - at_x) + (y - at_y) * (y - at_y);
+	return away < 9.0f ? 7.0f * (1.0f - away / 9.0f) : 0.0f;
+}
+
+// A house 30 m by 26 m and 8 m high, a tree 6 m across and 7 m high in the open, and another at the edge.
+static float foliage_height(float x, float y)
+{
+	if (x >= -29.0f && x <= 1.0f && y >= -29.0f && y <= -3.0f)
+		return 8.0f;
+	return foliage_tree(x, y, 15.0f, 15.0f) + foliage_tree(x, y, 29.0f, -15.0f);
+}
+
+static uint32_t foliage_level(const float *vertices, uint32_t column, uint32_t row)
+{
+	return (uint32_t)floorf(vertices[((size_t)row * FOLIAGE_SIDE + column) * EARTH_VERTEX_FLOATS + 3] / 2.0f);
+}
+
+static void check_earth_foliage(void)
+{
+	check("earth: a leaf's green is leafy, and a road's grey, a brick's red, the sea's blue and a copper roof's "
+		"green aren't", earth_leafy(0xFF3C5A32) > 150 && earth_leafy(0xFF808080) == 0 && earth_leafy(0xFFA05040) == 0 &&
+		earth_leafy(0xFF204060) == 0 && earth_leafy(0xFF648C78) < 40);
+
+	const double origin[3] = { 0.0, 0.0, 1.0 };
+	float *const vertices = malloc((size_t)FOLIAGE_VERTICES * EARTH_VERTEX_FLOATS * sizeof vertices[0]);
+	uint16_t *const indices = malloc((size_t)(FOLIAGE_SIDE - 1) * (FOLIAGE_SIDE - 1) * 6 * sizeof indices[0]);
+	uint8_t *const leafy = malloc(FOLIAGE_VERTICES);
+	EarthGrid *const grid = malloc(sizeof *grid);
+	if (!vertices || !indices || !leafy || !grid) {
+		check("earth: there is memory for a mesh with trees", false);
+		return;
+	}
+	// Everything is as green as a leaf: the lawn, the house's roof and the trees.
+	const float step = FOLIAGE_SPAN_M / (float)(FOLIAGE_SIDE - 1);
+	for (uint32_t row = 0; row < FOLIAGE_SIDE; row++) {
+		for (uint32_t column = 0; column < FOLIAGE_SIDE; column++) {
+			const float x = -FOLIAGE_SPAN_M / 2.0f + (float)column * step;
+			const float y = -FOLIAGE_SPAN_M / 2.0f + (float)row * step;
+			float *const vertex = vertices + ((size_t)row * FOLIAGE_SIDE + column) * EARTH_VERTEX_FLOATS;
+			vertex[0] = (float)(x / EARTH_RADIUS_M);
+			vertex[1] = (float)(y / EARTH_RADIUS_M);
+			vertex[2] = (float)(foliage_height(x, y) / EARTH_RADIUS_M);
+			// A picture coordinate a little out of the picture is brought into it.
+			vertex[3] = (float)column / (float)(FOLIAGE_SIDE - 1) * 1.02f - 0.01f;
+			vertex[4] = (float)row / (float)(FOLIAGE_SIDE - 1);
+			leafy[row * FOLIAGE_SIDE + column] = 200;
+		}
+	}
+	uint32_t index_count = 0;
+	for (uint32_t row = 0; row + 1 < FOLIAGE_SIDE; row++) {
+		for (uint32_t column = 0; column + 1 < FOLIAGE_SIDE; column++) {
+			const uint16_t corner = (uint16_t)(row * FOLIAGE_SIDE + column);
+			const uint16_t quad[6] = { corner, (uint16_t)(corner + 1), (uint16_t)(corner + FOLIAGE_SIDE),
+				(uint16_t)(corner + FOLIAGE_SIDE), (uint16_t)(corner + 1), (uint16_t)(corner + FOLIAGE_SIDE + 1) };
+			memcpy(indices + index_count, quad, sizeof quad);
+			index_count += 6;
+		}
+	}
+	const EarthGridPart grid_part = { vertices, FOLIAGE_VERTICES, indices, index_count };
+	earth_grid_make(grid, origin, &grid_part, 1);
+	const EarthFoliagePart part = { vertices, FOLIAGE_VERTICES, leafy };
+	const uint32_t leaves = earth_foliage(grid, origin, &part, 1);
+	// The tree in the open is at column and row 36, the lawn's middle at 24 and 40, the roof's at 12 and 10,
+	// and the tree at the edge at column 47, row 12.
+	uint32_t wrong_u = 0;
+	uint32_t lawn = 0;
+	for (uint32_t i = 0; i < FOLIAGE_VERTICES; i++) {
+		const float u = vertices[(size_t)i * EARTH_VERTEX_FLOATS + 3];
+		const float own = u - 2.0f * floorf(u / 2.0f);
+		const float was = (float)(i % FOLIAGE_SIDE) / (float)(FOLIAGE_SIDE - 1) * 1.02f - 0.01f;
+		wrong_u += own < 0.0f || own > 1.0f || fabsf(own - fminf(fmaxf(was, 0.0f), 1.0f)) > 1e-5f;
+		const float x = -FOLIAGE_SPAN_M / 2.0f + (float)(i % FOLIAGE_SIDE) * step;
+		const float y = -FOLIAGE_SPAN_M / 2.0f + (float)(i / FOLIAGE_SIDE) * step;
+		lawn += foliage_height(x, y) == 0.0f && u >= 2.0f;
+	}
+	app_log("earth: the trees' check: %u vertices sway, the tree's top has level %u, its foot %u, the roof %u, the "
+		"tree at the edge %u", (unsigned)leaves, (unsigned)foliage_level(vertices, 36, 36),
+		(unsigned)foliage_level(vertices, 39, 36), (unsigned)foliage_level(vertices, 12, 10),
+		(unsigned)foliage_level(vertices, 47, 12));
+	check("earth: a tree's top sways whole, and less toward its foot",
+		foliage_level(vertices, 36, 36) == EARTH_LEAF_LEVELS && foliage_level(vertices, 37, 36) > 0 &&
+		foliage_level(vertices, 38, 36) < EARTH_LEAF_LEVELS);
+	check("earth: a lawn doesn't sway, nor a wide roof however green, and a tree at the mesh's edge hardly",
+		lawn == 0 && foliage_level(vertices, 12, 10) == 0 && foliage_level(vertices, 8, 16) == 0 &&
+		foliage_level(vertices, 48, 12) == 0 && foliage_level(vertices, 47, 12) < EARTH_LEAF_LEVELS && leaves > 4 &&
+		leaves < 60);
+	check("earth: a vertex keeps its picture coordinate, within the picture, under its level", wrong_u == 0);
+
+	// The same tree with a picture that isn't green there doesn't sway; nor does any of a mesh too coarse to
+	// tell a tree by, or one with no grid.
+	for (uint32_t i = 0; i < FOLIAGE_VERTICES; i++) {
+		vertices[(size_t)i * EARTH_VERTEX_FLOATS + 3] = 0.5f;
+		leafy[i] = 0;
+	}
+	const uint32_t grey = earth_foliage(grid, origin, &part, 1);
+	for (uint32_t i = 0; i < FOLIAGE_VERTICES; i++) {
+		vertices[(size_t)i * EARTH_VERTEX_FLOATS + 0] *= 4.0f;
+		vertices[(size_t)i * EARTH_VERTEX_FLOATS + 1] *= 4.0f;
+		leafy[i] = 200;
+	}
+	earth_grid_make(grid, origin, &grid_part, 1);
+	const uint32_t coarse = earth_foliage(grid, origin, &part, 1);
+	vertices[3] = 1.5f;
+	const uint32_t no_grid = earth_foliage(NULL, origin, &part, 1);
+	check("earth: what isn't green doesn't sway, nor anything of a mesh too coarse to tell a tree by or with no "
+		"grid, whose picture coordinates are still kept within the picture", grey == 0 && coarse == 0 &&
+		no_grid == 0 && vertices[3] == 1.0f);
+	free(grid);
+	free(leafy);
+	free(indices);
+	free(vertices);
+}
+
 // The tiles the little map's ground is drawn of, from straight above.
 static void check_earth_map(void)
 {
@@ -4703,6 +4823,7 @@ int main(void)
 	check_earth_tree();
 	check_earth_view();
 	check_earth_map();
+	check_earth_foliage();
 	check_earth_prune();
 	check_earth_mesh();
 	check_dxt();

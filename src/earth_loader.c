@@ -316,9 +316,28 @@ static void free_parts(EarthLoaded *loaded)
 	loaded->grid = NULL;
 }
 
-// Makes a tile's file into what the GPU takes. False, with the reason, if it can't.
-static bool make_mesh(const uint8_t *bytes, size_t size_bytes, EarthLoaded *loaded, float *pictures_s,
-	char why[EARTH_WHY_MAX])
+// How leafy a picture is about a place in it, 0 to 255: the average of the texel there and those about it.
+static uint8_t leafy_about(const Image *picture, float u, float v)
+{
+	const int32_t x = (int32_t)(u * (float)picture->width);
+	const int32_t y = (int32_t)(v * (float)picture->height);
+	uint32_t sum = 0;
+	for (int32_t down = -1; down <= 1; down++) {
+		for (int32_t across = -1; across <= 1; across++) {
+			int32_t at_x = x + across;
+			int32_t at_y = y + down;
+			at_x = at_x < 0 ? 0 : at_x >= (int32_t)picture->width ? (int32_t)picture->width - 1 : at_x;
+			at_y = at_y < 0 ? 0 : at_y >= (int32_t)picture->height ? (int32_t)picture->height - 1 : at_y;
+			sum += earth_leafy(picture->argb[(size_t)at_y * picture->width + (size_t)at_x]);
+		}
+	}
+	return (uint8_t)(sum / 9);
+}
+
+// Makes a tile's file into what the GPU takes. False, with the reason, if it can't. `leafy` gets, from
+// malloc, how leafy each part's picture is at each of its vertices, for the trees (earth_foliage).
+static bool make_parts(const uint8_t *bytes, size_t size_bytes, EarthLoaded *loaded, float *pictures_s,
+	char why[EARTH_WHY_MAX], uint8_t *leafy[EARTH_PARTS_MAX])
 {
 	static const char no_memory[] = "there is no memory for it";
 	EarthMesh mesh;
@@ -354,6 +373,11 @@ static bool make_mesh(const uint8_t *bytes, size_t size_bytes, EarthLoaded *load
 			(void)snprintf(why, EARTH_WHY_MAX, "a picture of it didn't decode");
 			return false;
 		}
+		uint8_t *const greens = picture.width > 0 && picture.height > 0 ? malloc(from->vertex_count) : NULL;
+		for (uint32_t k = 0; k < from->vertex_count && greens; k++)
+			greens[k] = leafy_about(&picture, part->vertices[(size_t)k * EARTH_VERTEX_FLOATS + 3],
+				part->vertices[(size_t)k * EARTH_VERTEX_FLOATS + 4]);
+		leafy[loaded->part_count - 1] = greens;
 		const bool fits = image_fit_blocks(&picture, PICTURE_MOST);
 		// With its halvings where the GPU can keep them, so that it doesn't glitter from further off.
 		const uint32_t levels = fits ? image_dxt1_levels(picture.width, picture.height) : 0;
@@ -392,7 +416,22 @@ static bool make_mesh(const uint8_t *bytes, size_t size_bytes, EarthLoaded *load
 		if (loaded->grid)
 			earth_grid_make(loaded->grid, loaded->origin, parts, loaded->part_count);
 	}
+	// What of the mesh is a tree's crown is said in its vertices, for the shaders to sway and to leaf.
+	EarthFoliagePart foliage[EARTH_PARTS_MAX];
+	for (uint32_t i = 0; i < loaded->part_count; i++)
+		foliage[i] = (EarthFoliagePart){ loaded->parts[i].vertices, loaded->parts[i].vertex_count, leafy[i] };
+	loaded->leaves = earth_foliage(loaded->grid, loaded->origin, foliage, loaded->part_count);
 	return true;
+}
+
+static bool make_mesh(const uint8_t *bytes, size_t size_bytes, EarthLoaded *loaded, float *pictures_s,
+	char why[EARTH_WHY_MAX])
+{
+	uint8_t *leafy[EARTH_PARTS_MAX] = { NULL };
+	const bool made = make_parts(bytes, size_bytes, loaded, pictures_s, why, leafy);
+	for (uint32_t i = 0; i < EARTH_PARTS_MAX; i++)
+		free(leafy[i]);
+	return made;
 }
 
 // Fetches a file the view wants and makes it ready. The result is always something to queue.

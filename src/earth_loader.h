@@ -72,6 +72,8 @@ typedef struct {
 	// The mesh's heights as a grid, from malloc, if it is fine enough to stand on and there was memory: whoever
 	// takes the mesh may take the grid for its own, and leave NULL here.
 	EarthGrid *grid;
+	// How many of its vertices are of a tree's crown, and so sway (earth_foliage).
+	uint32_t leaves;
 	// Whose the mesh says its pictures are.
 	char copyright[EARTH_COPYRIGHT_MAX];
 } EarthLoaded;

@@ -139,6 +139,9 @@ typedef struct {
 	uint32_t map_tiles_most;
 	uint32_t map_triangles_most;
 	uint32_t map_frames;
+	// The meshes taken that have a tree's crown in them, and the vertices of those that sway.
+	uint32_t leafy_meshes;
+	uint32_t leafy_vertices;
 } EarthDraw;
 
 // The ground's grain from close by (earth.frag): how long a repeat of it is and the distance it is gone by, in
@@ -151,6 +154,12 @@ typedef struct {
 // The sea's glint on the photographs (earth.frag): the distance from the camera it is whole from, metres; it
 // is gone at a quarter of that, as from close by what is dark and blue is as likely a shadow as water.
 #define EARTH_GLINT_WHOLE_M 120000.0
+// The trees' sway (earth.vert): how far a crown's top goes with the wind and how long a swing takes, and the
+// same for the quicker, smaller swing across it. Metres and seconds.
+#define EARTH_SWAY_M 0.11
+#define EARTH_SWAY_SECONDS 4.3
+#define EARTH_GUST_M 0.04
+#define EARTH_GUST_SECONDS 1.9
 
 // What the meshes are lit with besides the sun: the clouds' map on a cube and its sampler, how dark their shadows
 // are and how high the clouds stand (globe.frag takes the same).
@@ -163,6 +172,8 @@ typedef struct {
 	const XsdkTexture *grain;
 	const XsdkSamplerState *grain_sampler;
 	float grain_middle;
+	// The seconds since the app started, which the trees sway by.
+	float seconds;
 } EarthLook;
 
 // Makes the shaders and takes the memory. Without either there are no tiles, and the reason is logged.

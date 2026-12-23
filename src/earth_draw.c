@@ -85,7 +85,7 @@ static const XsdkVertexElement layout[] = {
 	{ .usage = XSDK_USAGE_TEXCOORD, .format = XSDK_VERTEX_FLOAT2, .offset_bytes = COORDS_OFFSET_BYTES },
 };
 
-_Static_assert(EARTH_VERT_PUSH_REGISTERS == 6, "earth.vert takes a mat4 and two vec4");
+_Static_assert(EARTH_VERT_PUSH_REGISTERS == 8, "earth.vert takes a mat4 and four vec4");
 _Static_assert(EARTH_FRAG_PUSH_REGISTERS == 5, "earth.frag takes five vec4");
 
 static double seconds_now(void)
@@ -568,6 +568,11 @@ static Placing place_mesh(EarthDraw *earth, uint32_t node, uint32_t *units_wante
 	earth->tree.nodes[node].state = EARTH_HELD;
 	earth->tree.nodes[node].held = place;
 	earth->meshes_taken++;
+	if (loaded->leaves > 0) {
+		earth->leafy_vertices += loaded->leaves;
+		if (earth->leafy_meshes++ == 0)
+			app_log("earth: the first mesh with a tree in it: %u of its vertices sway", (unsigned)loaded->leaves);
+	}
 	held->owners = owners_of(earth, loaded->copyright);
 	return PLACED;
 }
@@ -777,6 +782,22 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 	xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_1, look->cover, look->cover_sampler);
 	xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_2, look->grain, look->grain_sampler);
 	xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH, camera->ground_projection.m, 4);
+	// The wind on the trees' crowns: a slow swing along the ground to the east of the camera and a quicker,
+	// smaller one to its north, each so far through its time.
+	const Vec3 up = vec3_normalize(camera->eye);
+	float east[3] = { up.z, 0.0f, -up.x };
+	const float level = sqrtf(east[0] * east[0] + east[2] * east[2]);
+	east[0] = level > 1e-6f ? east[0] / level : 1.0f;
+	east[2] = level > 1e-6f ? east[2] / level : 0.0f;
+	const float north[3] = { up.y * east[2] - up.z * east[1], up.z * east[0] - up.x * east[2],
+		up.x * east[1] - up.y * east[0] };
+	const float swing = (float)(EARTH_SWAY_M / EARTH_RADIUS_M);
+	const float gust = (float)(EARTH_GUST_M / EARTH_RADIUS_M);
+	const float wind[8] = {
+		east[0] * swing, east[1] * swing, east[2] * swing, fmodf(look->seconds / (float)EARTH_SWAY_SECONDS, 1.0f),
+		north[0] * gust, north[1] * gust, north[2] * gust, fmodf(look->seconds / (float)EARTH_GUST_SECONDS, 1.0f),
+	};
+	xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH + 6, wind, 2);
 
 	const EarthChosen *const chosen = &earth->chosen;
 	// With a tile standing in, every tile writes its mark to the frame's stencil where it is seen, and one
@@ -918,6 +939,9 @@ uint32_t earth_draw_map(EarthDraw *earth, const EarthMapView *map, const EarthLo
 	xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_1, look->cover, look->cover_sampler);
 	xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_2, look->grain, look->grain_sampler);
 	xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH, projection.m, 4);
+	// The map's trees stand still.
+	const float no_wind[8] = { 0.0f };
+	xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH + 6, no_wind, 2);
 
 	uint32_t mark_of = 0xFFFFFFFFu;
 	for (uint32_t i = 0; i < count; i++) {
