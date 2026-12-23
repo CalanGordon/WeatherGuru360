@@ -118,6 +118,14 @@ typedef struct {
 	uint32_t owner_tiles[EARTH_OWNERS_MAX];
 } EarthDraw;
 
+// The ground's grain from close by (earth.frag): how long a repeat of it is and the distance it is gone by, in
+// metres; the same for the fine grain, as a share of the repeat; and how strong both are.
+#define EARTH_GRAIN_REPEAT_M 10.0
+#define EARTH_GRAIN_GONE_M 300.0
+#define EARTH_GRAIN_FINER 6.0
+#define EARTH_GRAIN_FINE_GONE_M 60.0
+#define EARTH_GRAIN_STRENGTH 0.3
+
 // What the meshes are lit with besides the sun: the clouds' map on a cube and its sampler, how dark their shadows
 // are and how high the clouds stand (globe.frag takes the same).
 typedef struct {
@@ -125,6 +133,10 @@ typedef struct {
 	const XsdkSamplerState *cover_sampler;
 	float shadows;
 	float shadow_height;
+	// The noise the ground has as its grain from close by, its sampler, which repeats it, and its middle value.
+	const XsdkTexture *grain;
+	const XsdkSamplerState *grain_sampler;
+	float grain_middle;
 } EarthLook;
 
 // Makes the shaders and takes the memory. Without either there are no tiles, and the reason is logged.

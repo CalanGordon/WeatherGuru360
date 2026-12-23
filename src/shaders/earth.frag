@@ -4,10 +4,13 @@
 // ground does (globe.frag), and is left by night as the land by moonlight, dark and blue.
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec3 v_from_eye;
+layout(location = 2) in vec3 v_grain;
 layout(location = 0) out vec4 o_color;
 layout(set = 0, binding = 0) uniform sampler2D u_picture;
 // The satellites' map of the clouds on a cube, looked up by direction from the Earth's centre.
 layout(set = 0, binding = 1) uniform samplerCube u_cover;
+// The noise that gives the clouds their billows, which repeats: the ground's grain from close by.
+layout(set = 0, binding = 2) uniform sampler3D u_grain;
 layout(push_constant) uniform Push {
 	// xyz: the unit vector to the sun.
 	vec4 sun;
@@ -17,13 +20,28 @@ layout(push_constant) uniform Push {
 	// from a cloud its shadow falls. z, w: the clouds map's value where the sky is clear, and 1 over the span from
 	// there to full cloud.
 	vec4 clouds;
+	// The grain. x: 1 over the distance it is gone by, in Earth radii. y: the same for the fine grain. z: how many
+	// times finer the fine grain is. w: how strong both are.
+	vec4 grain;
+	// x: the noise's middle value, which leaves the ground as light as it was.
+	vec4 grain_middle;
 } pc;
 
 void main()
 {
 	vec3 normal = normalize(pc.eye.xyz + v_from_eye);
 	float height = dot(normal, pc.sun.xyz);
-	vec3 day = texture(u_picture, v_uv).rgb;
+	vec3 photo = texture(u_picture, v_uv).rgb;
+
+	// A photograph has a texel for every 10 cm of the ground or more, and from close by that is a smear. So
+	// the ground nearer than that is given a grain of two sizes, which is no detail of the place, only a
+	// texture for the eye to rest on: more of it on what is green, where leaves and grass would be.
+	float away = sqrt(dot(v_from_eye, v_from_eye));
+	float coarse = (texture(u_grain, v_grain).r - pc.grain_middle.x) * clamp(1.0 - away * pc.grain.x, 0.0, 1.0);
+	float fine = (texture(u_grain, v_grain * pc.grain.z).r - pc.grain_middle.x) *
+		clamp(1.0 - away * pc.grain.y, 0.0, 1.0);
+	float leafy = clamp((photo.g - max(photo.r, photo.b)) * 6.0, 0.0, 1.0);
+	vec3 day = photo * (1.0 + (coarse + fine) * pc.grain.w * (1.0 + leafy));
 
 	float daylight = smoothstep(-0.10, 0.22, height);
 	float dusk = smoothstep(-0.10, 0.02, height) * (1.0 - smoothstep(0.02, 0.30, height));

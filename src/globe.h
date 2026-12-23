@@ -62,6 +62,8 @@ typedef struct {
 	// into, which is then a texture.
 	XsdkTexture cover;
 	XsdkTexture noise;
+	// Its middle value, 0 to 1.
+	float noise_middle;
 	XsdkTexture clouds_frame;
 	XsdkTexture ramp;
 	XsdkSamplerState map_sampler;

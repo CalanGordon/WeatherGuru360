@@ -252,6 +252,7 @@ static void make_borders(Globe *globe)
 		write_gpu(globe->line_memory + vertices_bytes / 4, indices, LINE_INDICES_BYTES);
 		app_log("globe: the borders are %u ribbons, %u of them the finest, in %u KB, and %u places have names",
 			(unsigned)atlas->ribbon_count, (unsigned)(atlas->level_first[1] - atlas->level_first[0]),
+			(unsigned)((vertices_bytes + LINE_INDICES_BYTES) / 1024), (unsigned)atlas->place_count);
 	} else {
 		app_log("globe: no memory for the borders' %u ribbons", (unsigned)atlas->ribbon_count);
 		if (globe->line_memory)
@@ -484,11 +485,17 @@ static bool make_noise(Globe *globe)
 	xsdk_texture_attach(&globe->noise, texels);
 	const double start = seconds_now();
 	clouds_noise(values);
+	// Its middle value, which the ground's grain is measured from (earth.frag).
+	uint64_t sum = 0;
+	for (size_t i = 0; i < (size_t)side * side * side; i++)
+		sum += values[i];
+	globe->noise_middle = (float)sum / ((float)side * (float)side * (float)side * 255.0f);
 	for (uint32_t slice = 0; slice < side; slice++)
 		xsdk_texture_upload_slice_rows(&globe->noise, 0, slice, 0, side, values + (size_t)slice * side * side, side);
 	xsdk_gpu_invalidate(globe->noise.address, globe->noise.size_bytes);
 	free(values);
-	app_log("globe: the clouds' noise, %u a side, made in %.2f s", (unsigned)side, seconds_now() - start);
+	app_log("globe: the clouds' noise, %u a side, made in %.2f s, its middle value %.3f", (unsigned)side,
+		seconds_now() - start, (double)globe->noise_middle);
 	return true;
 }
 
@@ -1191,6 +1198,9 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 	if (globe->earth_drawn) {
 		const float shown = clouds_shown(globe, frame);
 		const EarthLook look = {
+			.grain = &globe->noise,
+			.grain_sampler = &globe->noise_sampler,
+			.grain_middle = globe->noise_middle,
 			.cover = &globe->cover,
 			.cover_sampler = &globe->cover_sampler,
 			.shadows = CLOUDS_SHADOW * shown,

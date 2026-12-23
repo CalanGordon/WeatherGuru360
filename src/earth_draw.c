@@ -69,8 +69,8 @@ static const XsdkVertexElement layout[] = {
 	{ .usage = XSDK_USAGE_TEXCOORD, .format = XSDK_VERTEX_FLOAT2, .offset_bytes = COORDS_OFFSET_BYTES },
 };
 
-_Static_assert(EARTH_VERT_PUSH_REGISTERS == 5, "earth.vert takes a mat4 and a vec4");
-_Static_assert(EARTH_FRAG_PUSH_REGISTERS == 3, "earth.frag takes three vec4");
+_Static_assert(EARTH_VERT_PUSH_REGISTERS == 6, "earth.vert takes a mat4 and two vec4");
+_Static_assert(EARTH_FRAG_PUSH_REGISTERS == 5, "earth.frag takes five vec4");
 
 static double seconds_now(void)
 {
@@ -668,6 +668,9 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 		sun.x, sun.y, sun.z, 0.0f,
 		camera->eye.x, camera->eye.y, camera->eye.z, 0.0f,
 		look->shadows, look->shadow_height, CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR),
+		(float)(EARTH_RADIUS_M / EARTH_GRAIN_GONE_M), (float)(EARTH_RADIUS_M / EARTH_GRAIN_FINE_GONE_M),
+		(float)EARTH_GRAIN_FINER, (float)EARTH_GRAIN_STRENGTH,
+		look->grain_middle, 0.0f, 0.0f, 0.0f,
 	};
 	xsdk_gpu_set_blend(&earth->opaque);
 	xsdk_gpu_set_depth_stencil(&earth->depth_on);
@@ -676,6 +679,7 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 	xsdk_built_shader_set_literals(&earth_frag);
 	xsdk_gpu_set_pixel_constants(EARTH_FRAG_PUSH, pixel_constants, EARTH_FRAG_PUSH_REGISTERS);
 	xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_1, look->cover, look->cover_sampler);
+	xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_2, look->grain, look->grain_sampler);
 	xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH, camera->ground_projection.m, 4);
 
 	const EarthChosen *const chosen = &earth->chosen;
@@ -688,13 +692,19 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 		if (held->dying || held->node != chosen->drawn[i])
 			continue;
 		// The mesh's middle from the camera, in doubles: close to the ground a float of either is a metre out.
-		const float centre[4] = {
+		// And where that middle is in the grain: its place in repeats, less the whole ones, in doubles too.
+		const double repeats = EARTH_RADIUS_M / EARTH_GRAIN_REPEAT_M;
+		const float centre[8] = {
 			(float)(held->origin[0] - camera->eye_exact[0]),
 			(float)(held->origin[1] - camera->eye_exact[1]),
 			(float)(held->origin[2] - camera->eye_exact[2]),
 			0.0f,
+			(float)fmod(held->origin[0] * repeats, 1.0),
+			(float)fmod(held->origin[1] * repeats, 1.0),
+			(float)fmod(held->origin[2] * repeats, 1.0),
+			(float)repeats,
 		};
-		xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH + 4, centre, 1);
+		xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH + 4, centre, 2);
 		for (uint32_t p = 0; p < held->part_count; p++) {
 			const EarthHeldPart *const part = &held->parts[p];
 			xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_0, &part->picture, &earth->sampler);
