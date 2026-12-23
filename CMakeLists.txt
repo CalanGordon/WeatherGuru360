@@ -55,6 +55,7 @@ add_executable(app
 	src/net.c
 	src/shot.c
 	src/stb_impl.c
+	src/street.c
 	src/sun.c
 	src/terrain.c
 	src/terrain_loader.c
@@ -89,6 +90,8 @@ xsdk_add_shaders(app
 	src/shaders/bar.vert
 	src/shaders/car.frag
 	src/shaders/car.vert
+	src/shaders/street.frag
+	src/shaders/street.vert
 	src/shaders/city.frag
 	src/shaders/city.vert
 	src/shaders/cloud.frag

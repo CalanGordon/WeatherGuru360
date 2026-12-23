@@ -38,6 +38,7 @@ extern "C" {
 #include "../src/clouds.h"
 #include "../src/gzip.h"
 #include "../src/image.h"
+#include "../src/street.h"
 #include "../src/sun.h"
 #include "../src/terrain.h"
 #include "../src/tiles.h"
@@ -366,6 +367,12 @@ namespace line_vert {
 }
 namespace line_frag {
 #include "line.frag.h"
+}
+namespace street_vert {
+#include "street.vert.h"
+}
+namespace street_frag {
+#include "street.frag.h"
 }
 namespace car_vert {
 #include "car.vert.h"
@@ -1529,6 +1536,285 @@ static CarDrawn draw_car(const Car &car, const CarModel &model, const Camera &ca
 	return drawn;
 }
 
+// The street (src/street.h): Mapillary's photographs of a place, each on the mesh Mapillary made of what it
+// saw, through street.vert and street.frag as the console runs them.
+struct StreetCorner {
+	vec4 clip;
+	vec3 camera;
+	vec2 uv;
+};
+
+static StreetCorner between(const StreetCorner &a, const StreetCorner &b, float t)
+{
+	StreetCorner c;
+	c.clip = a.clip + (b.clip - a.clip) * t;
+	c.camera = a.camera + (b.camera - a.camera) * t;
+	c.uv = vec2(a.uv.x + (b.uv.x - a.uv.x) * t, a.uv.y + (b.uv.y - a.uv.y) * t);
+	return c;
+}
+
+// A photograph as the frames hold it: what the server said of it, its mesh and its picture.
+struct StreetShown {
+	StreetPhoto photo;
+	StreetMesh mesh;
+	std::vector<Level> picture;
+};
+
+// Draws the triangle's part in rows row_from to row_to with street.frag, where no nearer group of photographs
+// has drawn (`owner`, as the console's stencil has it) and it is no further than what this group has there.
+static void fill_street(const StreetCorner corner[3], uint32_t row_from, uint32_t row_to, uint8_t group,
+	std::vector<vec3> &colour, std::vector<float> &depth, std::vector<uint8_t> &owner)
+{
+	float x[3];
+	float y[3];
+	float z[3];
+	float over_w[3];
+	for (int i = 0; i < 3; i++) {
+		over_w[i] = 1.0f / corner[i].clip.w;
+		x[i] = (corner[i].clip.x * over_w[i] * 0.5f + 0.5f) * (float)WIDTH;
+		y[i] = (0.5f - corner[i].clip.y * over_w[i] * 0.5f) * (float)HEIGHT;
+		z[i] = corner[i].clip.z * over_w[i];
+	}
+	const float area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+	if (std::fabs(area) < 1e-6f)
+		return;
+	const float left = std::fmin(x[0], std::fmin(x[1], x[2]));
+	const float right = std::fmax(x[0], std::fmax(x[1], x[2]));
+	const float top = std::fmin(y[0], std::fmin(y[1], y[2]));
+	const float bottom = std::fmax(y[0], std::fmax(y[1], y[2]));
+	if (right < 0.0f || left >= (float)WIDTH || bottom < (float)row_from || top >= (float)row_to)
+		return;
+	const uint32_t x_from = (uint32_t)std::fmax(std::floor(left), 0.0f);
+	const uint32_t x_to = (uint32_t)std::fmin(std::ceil(right) + 1.0f, (float)WIDTH);
+	const uint32_t y_from = (uint32_t)std::fmax(std::floor(top), (float)row_from);
+	const uint32_t y_to = (uint32_t)std::fmin(std::ceil(bottom) + 1.0f, (float)row_to);
+	using namespace glsl::street_frag;
+	for (uint32_t row = y_from; row < y_to; row++) {
+		for (uint32_t column = x_from; column < x_to; column++) {
+			const float px = (float)column + 0.5f;
+			const float py = (float)row + 0.5f;
+			const float b0 = ((x[1] - px) * (y[2] - py) - (x[2] - px) * (y[1] - py)) / area;
+			const float b1 = ((x[2] - px) * (y[0] - py) - (x[0] - px) * (y[2] - py)) / area;
+			const float b2 = 1.0f - b0 - b1;
+			if (b0 < 0.0f || b1 < 0.0f || b2 < 0.0f)
+				continue;
+			const size_t at = (size_t)row * WIDTH + column;
+			const float far = b0 * z[0] + b1 * z[1] + b2 * z[2];
+			if (owner[at] > group || (owner[at] == group && far > depth[at]))
+				continue;
+			const float q0 = b0 * over_w[0];
+			const float q1 = b1 * over_w[1];
+			const float q2 = b2 * over_w[2];
+			const float q = 1.0f / (q0 + q1 + q2);
+			v_camera = (corner[0].camera * q0 + corner[1].camera * q1 + corner[2].camera * q2) * q;
+			v_uv = vec2((corner[0].uv.x * q0 + corner[1].uv.x * q1 + corner[2].uv.x * q2) * q,
+				(corner[0].uv.y * q0 + corner[1].uv.y * q1 + corner[2].uv.y * q2) * q);
+			glsl::street_frag::main();
+			owner[at] = group;
+			depth[at] = far;
+			colour[at] = vec3(o_color.r, o_color.g, o_color.b);
+		}
+	}
+}
+
+// Draws a photograph's mesh for a camera, as one of a group that nearer groups hide: the greater the group,
+// the nearer.
+static void draw_street(const StreetShown &shown, const Camera &camera, float daylight, uint8_t group,
+	std::vector<vec3> &colour, std::vector<float> &depth, std::vector<uint8_t> &owner)
+{
+	float constants[STREET_VERTEX_CONSTANTS];
+	street_vertex_constants(&shown.mesh, camera.eye_exact, constants);
+	float lens[STREET_PIXEL_CONSTANTS];
+	street_pixel_constants(&shown.photo, daylight, lens);
+	std::vector<StreetCorner> corners(shown.mesh.vertex_count);
+	{
+		using namespace glsl::street_vert;
+		static_assert(sizeof pc == sizeof camera.ground_projection.m + sizeof constants, "street.vert's constants");
+		memcpy(&pc, camera.ground_projection.m, sizeof camera.ground_projection.m);
+		memcpy((char *)&pc + sizeof camera.ground_projection.m, constants, sizeof constants);
+		for (uint32_t i = 0; i < shown.mesh.vertex_count; i++) {
+			const float *const v = &shown.mesh.vertices[(size_t)i * STREET_VERTEX_FLOATS];
+			a_place = vec3(v[0], v[1], v[2]);
+			a_camera = vec3(v[3], v[4], v[5]);
+			a_uv = vec2(v[6], v[7]);
+			glsl::street_vert::main();
+			corners[i].clip = glsl::gl_Position;
+			corners[i].camera = v_camera;
+			corners[i].uv = v_uv;
+		}
+	}
+	const int32_t bands = 24;
+#pragma omp parallel for schedule(dynamic, 1)
+	for (int32_t band = 0; band < bands; band++) {
+		static_assert(sizeof glsl::street_frag::pc == sizeof lens, "street.frag's constants");
+		memcpy(&glsl::street_frag::pc, lens, sizeof lens);
+		glsl::street_frag::u_photo.levels = &shown.picture;
+		const uint32_t row_from = (uint32_t)band * HEIGHT / (uint32_t)bands;
+		const uint32_t row_to = ((uint32_t)band + 1) * HEIGHT / (uint32_t)bands;
+		for (uint32_t i = 0; i + 2 < shown.mesh.index_count; i += 3) {
+			const StreetCorner *const triangle[3] = { &corners[shown.mesh.indices[i]],
+				&corners[shown.mesh.indices[i + 1]], &corners[shown.mesh.indices[i + 2]] };
+			StreetCorner kept[4];
+			int count = 0;
+			for (int k = 0; k < 3; k++) {
+				const StreetCorner &a = *triangle[k];
+				const StreetCorner &b = *triangle[(k + 1) % 3];
+				if (a.clip.z >= 0.0f)
+					kept[count++] = a;
+				if ((a.clip.z >= 0.0f) != (b.clip.z >= 0.0f))
+					kept[count++] = between(a, b, a.clip.z / (a.clip.z - b.clip.z));
+			}
+			for (int k = 1; k + 1 < count; k++) {
+				const StreetCorner fan[3] = { kept[0], kept[k], kept[k + 1] };
+				fill_street(fan, row_from, row_to, group, colour, depth, owner);
+			}
+		}
+	}
+}
+
+// A view of the street: from where, by how many metres back along the way it looks, to its right and up from
+// the first photograph's camera; which way it looks, degrees from north; and how far from straight down.
+struct StreetView {
+	const char *name;
+	float back_m;
+	float right_m;
+	float up_m;
+	float heading;
+	float tilt;
+};
+
+struct StreetDrawn {
+	// The share of the frame the photographs cover; and, of the pixels the first photograph drew, how far their
+	// colours are on average from the photograph's own where its lens saw that pixel's ray, 0 to 1.
+	double cover;
+	double off;
+	uint32_t compared;
+};
+
+static StreetDrawn draw_street_frame(const std::vector<StreetShown> &shown, const StreetView &view, float ground_m,
+	const char *path)
+{
+	const double pi = 3.14159265358979323846;
+	const double radius_m = 6378137.0;
+	const StreetPhoto &first = shown[0].photo;
+	// The camera looks, from `altitude` back, at a place on the ground's sphere lifted to the eye's height:
+	// that place is found so that the eye is where the view asks.
+	const double heading = (double)view.heading * pi / 180.0;
+	const double tilt = (double)view.tilt * pi / 180.0;
+	const double altitude_m = 0.5;
+	// The eye from the first photograph's camera, east and north, metres.
+	const double ahead_m = altitude_m * sin(tilt) - (double)view.back_m;
+	const double east_m = sin(heading) * ahead_m + cos(heading) * (double)view.right_m;
+	const double north_m = cos(heading) * ahead_m - sin(heading) * (double)view.right_m;
+	Camera camera = {};
+	camera.lat = first.lat + north_m / radius_m;
+	camera.lon = first.lon + east_m / (radius_m * cos(first.lat));
+	camera.heading = (float)heading;
+	camera.tilt = (float)tilt;
+	camera.altitude = (float)(altitude_m / radius_m);
+	const double eye_m = (double)ground_m + (double)shown[0].mesh.camera_m + (double)view.up_m;
+	camera.ground = (float)((eye_m - altitude_m * cos(tilt)) / radius_m);
+	camera.under = (float)((double)ground_m / radius_m);
+	camera_update(&camera, (float)WIDTH / (float)HEIGHT);
+
+	std::vector<vec3> colour((size_t)WIDTH * HEIGHT);
+	std::vector<float> depth((size_t)WIDTH * HEIGHT, 2.0f);
+	std::vector<uint8_t> owner((size_t)WIDTH * HEIGHT, 0);
+	const vec3 up = glsl::normalize(to_glsl(camera.eye));
+	for (uint32_t y = 0; y < HEIGHT; y++) {
+		for (uint32_t x = 0; x < WIDTH; x++) {
+			const float cx = ((float)x + 0.5f) / (float)WIDTH * 2.0f - 1.0f;
+			const float cy = 1.0f - ((float)y + 0.5f) / (float)HEIGHT * 2.0f;
+			const vec3 ray = glsl::normalize(to_glsl(camera.forward) +
+				to_glsl(camera.right) * (camera.tan_half_fov_x * cx) + to_glsl(camera.up) * (camera.tan_half_fov_y * cy));
+			const float lift = glsl::dot(ray, up);
+			colour[(size_t)y * WIDTH + x] = lift < 0.0f ? vec3(0.16f, 0.16f, 0.17f) :
+				glsl::mix(vec3(0.62f, 0.72f, 0.86f), vec3(0.25f, 0.42f, 0.74f), glsl::clamp(lift * 1.4f, 0.0f, 1.0f));
+		}
+	}
+	// The photographs taken at the first one's spot are one group, the nearest; each other is a group of its own.
+	const double first_at[3] = { cos(first.lat) * sin(first.lon), sin(first.lat), cos(first.lat) * cos(first.lon) };
+	for (size_t i = 0; i < shown.size(); i++) {
+		const bool same_spot = street_away(&shown[i].photo, first_at, radius_m) < 1.0;
+		const uint8_t group = same_spot ? 200 : (uint8_t)(199 - i);
+		draw_street(shown[i], camera, 1.0f, group, colour, depth, owner);
+	}
+
+	// What the first photograph's own lens saw along each pixel's ray, worked out here in doubles, apart from
+	// the mesh and the shaders: from the photograph's own camera the mesh's shape doesn't matter, and the frame
+	// must be the photograph.
+	StreetDrawn drawn = { 0.0, 0.0, 0 };
+	{
+		const double *const r = first.rotation;
+		const double angle = sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+		const double k[3] = { r[0] / angle, r[1] / angle, r[2] / angle };
+		const double east[3] = { cos(first.lon), 0.0, -sin(first.lon) };
+		const double north[3] = { -sin(first.lat) * sin(first.lon), cos(first.lat), -sin(first.lat) * cos(first.lon) };
+		glsl::sampler2D photo;
+		photo.levels = &shown[0].picture;
+		size_t covered = 0;
+		for (uint32_t y = 0; y < HEIGHT; y++) {
+			for (uint32_t x = 0; x < WIDTH; x++) {
+				const size_t at = (size_t)y * WIDTH + x;
+				covered += owner[at] != 0;
+				if (owner[at] != 200)
+					continue;
+				const double cx = ((double)x + 0.5) / (double)WIDTH * 2.0 - 1.0;
+				const double cy = 1.0 - ((double)y + 0.5) / (double)HEIGHT * 2.0;
+				double ray[3];
+				const float *const f = &camera.forward.x;
+				const float *const s = &camera.right.x;
+				const float *const u = &camera.up.x;
+				for (int axis = 0; axis < 3; axis++)
+					ray[axis] = (double)f[axis] + (double)s[axis] * (double)camera.tan_half_fov_x * cx +
+						(double)u[axis] * (double)camera.tan_half_fov_y * cy;
+				// The ray in the place's east, north and up, then turned about the photograph's axis (Rodrigues).
+				const double w[3] = { ray[0] * east[0] + ray[1] * east[1] + ray[2] * east[2],
+					ray[0] * north[0] + ray[1] * north[1] + ray[2] * north[2],
+					ray[0] * first_at[0] + ray[1] * first_at[1] + ray[2] * first_at[2] };
+				const double cross[3] = { k[1] * w[2] - k[2] * w[1], k[2] * w[0] - k[0] * w[2], k[0] * w[1] - k[1] * w[0] };
+				const double along = k[0] * w[0] + k[1] * w[1] + k[2] * w[2];
+				double c[3];
+				for (int axis = 0; axis < 3; axis++)
+					c[axis] = w[axis] * cos(angle) + cross[axis] * sin(angle) + k[axis] * along * (1.0 - cos(angle));
+				if (c[2] <= 0.0)
+					continue;
+				const double px = c[0] / c[2];
+				const double py = c[1] / c[2];
+				const double r2 = px * px + py * py;
+				const double bend = 1.0 + r2 * ((double)first.k1 + r2 * (double)first.k2);
+				const double pu = 0.5 + px * (double)first.focal * (double)first.across * bend;
+				const double pv = 0.5 + py * (double)first.focal * (double)first.down * bend;
+				// Off the photograph's edge the mesh shows the edge's pixels; nothing to hold those to.
+				if (pu < 0.01 || pu > 0.99 || pv < 0.01 || pv > 0.99)
+					continue;
+				const vec4 seen = glsl::texture(photo, vec2((float)pu, (float)pv));
+				drawn.off += (std::fabs((double)seen.r - (double)colour[at].r) + std::fabs((double)seen.g -
+					(double)colour[at].g) + std::fabs((double)seen.b - (double)colour[at].b)) / 3.0;
+				drawn.compared++;
+			}
+		}
+		drawn.cover = (double)covered / (double)colour.size();
+		drawn.off = drawn.compared ? drawn.off / (double)drawn.compared : 1.0;
+	}
+
+	std::vector<uint8_t> frame((size_t)WIDTH * HEIGHT * 3);
+	for (size_t at = 0; at < colour.size(); at++) {
+		frame[at * 3 + 0] = (uint8_t)(glsl::clamp(colour[at].r, 0.0f, 1.0f) * 255.0f + 0.5f);
+		frame[at * 3 + 1] = (uint8_t)(glsl::clamp(colour[at].g, 0.0f, 1.0f) * 255.0f + 0.5f);
+		frame[at * 3 + 2] = (uint8_t)(glsl::clamp(colour[at].b, 0.0f, 1.0f) * 255.0f + 0.5f);
+	}
+	FILE *const file = fopen(path, "wb");
+	if (!file || !stbi_write_jpg_to_func(write_bytes, file, (int)WIDTH, (int)HEIGHT, 3, frame.data(), 90)) {
+		fprintf(stderr, "preview: couldn't write %s\n", path);
+		exit(1);
+	}
+	fclose(file);
+	printf("%s: %s: the photographs cover %.1f%% of the frame; %u pixels of the first are %.4f from the photograph "
+		"itself on average\n", path, view.name, drawn.cover * 100.0, (unsigned)drawn.compared, drawn.off);
+	return drawn;
+}
+
 // A view of the car by itself: where the camera is about it, the car's own state, and the moment.
 struct CarView {
 	const char *name;
@@ -2176,6 +2462,59 @@ int main(int argc, char **argv)
 				failed = failed || !lit;
 			}
 		}
+	}
+	// The street (src/street.h), from four of Mapillary's photographs of one spot, taken by one camera looking
+	// four ways, and their meshes (tests/street/, credited in assets/README.md), through street.vert and
+	// street.frag as the console runs them. A test too: seen from a photograph's own camera, the frame is the
+	// photograph, whatever its mesh's shape; and from a few metres off the photographs still cover the view.
+	{
+		const size_t before = frames_so_far + 6;
+		const std::vector<uint8_t> answer = read_file("tests/street_sample.json");
+		static StreetPhoto photos[64];
+		const uint32_t count = answer.empty() ? 0 : street_read((const char *)answer.data(), answer.size(), photos, 64);
+		const char *const ids[] = { "1068009682756880", "1377839174489819", "1542896784301765", "2185371035361404" };
+		const float ground_m = 171.0f;
+		std::vector<StreetShown> shown(sizeof ids / sizeof ids[0]);
+		for (size_t i = 0; i < shown.size(); i++) {
+			bool made = false;
+			for (uint32_t k = 0; k < count && !made; k++) {
+				if (strcmp(photos[k].id, ids[i]) != 0)
+					continue;
+				shown[i].photo = photos[k];
+				const std::string name = std::string("tests/street/") + ids[i];
+				const std::vector<uint8_t> mesh = read_file((name + ".mesh").c_str());
+				made = !mesh.empty() && load_map((name + ".jpg").c_str(), shown[i].picture) &&
+					street_mesh_make(&shown[i].mesh, &photos[k], mesh.data(), mesh.size(), ground_m, 6378137.0);
+			}
+			if (!made) {
+				fprintf(stderr, "preview: the street's sample photograph %s couldn't be made ready\n", ids[i]);
+				return 1;
+			}
+		}
+		const StreetView street_views[] = {
+			{ "from a photograph's own camera, the way it looked", 0.0f, 0.0f, 0.0f, 212.2f, 80.0f },
+			{ "from the same place, between two photographs", 0.0f, 0.0f, 0.0f, 257.0f, 80.0f },
+			{ "from 5 m back and 1.5 m to the right, as from behind a car", 5.0f, 1.5f, 0.5f, 212.2f, 78.0f },
+			{ "from 4 m to the left, looking across the square", 0.0f, -4.0f, 0.0f, 150.0f, 80.0f },
+			{ "from 12 m over the camera, looking down the street", 6.0f, 0.0f, 12.0f, 212.2f, 55.0f },
+		};
+		for (size_t i = 0; i < sizeof street_views / sizeof street_views[0]; i++) {
+			char path[512];
+			snprintf(path, sizeof path, "%s/preview_%u.jpg", folder, (unsigned)(before + i));
+			const StreetDrawn drawn = draw_street_frame(shown, street_views[i], ground_m, path);
+			if (i < 2) {
+				const bool same = drawn.compared > (uint32_t)(WIDTH * HEIGHT / 5) && drawn.off < 0.02;
+				printf("%s: preview: from a photograph's own camera, street.vert and street.frag show the photograph as "
+					"its lens saw it: %s\n", same ? "PASS" : "FAIL", street_views[i].name);
+				failed = failed || !same;
+			}
+			const bool covered = drawn.cover > (i < 4 ? 0.55 : 0.3);
+			printf("%s: preview: the photographs of a spot cover the view from about it: %s\n",
+				covered ? "PASS" : "FAIL", street_views[i].name);
+			failed = failed || !covered;
+		}
+		for (StreetShown &one : shown)
+			street_mesh_free(&one.mesh);
 	}
 	free(tile);
 	atlas_close(&scene.atlas);

@@ -30,6 +30,7 @@
 #include "../src/image.h"
 #include "../src/json.h"
 #include "../src/mesh.h"
+#include "../src/street.h"
 #include "../src/sun.h"
 #include "../src/terrain.h"
 #include "../src/tiles.h"
@@ -3162,6 +3163,284 @@ static void check_car(void)
 	free(file);
 }
 
+// A protocol buffer's number as it is written, for the meshes the checks make themselves.
+static size_t street_test_varint(uint8_t *out, uint64_t value)
+{
+	size_t count = 0;
+	do {
+		out[count] = (uint8_t)((value & 0x7Fu) | (value > 0x7Fu ? 0x80u : 0u));
+		count++;
+		value >>= 7;
+	} while (value);
+	return count;
+}
+
+// A mesh's file of these places and corners, its numbers each by itself or packed together.
+static size_t street_test_file(uint8_t *out, const float *places, uint32_t floats, const uint32_t *corners,
+	uint32_t corner_count, bool packed)
+{
+	size_t at = 0;
+	if (packed) {
+		out[at++] = 0x0A;
+		at += street_test_varint(out + at, (uint64_t)floats * 4);
+	}
+	for (uint32_t i = 0; i < floats; i++) {
+		uint32_t bits;
+		memcpy(&bits, &places[i], sizeof bits);
+		if (!packed)
+			out[at++] = 0x0D;
+		for (int byte = 0; byte < 4; byte++)
+			out[at++] = (uint8_t)(bits >> (8 * byte));
+	}
+	if (packed) {
+		uint8_t body[256];
+		size_t size = 0;
+		for (uint32_t i = 0; i < corner_count; i++)
+			size += street_test_varint(body + size, corners[i]);
+		out[at++] = 0x12;
+		at += street_test_varint(out + at, size);
+		memcpy(out + at, body, size);
+		at += size;
+	} else {
+		for (uint32_t i = 0; i < corner_count; i++) {
+			out[at++] = 0x10;
+			at += street_test_varint(out + at, corners[i]);
+		}
+	}
+	return at;
+}
+
+// Mapillary's street-level photographs (src/street.h): the answer of a real request, with its signed addresses
+// taken out, and the mesh of one of its photographs, tests/street/.
+static void check_street(void)
+{
+	const double pi = 3.14159265358979323846;
+	const double radius_m = 6378137.0;
+	char query[STREET_QUERY_MAX];
+	street_query(query, 48.2 * pi / 180.0, 16.37 * pi / 180.0, 40.0);
+	double box[4] = { 0 };
+	const char *const from = strstr(query, "bbox=");
+	const bool asked = from && sscanf(from, "bbox=%lf,%lf,%lf,%lf", &box[0], &box[1], &box[2], &box[3]) == 4 &&
+		strncmp(query, "https://graph.mapillary.com/images?", 35) == 0 && strstr(query, "mesh") &&
+		!strstr(query, "access_token");
+	const double high_m = (box[3] - box[1]) * pi / 180.0 * radius_m;
+	const double wide_m = (box[2] - box[0]) * pi / 180.0 * radius_m * cos(48.2 * pi / 180.0);
+	check("street: a place's photographs are asked for in a box of 80 m about it, with no token in the address",
+		asked && fabs(high_m - 80.0) < 0.5 && fabs(wide_m - 80.0) < 0.5 && fabs((box[0] + box[2]) / 2 - 16.37) < 1e-6);
+
+	size_t json_bytes = 0;
+	char *const json = (char *)read_file("tests/street_sample.json", &json_bytes);
+	static StreetPhoto photos[64];
+	const uint32_t count = json ? street_read(json, json_bytes, photos, 64) : 0;
+	uint32_t sound = 0;
+	uint32_t sample = count;
+	for (uint32_t i = 0; i < count; i++) {
+		const StreetPhoto *const photo = &photos[i];
+		const double angle = sqrt(photo->rotation[0] * photo->rotation[0] + photo->rotation[1] * photo->rotation[1] +
+			photo->rotation[2] * photo->rotation[2]);
+		if (photo->id[0] && fabs(photo->lat * 180.0 / pi - 48.208) < 0.001 &&
+			fabs(photo->lon * 180.0 / pi - 16.374) < 0.001 &&
+			angle > 0.0 && photo->focal > 0.2f && photo->focal < 2.0f && photo->scale > 0.5f && photo->scale < 2.0f &&
+			photo->taken > 1200000000 && photo->creator[0] && photo->across >= 1.0f && photo->down >= 1.0f &&
+			strncmp(photo->picture_url, "https://", 8) == 0 && strncmp(photo->mesh_url, "https://", 8) == 0)
+			sound++;
+		if (strcmp(photo->id, "1068009682756880") == 0)
+			sample = i;
+	}
+	printf("street: the sample answer has %u photographs that can be shown, %u of them sound\n", (unsigned)count,
+		(unsigned)sound);
+	check("street: the sample answer's photographs are read, each with a place, a way it looked, a lens and addresses",
+		count >= 25 && count <= 59 && sound == count && sample < count);
+	check("street: an answer that is cut short or isn't one gives no photographs",
+		json && street_read(json, json_bytes / 2, photos + 60, 4) <= 4 &&
+		street_read("{\"error\":{}}", 12, photos + 60, 4) == 0 &&
+		street_read("", 0, photos + 60, 4) == 0);
+	if (sample >= count) {
+		free(json);
+		return;
+	}
+	const StreetPhoto photo = photos[sample];
+	check("street: the sample photograph is as the server has it",
+		fabs(photo.lat * 180.0 / pi - 48.2081) < 0.0003 && fabs(photo.focal - 0.5f) < 0.01f &&
+		strcmp(photo.creator, "eliasgander") == 0 && !photo.spherical && photo.taken / 100 == 16024002 &&
+		photo.across == 1.0f && photo.down == 1.0f);
+
+	size_t file_bytes = 0;
+	uint8_t *const file = read_file("tests/street/1068009682756880.mesh", &file_bytes);
+	StreetMesh mesh;
+	const float ground_m = 171.0f;
+	const bool made = file && street_mesh_make(&mesh, &photo, file, file_bytes, ground_m, radius_m);
+	check("street: the sample photograph's mesh is made", made && mesh.vertex_count > 500 && mesh.index_count > 1500 &&
+		mesh.index_count % 3 == 0);
+	if (made) {
+		const double up[3] = { cos(photo.lat) * sin(photo.lon), sin(photo.lat), cos(photo.lat) * cos(photo.lon) };
+		const double level = sqrt(up[0] * up[0] + up[2] * up[2]);
+		const double east[3] = { up[2] / level, 0.0, -up[0] / level };
+		const double north[3] = { up[1] * east[2] - up[2] * east[1], up[2] * east[0] - up[0] * east[2],
+			up[0] * east[1] - up[1] * east[0] };
+		// What the mesh says of the camera, with no use of the photograph's rotation: the vertices straight
+		// ahead of the lens, as the app's sphere has them, lie the way the server's compass says the camera
+		// looked, 212 degrees; those under the lens lie under it; and each is as far off as the lens saw it.
+		double ahead[3] = { 0 };
+		double worst_m = 0.0;
+		double lowest_m = 0.0;
+		uint32_t behind = 0;
+		uint32_t far = 0;
+		for (uint32_t i = 0; i < mesh.vertex_count; i++) {
+			const float *const v = &mesh.vertices[i * STREET_VERTEX_FLOATS];
+			const double world[3] = { (double)v[0] * radius_m, (double)v[1] * radius_m, (double)v[2] * radius_m };
+			const double away = sqrt(world[0] * world[0] + world[1] * world[1] + world[2] * world[2]);
+			const double seen = sqrt((double)v[3] * v[3] + (double)v[4] * v[4] + (double)v[5] * v[5]);
+			if (seen == 0.0)
+				continue;
+			worst_m = fmax(worst_m, fabs(away - seen));
+			behind += v[5] <= 0.0f;
+			far += v[5] > 200.5f;
+			const double up_m = world[0] * up[0] + world[1] * up[1] + world[2] * up[2];
+			lowest_m = fmin(lowest_m, up_m);
+			if (fabs((double)v[3]) < 0.2 * (double)v[5] && fabs((double)v[4]) < 0.2 * (double)v[5])
+				for (int axis = 0; axis < 3; axis++)
+					ahead[axis] += world[axis] / away;
+		}
+		double compass = atan2(ahead[0] * east[0] + ahead[1] * east[1] + ahead[2] * east[2],
+			ahead[0] * north[0] + ahead[1] * north[1] + ahead[2] * north[2]) * 180.0 / pi;
+		compass += compass < 0.0 ? 360.0 : 0.0;
+		const double lift = sqrt(mesh.origin[0] * mesh.origin[0] + mesh.origin[1] * mesh.origin[1] +
+			mesh.origin[2] * mesh.origin[2]);
+		printf("street: the sample mesh: %u vertices, %u triangles, what is ahead of the lens lies %.1f degrees from "
+			"north, the lowest of it %.1f m under the camera, the camera taken to be %.2f m over its ground\n",
+			(unsigned)mesh.vertex_count, (unsigned)(mesh.index_count / 3), compass, -lowest_m, (double)mesh.camera_m);
+		check("street: each vertex of the mesh is as far from the camera on the sphere as the lens saw it, none behind "
+			"the lens and none past 200 m", worst_m < 0.01 && behind == 0 && far == 0);
+		check("street: what is ahead of the lens lies the way the camera looked, 212 degrees from north",
+			fabs(compass - 212.2) < 8.0);
+		check("street: the camera stands over its ground by what its mesh says, a car's roof or so",
+			mesh.camera_m >= 1.2f && mesh.camera_m <= 4.0f &&
+			fabs((lift - 1.0) * radius_m - (double)ground_m - (double)mesh.camera_m) < 0.01 &&
+			fabs(mesh.origin[0] / lift - up[0]) < 1e-9 && fabs(mesh.origin[1] / lift - up[1]) < 1e-9);
+		const double eye[3] = { mesh.origin[0] + 1e-6, mesh.origin[1], mesh.origin[2] - 2e-6 };
+		float constants[STREET_VERTEX_CONSTANTS];
+		street_vertex_constants(&mesh, eye, constants);
+		float lens[STREET_PIXEL_CONSTANTS];
+		street_pixel_constants(&photo, 0.7f, lens);
+		check("street: a mesh is drawn from where its camera stood, from the eye, with its photograph's lens",
+			fabs((double)constants[0] + 1e-6) < 1e-10 && fabs((double)constants[2] - 2e-6) < 1e-10 &&
+			lens[0] == photo.focal && lens[1] == photo.focal && lens[2] == photo.k1 && lens[4] == 0.0f &&
+			lens[5] == 0.7f);
+		street_mesh_free(&mesh);
+	}
+	check("street: half a mesh's file, or none, is no mesh",
+		file && !street_mesh_make(&mesh, &photo, file, 7, ground_m, radius_m) &&
+		!street_mesh_make(&mesh, &photo, file, 0, ground_m, radius_m) && mesh.vertices == NULL);
+	free(file);
+
+	// A mesh of the checks' own: a wall 10 m ahead of a camera that looks north, level, written both ways a
+	// protocol buffer has; one corner far past the furthest drawn.
+	{
+		StreetPhoto north = photo;
+		// East, north and up into right, down and ahead: a quarter turn about east.
+		north.rotation[0] = pi / 2.0;
+		north.rotation[1] = 0.0;
+		north.rotation[2] = 0.0;
+		north.scale = 2.0f;
+		const float places[12] = { -8.0f, -6.0f, 20.0f, 8.0f, -6.0f, 20.0f, 8.0f, 4.0f, 20.0f, -8000.0f, 4000.0f,
+			20000.0f };
+		const uint32_t corners[6] = { 0, 1, 2, 0, 2, 3 };
+		static uint8_t one[512];
+		static uint8_t packed[512];
+		const size_t one_bytes = street_test_file(one, places, 12, corners, 6, false);
+		const size_t packed_bytes = street_test_file(packed, places, 12, corners, 6, true);
+		StreetMesh a;
+		StreetMesh b;
+		const bool both = street_mesh_make(&a, &north, one, one_bytes, 0.0f, radius_m) &&
+			street_mesh_make(&b, &north, packed, packed_bytes, 0.0f, radius_m);
+		bool same = both && a.vertex_count == 4 && b.vertex_count == 4 && a.index_count == 6 && b.index_count == 6 &&
+			memcmp(a.vertices, b.vertices, 4 * STREET_VERTEX_FLOATS * sizeof(float)) == 0 &&
+			memcmp(a.indices, b.indices, 6 * sizeof(uint16_t)) == 0;
+		check("street: a mesh's file reads the same with its numbers one by one or packed together", same);
+		if (both) {
+			const double up[3] = { cos(north.lat) * sin(north.lon), sin(north.lat), cos(north.lat) * cos(north.lon) };
+			const double level = sqrt(up[0] * up[0] + up[2] * up[2]);
+			const double east[3] = { up[2] / level, 0.0, -up[0] / level };
+			const double n[3] = { up[1] * east[2] - up[2] * east[1], up[2] * east[0] - up[0] * east[2],
+				up[0] * east[1] - up[1] * east[0] };
+			// The first corner: 4 m to the left of the lens, 3 m over it and 10 m ahead, with a metre two units.
+			const float *const v = a.vertices;
+			const double world[3] = { (double)v[0] * radius_m, (double)v[1] * radius_m, (double)v[2] * radius_m };
+			const double e_m = world[0] * east[0] + world[1] * east[1] + world[2] * east[2];
+			const double n_m = world[0] * n[0] + world[1] * n[1] + world[2] * n[2];
+			const double u_m = world[0] * up[0] + world[1] * up[1] + world[2] * up[2];
+			printf("street: a corner 4 m left of a lens that looks north, 3 m over it and 10 m ahead is %.3f m east, "
+				"%.3f m north and %.3f m up\n", e_m, n_m, u_m);
+			check("street: a camera that looks north has what is left of its lens to the west, what is over it up "
+				"and what is ahead to the north", fabs(e_m + 4.0) < 0.001 && fabs(n_m - 10.0) < 0.001 &&
+				fabs(u_m - 3.0) < 0.001);
+			const float *const last = &a.vertices[3 * STREET_VERTEX_FLOATS];
+			check("street: a vertex past the furthest drawn is brought to 200 m along its own ray",
+				fabsf(last[5] - 200.0f) < 0.01f && fabsf(last[3] + 80.0f) < 0.01f && fabsf(last[4] - 40.0f) < 0.01f);
+		}
+		// The same wall behind a panorama's camera, where the picture's left edge meets its right.
+		StreetPhoto round = north;
+		round.spherical = true;
+		const float behind[9] = { -2.0f, -2.0f, -20.0f, 2.0f, -2.0f, -20.0f, 0.0f, 2.0f, -20.0f };
+		const uint32_t three[3] = { 0, 1, 2 };
+		const size_t round_bytes = street_test_file(one, behind, 9, three, 3, true);
+		StreetMesh c;
+		const bool rounded = street_mesh_make(&c, &round, one, round_bytes, 0.0f, radius_m);
+		float least = 9.0f;
+		float most = -9.0f;
+		for (uint32_t i = 0; rounded && i < c.vertex_count; i++) {
+			least = fminf(least, c.vertices[i * STREET_VERTEX_FLOATS + 6]);
+			most = fmaxf(most, c.vertices[i * STREET_VERTEX_FLOATS + 6]);
+		}
+		check("street: a panorama's triangle over the picture's seam has its corners on one side of it",
+			rounded && c.vertex_count == 3 && most - least < 0.1f && most - least > 0.02f &&
+			fabsf(c.vertices[7] - (0.5f - atanf(0.1f) / (float)pi)) < 0.01f);
+		if (both) {
+			street_mesh_free(&a);
+			street_mesh_free(&b);
+		}
+		if (rounded)
+			street_mesh_free(&c);
+	}
+
+	// Which photographs a place shows: at the sample's own place, those of its visit, the nearest first.
+	{
+		const double towards[3] = { cos(photo.lat) * sin(photo.lon), sin(photo.lat), cos(photo.lat) * cos(photo.lon) };
+		uint32_t chosen[12];
+		const uint32_t chosen_count = street_choose(photos, count, towards, radius_m, 12.0, chosen, 12);
+		bool ordered = chosen_count > 0;
+		bool one_visit = true;
+		bool once = true;
+		double before = 0.0;
+		for (uint32_t i = 0; i < chosen_count; i++) {
+			const double away = street_away(&photos[chosen[i]], towards, radius_m);
+			ordered = ordered && away >= before && away <= 12.0;
+			before = away;
+			const int64_t apart = photos[chosen[i]].taken - photo.taken;
+			one_visit = one_visit && apart < 86400 && apart > -86400;
+			for (uint32_t k = 0; k < i; k++)
+				once = once && chosen[k] != chosen[i];
+		}
+		printf("street: at the sample photograph's place %u photographs are chosen of %u, the furthest %.1f m off\n",
+			(unsigned)chosen_count, (unsigned)count, before);
+		check("street: a place shows the photographs of one visit within reach, the nearest first, none twice",
+			chosen_count >= 8 && chosen_count <= 12 && ordered && one_visit && once &&
+			street_away(&photos[chosen[0]], towards, radius_m) < 0.5);
+		const double elsewhere[3] = { towards[0], towards[1] + 1e-4, towards[2] };
+		const double size = sqrt(elsewhere[0] * elsewhere[0] + elsewhere[1] * elsewhere[1] + elsewhere[2] * elsewhere[2]);
+		const double far[3] = { elsewhere[0] / size, elsewhere[1] / size, elsewhere[2] / size };
+		check("street: a place with no photograph within reach shows none",
+			street_choose(photos, count, far, radius_m, 30.0, chosen, 12) == 0);
+		// Twice the same photograph is shown once.
+		static StreetPhoto twice[2];
+		twice[0] = twice[1] = photo;
+		check("street: two photographs from one spot that look the same way are shown as one",
+			street_choose(twice, 2, towards, radius_m, 30.0, chosen, 12) == 1);
+	}
+	free(json);
+}
+
 int main(void)
 {
 	check_axes();
@@ -3191,6 +3470,7 @@ int main(void)
 	check_atlas();
 	check_earth_grid();
 	check_car();
+	check_street();
 	app_log_checks();
 	return failed ? 1 : 0;
 }
