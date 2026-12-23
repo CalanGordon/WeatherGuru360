@@ -119,7 +119,7 @@ enum {
 _Static_assert(LINE_VERT_PUSH_REGISTERS * 4 == ATLAS_VERTEX_CONSTANTS, "line.vert takes a mat4 and four vec4");
 _Static_assert(LINE_FRAG_PUSH_REGISTERS * 4 == ATLAS_PIXEL_CONSTANTS, "line.frag takes two vec4");
 _Static_assert(ROAD_VERT_PUSH_REGISTERS * 4 == ROADS_VERTEX_CONSTANTS, "road.vert takes a mat4 and two vec4");
-_Static_assert(ROADS_PIXEL_CONSTANTS == ATLAS_PIXEL_CONSTANTS, "the roads' lines are drawn by line.frag");
+_Static_assert((int)ROADS_PIXEL_CONSTANTS == (int)ATLAS_PIXEL_CONSTANTS, "the roads' lines are drawn by line.frag");
 _Static_assert(ROADS_RIBBON_BYTES == 4 * ATLAS_VERTEX_BYTES, "a road's ribbon has a border's layout");
 _Static_assert(ATLAS_VERTEX_BYTES == 28, "line_layout is of a vec3 and a vec4");
 _Static_assert(LINE_INDICES_BYTES % 4 == 0, "GPU memory is written a word at a time");
