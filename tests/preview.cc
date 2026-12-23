@@ -1562,7 +1562,7 @@ struct StreetShown {
 
 // Draws the triangle's part in rows row_from to row_to with street.frag, where no nearer group of photographs
 // has drawn (`owner`, as the console's stencil has it) and it is no further than what this group has there.
-static void fill_street(const StreetCorner corner[3], uint32_t row_from, uint32_t row_to, uint8_t group,
+static void fill_street(const StreetCorner corner[3], uint32_t row_from, uint32_t row_to, uint8_t mark, float slice,
 	std::vector<vec3> &colour, std::vector<float> &depth, std::vector<uint8_t> &owner)
 {
 	float x[3];
@@ -1600,7 +1600,7 @@ static void fill_street(const StreetCorner corner[3], uint32_t row_from, uint32_
 				continue;
 			const size_t at = (size_t)row * WIDTH + column;
 			const float far = b0 * z[0] + b1 * z[1] + b2 * z[2];
-			if (owner[at] > group || (owner[at] == group && far > depth[at]))
+			if (far > depth[at])
 				continue;
 			const float q0 = b0 * over_w[0];
 			const float q1 = b1 * over_w[1];
@@ -1610,22 +1610,23 @@ static void fill_street(const StreetCorner corner[3], uint32_t row_from, uint32_
 			v_uv = vec2((corner[0].uv.x * q0 + corner[1].uv.x * q1 + corner[2].uv.x * q2) * q,
 				(corner[0].uv.y * q0 + corner[1].uv.y * q1 + corner[2].uv.y * q2) * q);
 			glsl::street_frag::main();
-			owner[at] = group;
+			owner[at] = mark;
 			depth[at] = far;
-			colour[at] = vec3(o_color.r, o_color.g, o_color.b);
+			colour[at] = vec3(o_color.r, o_color.g, o_color.b) + colour[at] * (1.0f - o_color.a);
 		}
 	}
 }
 
 // Draws a photograph's mesh for a camera, as one of a group that nearer groups hide: the greater the group,
 // the nearer.
-static void draw_street(const StreetShown &shown, const Camera &camera, float daylight, uint8_t group,
+static void draw_street(const StreetShown &shown, const Camera &camera, float daylight, uint8_t mark, float slice,
+	float cover,
 	std::vector<vec3> &colour, std::vector<float> &depth, std::vector<uint8_t> &owner)
 {
 	float constants[STREET_VERTEX_CONSTANTS];
-	street_vertex_constants(&shown.mesh, camera.eye_exact, constants);
+	street_vertex_constants(shown.mesh.origin, camera.eye_exact, slice, constants);
 	float lens[STREET_PIXEL_CONSTANTS];
-	street_pixel_constants(&shown.photo, daylight, 1.0f, 1.0f, lens);
+	street_pixel_constants(&shown.photo, daylight, 1.0f, 1.0f, cover, lens);
 	std::vector<StreetCorner> corners(shown.mesh.vertex_count);
 	{
 		using namespace glsl::street_vert;
@@ -1643,6 +1644,8 @@ static void draw_street(const StreetShown &shown, const Camera &camera, float da
 			corners[i].uv = v_uv;
 		}
 	}
+	// The near plane is where the depth was 0 before it was put in its part of the frame's.
+	const auto near = [slice](const StreetCorner &c) { return c.clip.z - c.clip.w * slice; };
 	const int32_t bands = 24;
 #pragma omp parallel for schedule(dynamic, 1)
 	for (int32_t band = 0; band < bands; band++) {
@@ -1659,14 +1662,14 @@ static void draw_street(const StreetShown &shown, const Camera &camera, float da
 			for (int k = 0; k < 3; k++) {
 				const StreetCorner &a = *triangle[k];
 				const StreetCorner &b = *triangle[(k + 1) % 3];
-				if (a.clip.z >= 0.0f)
+				if (near(a) >= 0.0f)
 					kept[count++] = a;
-				if ((a.clip.z >= 0.0f) != (b.clip.z >= 0.0f))
-					kept[count++] = between(a, b, a.clip.z / (a.clip.z - b.clip.z));
+				if ((near(a) >= 0.0f) != (near(b) >= 0.0f))
+					kept[count++] = between(a, b, near(a) / (near(a) - near(b)));
 			}
 			for (int k = 1; k + 1 < count; k++) {
 				const StreetCorner fan[3] = { kept[0], kept[k], kept[k + 1] };
-				fill_street(fan, row_from, row_to, group, colour, depth, owner);
+				fill_street(fan, row_from, row_to, mark, slice, colour, depth, owner);
 			}
 		}
 	}
@@ -1681,6 +1684,8 @@ struct StreetView {
 	float up_m;
 	float heading;
 	float tilt;
+	// How far in the next spot's photograph is, 0 for not drawn, to 1.
+	float arrived;
 };
 
 struct StreetDrawn {
@@ -1732,13 +1737,11 @@ static StreetDrawn draw_street_frame(const std::vector<StreetShown> &shown, cons
 				glsl::mix(vec3(0.62f, 0.72f, 0.86f), vec3(0.25f, 0.42f, 0.74f), glsl::clamp(lift * 1.4f, 0.0f, 1.0f));
 		}
 	}
-	// The photographs taken at the first one's spot are one group, the nearest; each other is a group of its own.
-	const double first_at[3] = { cos(first.lat) * sin(first.lon), sin(first.lat), cos(first.lat) * cos(first.lon) };
-	for (size_t i = 0; i < shown.size(); i++) {
-		const bool same_spot = street_away(&shown[i].photo, first_at, radius_m) < 1.0;
-		const uint8_t group = same_spot ? 200 : (uint8_t)(199 - i);
-		draw_street(shown[i], camera, 1.0f, group, colour, depth, owner);
-	}
+	// The four photographs of the first one's spot under, and the next spot's over them as far as it is in.
+	for (size_t i = 0; i < 4 && i < shown.size(); i++)
+		draw_street(shown[i], camera, 1.0f, i == 0 ? 200 : 100, STREET_DEPTH_UNDER, 1.0f, colour, depth, owner);
+	if (view.arrived > 0.0f && shown.size() > 4)
+		draw_street(shown[4], camera, 1.0f, 50, STREET_DEPTH_OVER, view.arrived, colour, depth, owner);
 
 	// What the first photograph's own lens saw along each pixel's ray, worked out here in doubles, apart from
 	// the mesh and the shaders: from the photograph's own camera the mesh's shape doesn't matter, and the frame
@@ -2472,7 +2475,8 @@ int main(int argc, char **argv)
 		const std::vector<uint8_t> answer = read_file("tests/street_sample.json");
 		static StreetPhoto photos[64];
 		const uint32_t count = answer.empty() ? 0 : street_read((const char *)answer.data(), answer.size(), photos, 64);
-		const char *const ids[] = { "1068009682756880", "1377839174489819", "1542896784301765", "2185371035361404" };
+		const char *const ids[] = { "1068009682756880", "1377839174489819", "1542896784301765", "2185371035361404",
+			"1685678609168815" };
 		const float ground_m = 171.0f;
 		std::vector<StreetShown> shown(sizeof ids / sizeof ids[0]);
 		for (size_t i = 0; i < shown.size(); i++) {
@@ -2492,11 +2496,15 @@ int main(int argc, char **argv)
 			}
 		}
 		const StreetView street_views[] = {
-			{ "from a photograph's own camera, the way it looked", 0.0f, 0.0f, 0.0f, 212.2f, 80.0f },
-			{ "from the same place, between two photographs", 0.0f, 0.0f, 0.0f, 257.0f, 80.0f },
-			{ "from 5 m back and 1.5 m to the right, as from behind a car", 5.0f, 1.5f, 0.5f, 212.2f, 78.0f },
-			{ "from 4 m to the left, looking across the square", 0.0f, -4.0f, 0.0f, 150.0f, 80.0f },
-			{ "from 12 m over the camera, looking down the street", 6.0f, 0.0f, 12.0f, 212.2f, 55.0f },
+			{ "from a photograph's own camera, the way it looked", 0.0f, 0.0f, 0.0f, 212.2f, 80.0f, 0.0f },
+			{ "from the same place, between two photographs", 0.0f, 0.0f, 0.0f, 257.0f, 80.0f, 0.0f },
+			{ "from 5 m back and 1.5 m to the right, as from behind a car", 5.0f, 1.5f, 0.5f, 212.2f, 78.0f, 0.0f },
+			{ "from 4 m to the left, looking across the square", 0.0f, -4.0f, 0.0f, 150.0f, 80.0f, 0.0f },
+			{ "from 12 m over the camera, looking down the street", 6.0f, 0.0f, 12.0f, 212.2f, 55.0f, 0.0f },
+			{ "the way the car drove, from the spot itself", 0.0f, 0.0f, 0.0f, 32.5f, 80.0f, 0.0f },
+			{ "a third of the way to the next spot, its photograph a third in", -2.0f, 0.0f, 0.0f, 32.5f, 80.0f, 0.33f },
+			{ "two thirds of the way, two thirds in", -4.0f, 0.0f, 0.0f, 32.5f, 80.0f, 0.67f },
+			{ "at the next spot, its photograph all there is", -6.1f, 0.0f, 0.0f, 32.5f, 80.0f, 1.0f },
 		};
 		for (size_t i = 0; i < sizeof street_views / sizeof street_views[0]; i++) {
 			char path[512];
@@ -2508,7 +2516,7 @@ int main(int argc, char **argv)
 					"its lens saw it: %s\n", same ? "PASS" : "FAIL", street_views[i].name);
 				failed = failed || !same;
 			}
-			const bool covered = drawn.cover > (i < 4 ? 0.55 : 0.3);
+			const bool covered = drawn.cover > (i == 4 ? 0.3 : 0.55);
 			printf("%s: preview: the photographs of a spot cover the view from about it: %s\n",
 				covered ? "PASS" : "FAIL", street_views[i].name);
 			failed = failed || !covered;

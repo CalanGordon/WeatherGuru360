@@ -122,6 +122,8 @@ static const float CHASE_TURN_RATE = 3.5f;
 static const float CHASE_CLOSE_RATE = 2.2f;
 static const float CHASE_CLEAR_M = 1.6f;
 // The first picture of the car is taken once it has been driven for this long.
+// Photographs that never came, which the car's way along the street then leaves out.
+enum { RAIL_BAD_MAX = 8 };
 static const float SHOT_AFTER_CAR_SECONDS = 6.0f;
 // The D-pad moves the clock an hour a second at first, and faster the longer it's held.
 static const float CLOCK_RATE = 3600.0f;
@@ -207,6 +209,28 @@ typedef struct {
 	float street_seconds;
 	char street_creator[STREET_NAME_MAX];
 	uint32_t street_entered;
+	// The car's way along the photographs: the one the camera is at and the way travelled there; the one it is
+	// on its way to, how far that is and how much of the way it has come; its speed; the height of the road,
+	// which is taken to be level; what the driver asks; and the photographs that never came.
+	StreetPhoto rail_at;
+	StreetPhoto rail_to;
+	double rail_heading;
+	double rail_heading_to;
+	bool rail_moving;
+	float rail_hop_m;
+	float rail_share;
+	float rail_speed;
+	float rail_ground;
+	float rail_pedal;
+	float rail_wheel;
+	float rail_waited;
+	char rail_bad[RAIL_BAD_MAX][STREET_ID_MAX];
+	uint32_t rail_bad_count;
+	uint32_t street_list_number;
+	uint32_t rail_hops;
+	uint32_t rail_turns;
+	uint32_t rail_ends;
+	uint32_t rail_waits;
 	bool shot_street;
 	// Seconds the D-pad has moved the clock from now, and how long it has been held.
 	double clock_offset;
@@ -360,14 +384,10 @@ static void steer_forecast(App *app, uint16_t pressed, uint16_t buttons, float s
 static bool car_ground(void *context, const double towards[3], float *metres)
 {
 	App *const app = context;
-	// On the street the ground is the street's: level about each photograph, at its own ground's height.
+	// On the street's photographs the road is taken to be level.
 	if (app->street_view) {
-		double away_m = 0.0;
-		const StreetHeld *const held = street_draw_nearest(&app->globe.street, towards, EARTH_RADIUS_M, &away_m);
-		if (held) {
-			*metres = held->ground_m;
-			return true;
-		}
+		*metres = app->rail_ground;
+		return true;
 	}
 	app->car_asked++;
 	if (app->earth_view) {
@@ -397,78 +417,302 @@ static double sphere_radius_m(const App *app)
 
 // A puts the car on the ground where the camera looks, facing the way the camera does, and the driver in it;
 // A again lets the camera fly, and leaves the car where it stands.
-// The street's photographs show once one was taken within this of the car, metres, and until none is within
-// that: between the two the view doesn't flicker from one ground to the other.
-static const double STREET_ENTER_M = 22.0;
-static const double STREET_LEAVE_M = 32.0;
+// The street (street.h): where somebody has photographed it for Mapillary, the car is on rails along the
+// photographs. The view is from where each was taken, the car on the road ahead; going on glides to the next,
+// which fades in over the one left as the camera moves between them; and holding the stick left or right takes
+// the first street that leaves that way, if one was photographed. Where the photographs end, or where there
+// are none, the car is driven freely over the ground as before.
 static const float SHOT_AFTER_STREET_SECONDS = 5.0f;
+// The car joins the photographs from within this of one, metres.
+static const double RAIL_JOIN_M = 18.0;
+// Every camera is taken to have stood this far over the road, metres, and the car is this far ahead of it.
+static const float RAIL_EYE_M = 2.2f;
+static const float RAIL_CAR_AHEAD_M = 6.5f;
+// The fastest it goes, metres a second, and how quickly it gets there and stops.
+static const float RAIL_SPEED_MOST = 11.0f;
+static const float RAIL_PULL = 5.0f;
+static const float RAIL_BRAKE = 12.0f;
+// How far over the stick is a turn asked for; and how long a photograph is waited for before another is taken.
+static const float RAIL_TURN_STICK = 0.4f;
+static const float RAIL_WAIT_SECONDS = 5.0f;
+static const float RAIL_END_SECONDS = 1.5f;
+static const float RAIL_TILT_LEAST = 62.0f * APP_DEGREES;
 
-// How high the ground is where a photograph was taken, metres: the lowest of what the app has there and a few
-// metres about, as Google's meshes have a tree's crown or a parked car as ground and the camera stood on a road.
-static float street_ground(App *app, const double at[3])
+// The photographs the place asked about last has (street_loader_list).
+static StreetPhoto street_list[STREET_ASKED_MAX];
+static uint32_t street_list_count;
+
+static bool rail_bad(const App *app, const char *id)
 {
-	const bool view = app->street_view;
-	app->street_view = false;
-	const double level = sqrt(at[0] * at[0] + at[2] * at[2]);
-	const double east[3] = { level > 1e-9 ? at[2] / level : 1.0, 0.0, level > 1e-9 ? -at[0] / level : 0.0 };
-	const double north[3] = { at[1] * east[2] - at[2] * east[1], at[2] * east[0] - at[0] * east[2],
-		at[0] * east[1] - at[1] * east[0] };
-	static const double about[5][2] = { { 0.0, 0.0 }, { 3.0, 0.0 }, { -3.0, 0.0 }, { 0.0, 3.0 }, { 0.0, -3.0 } };
-	float lowest = 0.0f;
-	for (uint32_t i = 0; i < 5; i++) {
-		double towards[3];
-		double size = 0.0;
-		for (int axis = 0; axis < 3; axis++) {
-			towards[axis] = at[axis] + (east[axis] * about[i][0] + north[axis] * about[i][1]) / EARTH_RADIUS_M;
-			size += towards[axis] * towards[axis];
-		}
-		size = sqrt(size);
-		for (int axis = 0; axis < 3; axis++)
-			towards[axis] /= size;
-		float metres = 0.0f;
-		(void)car_ground(app, towards, &metres);
-		lowest = i == 0 ? metres : fminf(lowest, metres);
-	}
-	app->street_view = view;
-	return lowest;
+	for (uint32_t i = 0; i < app->rail_bad_count && i < RAIL_BAD_MAX; i++)
+		if (strcmp(app->rail_bad[i], id) == 0)
+			return true;
+	return false;
 }
 
-// The street (street.h): while the car is driven, Mapillary's photographs of where it is are asked for, held as
-// they arrive, and shown in place of the ground once one was taken near the car.
+// The photograph to go on to, if there is one that can be had.
+static bool rail_next(const App *app, const StreetPhoto *from, double heading, int turn, uint32_t *next,
+	double *after)
+{
+	return street_next(street_list, street_list_count, from, heading, turn, sphere_radius_m(app), next, after) &&
+		!rail_bad(app, street_list[*next].id);
+}
+
+// Adds a photograph and its mates of the same spot to the names of those wanted, while there is room.
+static void rail_want(const StreetPhoto *photo, char wanted[STREET_SHOWN_MAX][STREET_ID_MAX], uint32_t *count,
+	double radius_m)
+{
+	for (uint32_t pass = 0; pass < 2; pass++) {
+		for (uint32_t i = 0; i < street_list_count + 1; i++) {
+			// The photograph itself first, then its mates.
+			const StreetPhoto *const one = pass == 0 ? photo : &street_list[i < street_list_count ? i : 0];
+			if (pass == 0 && i > 0)
+				break;
+			if (pass == 1 && (i == street_list_count || !street_mates(one, photo, radius_m)))
+				continue;
+			bool named = false;
+			for (uint32_t k = 0; k < *count && !named; k++)
+				named = strcmp(wanted[k], one->id) == 0;
+			if (!named && *count < STREET_SHOWN_MAX)
+				memcpy(wanted[(*count)++], one->id, STREET_ID_MAX);
+		}
+	}
+}
+
+// Leaves the photographs for the ground: the car stands where it was on them, and is driven as before.
+static void rail_leave(App *app, bool ended)
+{
+	if (!app->street_view)
+		return;
+	app->street_view = false;
+	const float speed = app->car.speed;
+	const double towards[3] = { app->car.towards[0], app->car.towards[1], app->car.towards[2] };
+	const double driven = app->car.driven;
+	car_place(&app->car, &app->globe.car.model, towards, app->car.heading, sphere_radius_m(app), car_ground, app);
+	app->car.speed = speed;
+	app->car.driven = driven;
+	if (ended) {
+		app->rail_ends++;
+		if (app->rail_ends <= 8)
+			app_log("app: the street's photographs end here, after %u hops; the car is on the ground again",
+				(unsigned)app->rail_hops);
+	}
+}
+
+// An angle from -pi to pi.
+static double rail_within(double angle)
+{
+	while (angle > 3.14159265358979323846)
+		angle -= 2.0 * 3.14159265358979323846;
+	while (angle < -3.14159265358979323846)
+		angle += 2.0 * 3.14159265358979323846;
+	return angle;
+}
+
+// Where the camera is on the rail, and the car ahead of it: between the photograph left and the one gone to.
+static void rail_stand(App *app, float seconds)
+{
+	const double radius_m = sphere_radius_m(app);
+	const float share = app->rail_moving ? app->rail_share : 0.0f;
+	const float eased = share * share * (3.0f - 2.0f * share);
+	const StreetPhoto *const at = &app->rail_at;
+	const StreetPhoto *const to = app->rail_moving ? &app->rail_to : &app->rail_at;
+	const double lat = at->lat + (to->lat - at->lat) * (double)share;
+	const double lon = at->lon + rail_within(to->lon - at->lon) * (double)share;
+	const double turned = app->rail_moving ? rail_within(app->rail_heading_to - app->rail_heading) : 0.0;
+	const double way = app->rail_heading + turned * (double)eased;
+	const StreetHeld *const held_at = street_draw_find(&app->globe.street, at->id);
+	const StreetHeld *const held_to = street_draw_find(&app->globe.street, to->id);
+	const float camera_at = held_at ? held_at->camera_m : RAIL_EYE_M;
+	const float camera_to = held_to ? held_to->camera_m : camera_at;
+	const float over_road = camera_at + (camera_to - camera_at) * share;
+
+	// The car, on the road ahead, as high under the camera as the photograph's own camera stood over it.
+	Car *const car = &app->car;
+	const double car_lat = lat + cos(way) * (double)RAIL_CAR_AHEAD_M / radius_m;
+	const double car_lon = lon + sin(way) * (double)RAIL_CAR_AHEAD_M / (radius_m * fmax(cos(lat), 0.01));
+	car->towards[0] = cos(car_lat) * sin(car_lon);
+	car->towards[1] = sin(car_lat);
+	car->towards[2] = cos(car_lat) * cos(car_lon);
+	car->height = app->rail_ground + RAIL_EYE_M - over_road;
+	car->heading = (float)rail_within(way);
+	car->speed = app->rail_speed;
+	car->falling = 0.0f;
+	car->pitch = 0.0f;
+	car->roll = 0.0f;
+	car->blocked = false;
+	car->braking = app->rail_pedal < -0.05f;
+	car->rolled += (double)(app->rail_speed * seconds);
+	car->driven += (double)(app->rail_speed * seconds);
+	const float steer = app->rail_moving ? fminf(fmaxf((float)turned * -1.2f, -0.5f), 0.5f) : 0.0f;
+	car->steer += (steer - car->steer) * fminf(seconds * 6.0f, 1.0f);
+
+	// The camera, where the photograph's stood, looking the way travelled and as far round as the stick asks.
+	Camera *const camera = &app->camera;
+	const double look = way + (double)app->chase_turn;
+	const float tilt = fminf(fmaxf(app->chase_tilt, RAIL_TILT_LEAST), CAMERA_TILT_MAX);
+	const double reach_m = (double)RAIL_CAR_AHEAD_M;
+	const double ahead_m = reach_m * sin((double)tilt);
+	camera->lat = lat + cos(look) * ahead_m / radius_m;
+	camera->lon = lon + sin(look) * ahead_m / (radius_m * fmax(cos(lat), 0.01));
+	camera->heading = (float)rail_within(look);
+	camera->tilt = tilt;
+	camera->altitude = (float)(reach_m / radius_m);
+	camera->ground = (float)(((double)app->rail_ground + (double)RAIL_EYE_M - reach_m * cos((double)tilt)) / radius_m);
+	camera->under = (float)((double)app->rail_ground / radius_m);
+}
+
+// A frame of the street: what it asks the loader for, what it takes from it, and the car's way along it.
 static void street_frame(App *app, float seconds)
 {
 	if (!app->with_street)
 		return;
 	StreetDraw *const street = &app->globe.street;
-	const bool wanted = street->ready && app->street_on && app->driving && app->car.placed;
-	static char held[STREET_SHOWN_MAX][STREET_ID_MAX];
-	const uint32_t held_count = street_draw_ids(street, held);
-	const double lat = asin(fmin(fmax(app->car.towards[1], -1.0), 1.0));
-	const double lon = atan2(app->car.towards[0], app->car.towards[2]);
-	street_loader_want(wanted, app->earth_view ? earth_latitude(lat) : lat, lon, app->earth_view,
-		sphere_radius_m(app), held, held_count);
+	const double radius_m = sphere_radius_m(app);
+	if (!(street->ready && app->street_on && app->driving && app->car.placed)) {
+		rail_leave(app, false);
+		street_loader_want(false, 0.0, 0.0, app->earth_view, radius_m, NULL, 0);
+		return;
+	}
+	const uint32_t number = app->street_list_number;
+	street_list_count = street_loader_list(street_list, &app->street_list_number);
+	if (number != app->street_list_number)
+		app->rail_bad_count = 0;
+
+	// On the rail: the car's way along it.
+	if (app->street_view) {
+		const float pedal = app->rail_pedal;
+		const float target = pedal > 0.0f ? pedal * RAIL_SPEED_MOST : 0.0f;
+		const float rate = (target > app->rail_speed ? RAIL_PULL : RAIL_BRAKE) * seconds;
+		app->rail_speed += fminf(fmaxf(target - app->rail_speed, -rate), rate);
+		if (app->rail_moving) {
+			app->rail_share += app->rail_speed * seconds / fmaxf(app->rail_hop_m, 0.5f);
+			if (app->rail_share >= 1.0f) {
+				app->rail_at = app->rail_to;
+				app->rail_heading = app->rail_heading_to;
+				app->rail_moving = false;
+				app->rail_hops++;
+			}
+		}
+		const bool back = pedal < -0.5f && app->rail_speed < 0.2f;
+		if (!app->rail_moving && (app->rail_speed > 0.2f || back)) {
+			const int asked = back ? STREET_BACK : app->rail_wheel < -RAIL_TURN_STICK ? STREET_LEFT :
+				app->rail_wheel > RAIL_TURN_STICK ? STREET_RIGHT : STREET_AHEAD;
+			uint32_t next = 0;
+			double after = 0.0;
+			int taken = asked;
+			bool found = rail_next(app, &app->rail_at, app->rail_heading, asked, &next, &after);
+			// No street leaves that way here: on ahead, and the turn is taken at the first that does.
+			if (!found && (asked == STREET_LEFT || asked == STREET_RIGHT)) {
+				taken = STREET_AHEAD;
+				found = rail_next(app, &app->rail_at, app->rail_heading, STREET_AHEAD, &next, &after);
+			}
+			if (found && street_draw_find(street, street_list[next].id)) {
+				double bearing = 0.0;
+				double metres = 0.0;
+				street_way(&app->rail_at, &street_list[next], radius_m, &bearing, &metres);
+				app->rail_to = street_list[next];
+				app->rail_heading_to = after;
+				app->rail_hop_m = (float)metres;
+				app->rail_share = 0.0f;
+				app->rail_moving = true;
+				app->rail_waited = 0.0f;
+				app->rail_turns += taken != STREET_AHEAD;
+				if (back)
+					app->rail_speed = 3.0f;
+			} else if (found) {
+				// Its photograph is on its way: the car waits, and takes another if it never comes.
+				app->rail_waited += seconds;
+				app->rail_waits++;
+				if (app->rail_waited > RAIL_WAIT_SECONDS) {
+					if (app->rail_bad_count < RAIL_BAD_MAX)
+						memcpy(app->rail_bad[app->rail_bad_count++], street_list[next].id, STREET_ID_MAX);
+					app->rail_waited = 0.0f;
+				}
+			} else if (!back && street_list_count > 0) {
+				// Nowhere to go on to, and not for want of an answer about this place: the photographs end.
+				app->rail_waited += seconds;
+				if (app->rail_waited > RAIL_END_SECONDS) {
+					app->rail_waited = 0.0f;
+					rail_leave(app, true);
+				}
+			}
+		}
+	}
+
+	// What is wanted held: where the car is and is going, then where it could go from there.
+	static char wanted[STREET_SHOWN_MAX][STREET_ID_MAX];
+	uint32_t wanted_count = 0;
+	double ask_lat = asin(fmin(fmax(app->car.towards[1], -1.0), 1.0));
+	double ask_lon = atan2(app->car.towards[0], app->car.towards[2]);
+	uint32_t entry = 0;
+	double entry_heading = 0.0;
+	bool entering = false;
+	if (app->street_view) {
+		const StreetPhoto *const base = app->rail_moving ? &app->rail_to : &app->rail_at;
+		const double heading = app->rail_moving ? app->rail_heading_to : app->rail_heading;
+		rail_want(&app->rail_at, wanted, &wanted_count, radius_m);
+		rail_want(base, wanted, &wanted_count, radius_m);
+		static const int ways[] = { STREET_AHEAD, STREET_LEFT, STREET_RIGHT, STREET_BACK };
+		for (uint32_t i = 0; i < sizeof ways / sizeof ways[0]; i++) {
+			uint32_t next = 0;
+			double after = 0.0;
+			if (rail_next(app, base, heading, ways[i], &next, &after))
+				rail_want(&street_list[next], wanted, &wanted_count, radius_m);
+		}
+		ask_lat = base->lat;
+		ask_lon = base->lon;
+	} else if (street_enter(street_list, street_list_count, app->car.towards, (double)app->car.heading, radius_m,
+		RAIL_JOIN_M, &entry, &entry_heading) && !rail_bad(app, street_list[entry].id)) {
+		// Only a photograph with somewhere to go on to is joined: the last of a street is no rail.
+		uint32_t next = 0;
+		double after = 0.0;
+		entering = rail_next(app, &street_list[entry], entry_heading, STREET_AHEAD, &next, &after);
+		if (entering) {
+			rail_want(&street_list[entry], wanted, &wanted_count, radius_m);
+			rail_want(&street_list[next], wanted, &wanted_count, radius_m);
+		}
+	}
+	static char fetch[STREET_SHOWN_MAX][STREET_ID_MAX];
+	uint32_t fetch_count = 0;
+	for (uint32_t i = 0; i < wanted_count; i++)
+		if (!street_draw_find(street, wanted[i]))
+			memcpy(fetch[fetch_count++], wanted[i], STREET_ID_MAX);
+	street_loader_want(true, app->earth_view ? earth_latitude(ask_lat) : ask_lat, ask_lon, app->earth_view, radius_m,
+		fetch, fetch_count);
+
 	// One a frame: a photograph's picture is half a megabyte to copy.
 	static StreetLoaded loaded;
 	if (street_loader_take(&loaded)) {
 		// One asked for on the other sphere has its place at another latitude than this one's.
-		if (wanted && loaded.squashed == app->earth_view) {
-			const double at[3] = { cos(loaded.photo.lat) * sin(loaded.photo.lon), sin(loaded.photo.lat),
-				cos(loaded.photo.lat) * cos(loaded.photo.lon) };
-			(void)street_draw_place(street, &loaded, street_ground(app, at), sphere_radius_m(app), app->car.towards);
+		if (loaded.squashed == app->earth_view) {
+			const float ground = app->street_view ? app->rail_ground : app->car.height;
+			(void)street_draw_place(street, &loaded, ground + RAIL_EYE_M, radius_m, wanted, wanted_count,
+				app->car.towards);
 		}
 		street_loaded_free(&loaded);
 	}
-	double away_m = 0.0;
-	const StreetHeld *const nearest =
-		wanted ? street_draw_nearest(street, app->car.towards, sphere_radius_m(app), &away_m) : NULL;
-	const bool view = nearest && away_m < (app->street_view ? STREET_LEAVE_M : STREET_ENTER_M);
-	if (view && !app->street_view && app->street_entered++ < 8)
-		app_log("app: the street's photographs show: the nearest was taken %.0f m from the car, %u are held",
-			away_m, (unsigned)held_count);
-	app->street_view = view;
-	if (view) {
+
+	// Onto the rail, once the photograph to start from is held.
+	if (!app->street_view && entering && street_draw_find(street, street_list[entry].id)) {
+		app->street_view = true;
+		app->rail_at = street_list[entry];
+		app->rail_heading = entry_heading;
+		app->rail_moving = false;
+		app->rail_share = 0.0f;
+		app->rail_waited = 0.0f;
+		app->rail_speed = fminf(fmaxf(app->car.speed, 0.0f), RAIL_SPEED_MOST);
+		app->rail_ground = app->car.height;
+		street_draw_level(street, app->rail_ground + RAIL_EYE_M, radius_m);
+		app->chase_turn = 0.0f;
+		app->chase_tilt = CAMERA_TILT_MAX;
+		if (app->street_entered++ < 8)
+			app_log("app: the car is on the street's photographs, of %u about it", (unsigned)street_list_count);
+	}
+	if (app->street_view) {
 		app->street_seconds += seconds;
-		(void)snprintf(app->street_creator, sizeof app->street_creator, "%s", nearest->photo.creator);
+		app->car_seconds += seconds;
+		(void)snprintf(app->street_creator, sizeof app->street_creator, "%s", app->rail_at.creator);
 	}
 }
 
@@ -503,12 +747,17 @@ static void drive_car(App *app, const INPUT_GAMEPAD *pad, uint16_t pressed, floa
 		.pedal = ((float)pad->right_trigger - (float)pad->left_trigger) / 255.0f,
 		.wheel = stick(pad->thumb_lx),
 	};
-	const bool was_blocked = app->car.blocked;
-	const float speed_before = fabsf(app->car.speed);
-	car_drive(&app->car, &app->globe.car.model, seconds, &controls, car_ground, app);
-	app->car_stopped += app->car.blocked && !was_blocked;
-	app->car_fastest = fmaxf(app->car_fastest, speed_before);
-	app->car_seconds += seconds;
+	app->rail_pedal = controls.pedal;
+	app->rail_wheel = controls.wheel;
+	// On the street's photographs the car is on rails (street_frame).
+	if (!app->street_view) {
+		const bool was_blocked = app->car.blocked;
+		const float speed_before = fabsf(app->car.speed);
+		car_drive(&app->car, &app->globe.car.model, seconds, &controls, car_ground, app);
+		app->car_stopped += app->car.blocked && !was_blocked;
+		app->car_fastest = fmaxf(app->car_fastest, speed_before);
+		app->car_seconds += seconds;
+	}
 	const float follow = 1.0f - expf(-seconds / FOLLOW_SECONDS);
 	app->chase_turn += (stick(pad->thumb_rx) * CHASE_LOOK_MOST - app->chase_turn) * follow;
 	app->chase_tilt = fminf(fmaxf(app->chase_tilt + stick(pad->thumb_ry) * LOOK_TIP_RATE * seconds, CHASE_TILT_LEAST),
@@ -948,7 +1197,9 @@ static void draw_hud(const App *app, time_t utc)
 	xsdk_text_draw(left, help - line * 9 / 2, 1, DIM_ARGB,
 		app->driving ?
 		(app->with_street ?
-		"Left stick: steer (click: street photos)   Triggers: go, brake   Right stick: look (click: far)   A: get out" :
+		(app->street_view ?
+		"On the street's photographs. RT: go   Hold left or right: take the next turn   LT: turn back   Left click: leave" :
+		"Left stick: steer (click: street photos)   Triggers: go, brake   Right stick: look (click: far)   A: get out") :
 		"Left stick: steer   Triggers: go and brake   Right stick: look (click: back)   A: get out   B: clouds   X: text") :
 		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: car   B: clouds   X: text");
 	xsdk_text_draw(left, help - line * 7 / 2, 1, DIM_ARGB,
@@ -1227,7 +1478,9 @@ static void run(App *app)
 		if (!checking)
 			street_frame(app, seconds);
 		stand_on_land(app, seconds, checking);
-		if (app->driving && !checking)
+		if (app->driving && !checking && app->street_view)
+			rail_stand(app, seconds);
+		else if (app->driving && !checking)
 			chase(app, seconds);
 		camera_update(&app->camera, aspect);
 		const time_t utc = shown_time(app);
@@ -1235,6 +1488,9 @@ static void run(App *app)
 			.utc = utc,
 			.plain = checking,
 			.street = app->street_view && !checking,
+			.street_from = &app->rail_at,
+			.street_to = app->rail_moving ? &app->rail_to : NULL,
+			.street_arrived = app->rail_share * app->rail_share * (3.0f - 2.0f * app->rail_share),
 			.number = frame,
 			.seconds = (float)app->seconds,
 			.width = (float)app->width,
@@ -1301,11 +1557,11 @@ static void run(App *app)
 			street_loader_counts(&photos);
 			const StreetDraw *const street = &app->globe.street;
 			app_log("app: the street: %s; asked %u times and answered %u, the last with %u photographs; %u made "
-				"ready, %u failed, %u placed, %u drawn last frame in %u triangles; shown for %.0f s",
-				!app->street_on ? "put away" : app->street_view ? "its photographs show" : "none near enough yet",
+				"ready, %u failed, %u placed, %u drawn last frame in %u triangles; shown for %.0f s, %u hops, %u turns",
+				!app->street_on ? "put away" : app->street_view ? "the car is on its photographs" : "none to join yet",
 				(unsigned)photos.asked, (unsigned)photos.answered, (unsigned)photos.listed, (unsigned)photos.made,
 				(unsigned)photos.failed, (unsigned)street->placed, (unsigned)street->drawn, (unsigned)street->triangles,
-				(double)app->street_seconds);
+				(double)app->street_seconds, (unsigned)app->rail_hops, (unsigned)app->rail_turns);
 		}
 		if (now - status_at >= STATUS_SECONDS && app->with_earth) {
 			EarthLoaderCounts loads;
@@ -1594,6 +1850,9 @@ int main(void)
 			(unsigned)photos.answered, (unsigned)photos.made, (unsigned)photos.failed,
 			photos.trouble[0] ? photos.trouble : "no trouble", (unsigned)street->placed, (unsigned)street->too_large,
 			(unsigned)street->frames_drawn, (double)app.street_seconds);
+		app_log("app: on the street's photographs the car joined them %u times, went on %u times, %u of them turns, "
+			"came to their end %u times, and waited %u frames for a photograph", (unsigned)app.street_entered,
+			(unsigned)app.rail_hops, (unsigned)app.rail_turns, (unsigned)app.rail_ends, (unsigned)app.rail_waits);
 		app_check("street: its shaders, its memory and its textures were made", street->ready);
 		if (photos.asked > 0)
 			app_check("street: Mapillary answered when asked for a place's photographs", photos.answered > 0);

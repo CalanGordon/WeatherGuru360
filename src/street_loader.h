@@ -13,7 +13,7 @@
 enum {
 	STREET_TOKEN_MAX = 128,
 	// The photographs shown at once, and so asked for about a place.
-	STREET_SHOWN_MAX = 10,
+	STREET_SHOWN_MAX = 16,
 	// A picture's texture is this many texels a side, the picture in its top left.
 	STREET_PICTURE_SIDE = 1024,
 	STREET_TROUBLE_MAX = 96,
@@ -48,9 +48,13 @@ bool street_loader_token(char found[STREET_TOKEN_MAX]);
 void street_loader_start(const char *with_token);
 // Says where photographs are wanted, or that none are: the place's latitude as a map has it and its longitude,
 // radians; whether the app's sphere is the one under Google's tiles, where a place has another latitude, and
-// that sphere's radius in metres; and which photographs are held already. Each frame, from the drawing thread.
+// that sphere's radius in metres; and which photographs of the place's are to be fetched, the first first.
+// Each frame, from the drawing thread.
 void street_loader_want(bool wanted, double lat, double lon, bool squashed, double radius_m,
-	const char held[][STREET_ID_MAX], uint32_t held_count);
+	const char asked[][STREET_ID_MAX], uint32_t asked_count);
+// The photographs the place asked about last has, their latitudes the app's sphere's, if `number` isn't that
+// answer's already: `photos` has room for STREET_ASKED_MAX. Returns how many, and the answer's number.
+uint32_t street_loader_list(StreetPhoto *photos, uint32_t *number);
 // A photograph that has arrived, its latitude the app's sphere's. The caller frees it with street_loaded_free.
 bool street_loader_take(StreetLoaded *loaded);
 void street_loaded_free(StreetLoaded *loaded);

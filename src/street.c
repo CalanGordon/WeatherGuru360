@@ -34,7 +34,8 @@ void street_query(char query[STREET_QUERY_MAX], double lat, double lon, double r
 	const double across = up / cos_lat;
 	(void)snprintf(query, STREET_QUERY_MAX, "https://graph.mapillary.com/images?bbox=%.6f,%.6f,%.6f,%.6f&limit=%d"
 		"&fields=id,camera_type,camera_parameters,computed_geometry,computed_rotation,atomic_scale,captured_at,"
-		"creator,width,height,thumb_1024_url,mesh", lon * degrees - across, lat * degrees - up, lon * degrees + across,
+		"creator,sequence,width,height,thumb_1024_url,mesh", lon * degrees - across, lat * degrees - up,
+		lon * degrees + across,
 		lat * degrees + up, (int)ASKED_MOST);
 }
 
@@ -114,6 +115,8 @@ uint32_t street_read(const char *json, size_t size_bytes, StreetPhoto *photos, u
 			photo->taken = (int64_t)(number / 1000.0);
 		if (json_member(element, "creator", &value) && json_member(value, "username", &inner))
 			(void)json_string(inner, photo->creator, sizeof photo->creator);
+		if (json_member(element, "sequence", &value))
+			(void)json_string(value, photo->sequence, sizeof photo->sequence);
 		// The name goes on the screen in xsdk's font and into no address: what isn't plain ASCII is a ?.
 		for (char *c = photo->creator; *c; c++)
 			if (*c < 0x20 || *c > 0x7E || *c == '\\' || *c == '%')
@@ -441,15 +444,16 @@ uint32_t street_choose(const StreetPhoto *photos, uint32_t count, const double t
 	return kept;
 }
 
-void street_vertex_constants(const StreetMesh *mesh, const double eye[3], float constants[STREET_VERTEX_CONSTANTS])
+void street_vertex_constants(const double origin[3], const double eye[3], float depth,
+	float constants[STREET_VERTEX_CONSTANTS])
 {
 	for (int axis = 0; axis < 3; axis++)
-		constants[axis] = (float)(mesh->origin[axis] - eye[axis]);
-	constants[3] = 0.0f;
+		constants[axis] = (float)(origin[axis] - eye[axis]);
+	constants[3] = depth;
 }
 
 void street_pixel_constants(const StreetPhoto *photo, float daylight, float across, float down,
-	float constants[STREET_PIXEL_CONSTANTS])
+	float cover, float constants[STREET_PIXEL_CONSTANTS])
 {
 	constants[0] = photo->focal * photo->across;
 	constants[1] = photo->focal * photo->down;
@@ -459,4 +463,121 @@ void street_pixel_constants(const StreetPhoto *photo, float daylight, float acro
 	constants[5] = daylight;
 	constants[6] = across;
 	constants[7] = down;
+	constants[8] = cover;
+	constants[9] = constants[10] = constants[11] = 0.0f;
+}
+
+// A hop is to a photograph taken no nearer and no further than these, metres; a turn asks for one this far
+// round from the way travelled; and the next photograph may lie this far off the way asked for, and its camera
+// have looked this far off the way to it.
+static const double HOP_LEAST_M = 2.0;
+static const double HOP_MOST_M = 25.0;
+static const double TURN_ASKED = 70.0 * 3.14159265358979323846 / 180.0;
+static const double OFF_AHEAD_MOST = 40.0 * 3.14159265358979323846 / 180.0;
+static const double OFF_TURN_MOST = 55.0 * 3.14159265358979323846 / 180.0;
+static const double LOOKS_OFF_MOST = 65.0 * 3.14159265358979323846 / 180.0;
+static const double TURNED_LEAST = 30.0 * 3.14159265358979323846 / 180.0;
+static const double MATES_M = 1.0;
+static const int64_t MATES_S = 3;
+
+// An angle as one from -pi to pi.
+static double within_turn(double angle)
+{
+	while (angle > PI)
+		angle -= 2.0 * PI;
+	while (angle < -PI)
+		angle += 2.0 * PI;
+	return angle;
+}
+
+double street_facing(const StreetPhoto *photo)
+{
+	double turn[3][3];
+	turn_of(photo->rotation, turn);
+	return atan2(turn[2][0], turn[2][1]);
+}
+
+void street_way(const StreetPhoto *from, const StreetPhoto *to, double radius_m, double *bearing, double *metres)
+{
+	const double north = (to->lat - from->lat) * radius_m;
+	const double east = within_turn(to->lon - from->lon) * cos(from->lat) * radius_m;
+	*bearing = atan2(east, north);
+	*metres = sqrt(east * east + north * north);
+}
+
+bool street_mates(const StreetPhoto *a, const StreetPhoto *b, double radius_m)
+{
+	double bearing;
+	double metres;
+	street_way(a, b, radius_m, &bearing, &metres);
+	const int64_t apart = a->taken - b->taken;
+	return metres < MATES_M && apart <= MATES_S && apart >= -MATES_S;
+}
+
+bool street_next(const StreetPhoto *photos, uint32_t count, const StreetPhoto *from, double heading, int turn,
+	double radius_m, uint32_t *next, double *heading_after)
+{
+	const double asked = heading + (turn == STREET_LEFT ? -TURN_ASKED : turn == STREET_RIGHT ? TURN_ASKED :
+		turn == STREET_BACK ? PI : 0.0);
+	const double off_most = turn == STREET_AHEAD ? OFF_AHEAD_MOST : OFF_TURN_MOST;
+	bool found = false;
+	double best = 0.0;
+	for (uint32_t i = 0; i < count; i++) {
+		const StreetPhoto *const to = &photos[i];
+		if (strcmp(to->id, from->id) == 0)
+			continue;
+		double bearing;
+		double metres;
+		street_way(from, to, radius_m, &bearing, &metres);
+		if (metres < HOP_LEAST_M || metres > HOP_MOST_M)
+			continue;
+		const double off = fabs(within_turn(bearing - asked));
+		if (off > off_most)
+			continue;
+		// A photograph shows where the car goes only if its camera looked that way; a panorama looks every way.
+		const double after = to->spherical ? bearing : street_facing(to);
+		if (fabs(within_turn(after - bearing)) > LOOKS_OFF_MOST)
+			continue;
+		// A turn ends looking another way than before it.
+		const double turned = within_turn(after - heading);
+		if ((turn == STREET_LEFT && turned > -TURNED_LEAST) || (turn == STREET_RIGHT && turned < TURNED_LEAST))
+			continue;
+		// The nearest along the way asked for; one of the same drive, or the same day, before a stranger.
+		double score = metres * (1.0 + off * 2.0);
+		const int64_t apart = to->taken - from->taken;
+		if (from->sequence[0] && strcmp(from->sequence, to->sequence) == 0)
+			score *= 0.5;
+		else if (apart < ONE_VISIT_S && apart > -ONE_VISIT_S)
+			score *= 0.7;
+		if (!found || score < best) {
+			found = true;
+			best = score;
+			*next = i;
+			*heading_after = after;
+		}
+	}
+	return found;
+}
+
+bool street_enter(const StreetPhoto *photos, uint32_t count, const double towards[3], double heading,
+	double radius_m, double reach_m, uint32_t *entry, double *heading_after)
+{
+	bool found = false;
+	double best = 0.0;
+	for (uint32_t i = 0; i < count; i++) {
+		const double away = street_away(&photos[i], towards, radius_m);
+		if (away > reach_m)
+			continue;
+		const double facing = photos[i].spherical ? heading : street_facing(&photos[i]);
+		const double off = fabs(within_turn(facing - heading));
+		// The nearest, a camera that looked the car's way before one that looked across it or back.
+		const double score = away + off * 12.0;
+		if (!found || score < best) {
+			found = true;
+			best = score;
+			*entry = i;
+			*heading_after = facing;
+		}
+	}
+	return found;
 }

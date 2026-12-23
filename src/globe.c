@@ -1241,7 +1241,8 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		draw_air(globe, camera, sun, &clear);
 		const Vec3 up = vec3_normalize(camera->eye);
 		const float high = sun.x * up.x + sun.y * up.y + sun.z * up.z;
-		street_draw(&globe->street, camera, fminf(fmaxf(high * 4.0f + 0.3f, 0.0f), 1.0f));
+		street_draw(&globe->street, camera, fminf(fmaxf(high * 4.0f + 0.3f, 0.0f), 1.0f), frame->street_from,
+			frame->street_to, frame->street_arrived);
 		draw_car(globe, camera, sun, frame);
 		return;
 	}

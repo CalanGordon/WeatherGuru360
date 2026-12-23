@@ -174,6 +174,10 @@ typedef struct {
 	const Car *car;
 	// Whether the street's photographs are drawn in place of the ground and what stands on it.
 	bool street;
+	// The photograph the camera is at or leaving, the one it is on its way to, or NULL, and how far in that is.
+	const StreetPhoto *street_from;
+	const StreetPhoto *street_to;
+	float street_arrived;
 	// How much of the borders shows, 0 to 1: the app's to turn off.
 	float borders;
 	// How much of the clouds shows, 0 to 1: the app's to turn off.

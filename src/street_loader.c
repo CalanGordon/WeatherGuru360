@@ -29,10 +29,9 @@ enum {
 };
 
 // A place's photographs are asked for within this of it, metres; again once the place wanted is this far from
-// the one asked about; and those within this of the place wanted are shown.
-static const double ASK_REACH_M = 45.0;
-static const double ASK_AGAIN_M = 15.0;
-static const double SHOW_REACH_M = 28.0;
+// the one asked about.
+static const double ASK_REACH_M = 40.0;
+static const double ASK_AGAIN_M = 10.0;
 
 static const char TOKEN_PATH[] = "game:/mapillary.token";
 
@@ -60,6 +59,10 @@ static pthread_t thread;
 static StreetPhoto listed[STREET_ASKED_MAX];
 static bool unmade[STREET_ASKED_MAX];
 static uint32_t listed_count;
+// The last answer's photographs again, under the lock, for the app, and how many answers there have been.
+static StreetPhoto published[STREET_ASKED_MAX];
+static uint32_t published_count;
+static uint32_t published_number;
 
 bool street_loader_token(char found[STREET_TOKEN_MAX])
 {
@@ -127,6 +130,11 @@ static bool ask(CURL *curl, double lat, double lon, bool squashed)
 	memset(unmade, 0, sizeof unmade);
 	for (uint32_t i = 0; squashed && i < listed_count; i++)
 		listed[i].lat = earth_sphere_latitude(listed[i].lat);
+	pthread_mutex_lock(&lock);
+	memcpy(published, listed, listed_count * sizeof listed[0]);
+	published_count = listed_count;
+	published_number++;
+	pthread_mutex_unlock(&lock);
 	pthread_mutex_lock(&lock);
 	totals.answered++;
 	totals.listed = listed_count;
@@ -240,21 +248,22 @@ static void *work(void *context)
 			asked_squashed = squashed;
 			memcpy(asked_at, towards, sizeof asked_at);
 		}
-		// The nearest photograph of those to show that isn't held, on its way to the app, or beyond making.
-		uint32_t chosen[STREET_SHOWN_MAX];
-		const uint32_t chosen_count =
-			street_choose(listed, listed_count, towards, radius_m, SHOW_REACH_M, chosen, STREET_SHOWN_MAX);
+		// The first photograph asked for that the last answer lists and that isn't on its way to the app or
+		// beyond making.
 		uint32_t next = listed_count;
 		pthread_mutex_lock(&lock);
-		for (uint32_t i = 0; i < chosen_count && next == listed_count; i++) {
-			const char *const id = listed[chosen[i]].id;
-			bool have = unmade[chosen[i]];
-			for (uint32_t k = 0; k < want.held_count && !have; k++)
-				have = strcmp(want.held[k], id) == 0;
+		for (uint32_t i = 0; i < want.held_count && next == listed_count; i++) {
+			const char *const id = want.held[i];
+			bool have = false;
 			for (uint32_t k = 0; k < done_count && !have; k++)
 				have = strcmp(done[k].photo.id, id) == 0;
-			if (!have)
-				next = chosen[i];
+			for (uint32_t k = 0; k < listed_count && !have; k++) {
+				if (strcmp(listed[k].id, id) != 0)
+					continue;
+				have = true;
+				if (!unmade[k])
+					next = k;
+			}
 		}
 		pthread_mutex_unlock(&lock);
 		if (next == listed_count) {
@@ -317,6 +326,17 @@ bool street_loader_take(StreetLoaded *loaded)
 	}
 	pthread_mutex_unlock(&lock);
 	return any;
+}
+
+uint32_t street_loader_list(StreetPhoto *photos, uint32_t *number)
+{
+	pthread_mutex_lock(&lock);
+	const uint32_t count = published_count;
+	if (*number != published_number)
+		memcpy(photos, published, count * sizeof published[0]);
+	*number = published_number;
+	pthread_mutex_unlock(&lock);
+	return count;
 }
 
 void street_loaded_free(StreetLoaded *loaded)

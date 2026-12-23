@@ -3210,6 +3210,11 @@ static size_t street_test_file(uint8_t *out, const float *places, uint32_t float
 	return at;
 }
 
+static bool sample_sequence(const StreetPhoto *a, const StreetPhoto *b)
+{
+	return a->sequence[0] && strcmp(a->sequence, b->sequence) == 0;
+}
+
 // Mapillary's street-level photographs (src/street.h): the answer of a real request, with its signed addresses
 // taken out, and the mesh of one of its photographs, tests/street/.
 static void check_street(void)
@@ -3320,13 +3325,13 @@ static void check_street(void)
 			fabs(mesh.origin[0] / lift - up[0]) < 1e-9 && fabs(mesh.origin[1] / lift - up[1]) < 1e-9);
 		const double eye[3] = { mesh.origin[0] + 1e-6, mesh.origin[1], mesh.origin[2] - 2e-6 };
 		float constants[STREET_VERTEX_CONSTANTS];
-		street_vertex_constants(&mesh, eye, constants);
+		street_vertex_constants(mesh.origin, eye, STREET_DEPTH_OVER, constants);
 		float lens[STREET_PIXEL_CONSTANTS];
-		street_pixel_constants(&photo, 0.7f, 1.0f, 0.75f, lens);
+		street_pixel_constants(&photo, 0.7f, 1.0f, 0.75f, 0.5f, lens);
 		check("street: a mesh is drawn from where its camera stood, from the eye, with its photograph's lens",
 			fabs((double)constants[0] + 1e-6) < 1e-10 && fabs((double)constants[2] - 2e-6) < 1e-10 &&
 			lens[0] == photo.focal && lens[1] == photo.focal && lens[2] == photo.k1 && lens[4] == 0.0f &&
-			lens[5] == 0.7f && lens[6] == 1.0f && lens[7] == 0.75f);
+			lens[5] == 0.7f && lens[6] == 1.0f && lens[7] == 0.75f && lens[8] == 0.5f);
 		street_mesh_free(&mesh);
 	}
 	check("street: half a mesh's file, or none, is no mesh",
@@ -3404,6 +3409,67 @@ static void check_street(void)
 			street_mesh_free(&c);
 	}
 
+	// The way along the street: the sample's photographs are a camera car's, four at each spot it passed,
+	// 2.6 m apart, as it drove 32 degrees east of north.
+	{
+		const char *const ids[] = { "2185371035361404", "1068009682756880", "1685678609168815", "1364188605861772" };
+		const StreetPhoto *found[4] = { NULL, NULL, NULL, NULL };
+		for (uint32_t i = 0; i < count; i++)
+			for (uint32_t k = 0; k < 4; k++)
+				if (strcmp(photos[i].id, ids[k]) == 0)
+					found[k] = &photos[i];
+		const bool all = found[0] && found[1] && found[2] && found[3];
+		check("street: the sample has the photographs the way along it is checked with", all);
+		if (all) {
+			const double degrees = 180.0 / pi;
+			const double ahead = street_facing(found[0]);
+			double bearing = 0.0;
+			double metres = 0.0;
+			street_way(found[0], found[2], radius_m, &bearing, &metres);
+			printf("street: the camera that looked ahead looked %.1f degrees from north; the next spot's lies %.1f "
+				"degrees from north, %.1f m on\n", ahead * degrees, bearing * degrees, metres);
+			check("street: a camera's facing and the way to the next spot are the server's compass and the car's way",
+				fabs(ahead * degrees - 32.5) < 1.0 && fabs(bearing * degrees - 32.0) < 6.0 && metres > 4.0 && metres < 8.0);
+			check("street: the cameras of one spot are mates, and those of two spots aren't",
+				street_mates(found[0], found[1], radius_m) && !street_mates(found[0], found[2], radius_m) &&
+				sample_sequence(found[0], found[2]));
+			uint32_t next = count;
+			double after = 0.0;
+			const bool on = street_next(photos, count, found[0], ahead, STREET_AHEAD, radius_m, &next, &after);
+			check("street: ahead of a photograph is the next along the car's way that looked the same way",
+				on && &photos[next] == found[2] && fabs(after - street_facing(found[2])) < 1e-9);
+			const bool back = street_next(photos, count, found[0], ahead, STREET_BACK, radius_m, &next, &after);
+			check("street: behind it is the one before, of the camera that looked back",
+				back && &photos[next] == found[3] && fabs(fabs(after - ahead) * degrees - 180.0) < 10.0);
+			const bool left = street_next(photos, count, found[0], ahead, STREET_LEFT, radius_m, &next, &after);
+			double left_way = 0.0;
+			if (left)
+				street_way(found[0], &photos[next], radius_m, &left_way, &metres);
+			printf("street: to the left of it is a photograph %.1f m off that looked %.1f degrees from north\n",
+				left ? metres : 0.0, left ? after * degrees : 0.0);
+			check("street: to the left is a photograph that looked left of the way travelled, a hop away",
+				left && !street_mates(found[0], &photos[next], radius_m) && metres < 10.0 &&
+				fabs(after * degrees + 59.0) < 15.0);
+			const bool right = street_next(photos, count, found[0], ahead, STREET_RIGHT, radius_m, &next, &after);
+			check("street: to the right is one that looked right of it",
+				right && fabs(after * degrees - 121.0) < 15.0);
+			check("street: with no photographs there is nowhere to go",
+				!street_next(photos, 0, found[0], ahead, STREET_AHEAD, radius_m, &next, &after) &&
+				!street_next(found[0], 1, found[0], ahead, STREET_AHEAD, radius_m, &next, &after));
+			const double towards[3] = { cos(found[0]->lat) * sin(found[0]->lon), sin(found[0]->lat),
+				cos(found[0]->lat) * cos(found[0]->lon) };
+			uint32_t entry = count;
+			const bool entered = street_enter(photos, count, towards, 30.0 / degrees, radius_m, 25.0, &entry, &after);
+			check("street: a car that drives the way a spot's camera looked starts from that camera's photograph",
+				entered && &photos[entry] == found[0]);
+			const bool other = street_enter(photos, count, towards, 215.0 / degrees, radius_m, 25.0, &entry, &after);
+			check("street: and one that drives the other way, from the camera that looked back",
+				other && &photos[entry] == found[1]);
+			const double nowhere[3] = { 0.0, 1.0, 0.0 };
+			check("street: with no photograph within reach there is nowhere to start",
+				!street_enter(photos, count, nowhere, 0.0, radius_m, 25.0, &entry, &after));
+		}
+	}
 	// Which photographs a place shows: at the sample's own place, those of its visit, the nearest first.
 	{
 		const double towards[3] = { cos(photo.lat) * sin(photo.lon), sin(photo.lat), cos(photo.lat) * cos(photo.lon) };

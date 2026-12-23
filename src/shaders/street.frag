@@ -12,6 +12,8 @@ layout(push_constant) uniform Push {
 	// x: 1 for a panorama. y: how much daylight there is, 0 to 1. z, w: the share of the texture the photograph
 	// takes, across and down.
 	vec4 light;
+	// x: how much of what is under it the photograph covers, 0 to 1.
+	vec4 cover;
 } pc;
 
 void main()
@@ -31,5 +33,6 @@ void main()
 	vec3 photo = texture(u_photo, vec2(u, v)).rgb;
 	// A photograph has its own day's light in it: by night it is only dimmed.
 	float lit = 0.12 + 0.88 * pc.light.y;
-	o_color = vec4(photo * lit, 1.0);
+	// The colour is multiplied by its cover already, as the blend takes it.
+	o_color = vec4(photo * (lit * pc.cover.x), pc.cover.x);
 }
