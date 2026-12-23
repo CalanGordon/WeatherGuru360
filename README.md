@@ -245,6 +245,7 @@ Aurora's FTP server only runs while Aurora is on screen, so deploy and read the 
 | `mac/log.sh [ip]` | print the app's log from the console, and what it kept of runs that stopped |
 | `mac/shots.sh [ip]` | fetch the screenshots the last run took into `shots/` |
 | `mac/previews.sh` | fetch the frames the latest build drew with the app's shaders into `previews/` |
+| `mac/symbols.sh <address>...` | name the function each address is in, for the addresses the app logs of a fault |
 | `mac/toolchain.sh [--force]` | start and follow the Toolchain workflow |
 | `mac/setup-keychain.sh` | store the console's FTP password in the Keychain |
 

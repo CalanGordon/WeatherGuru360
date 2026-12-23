@@ -257,8 +257,10 @@ meshes. Without the token it is as described above, and both ways are kept worki
   **To try it:** both shoulder buttons held with both sticks clicked for a second is a store to no
   address; with Start held too, a frame that never ends. Either should bring the app back by itself.
   The build keeps `symbols.txt` on the release beside the `.xex`, `nm`'s list of where each function
-  starts, for the addresses a fault's lines give, and lists the functions that take the most stack
-  (`mac/build-log.sh "stack frames"`), as a stack that runs out hangs the console past any handler.
+  starts, for the addresses a fault's lines give (`mac/symbols.sh` names the function an address is in; the
+  code is from 0x829B0000 up as this is written), and lists the functions that take the most stack
+  (`mac/build-log.sh "stack frames"`), as a stack that runs out hangs the console past any handler: the
+  largest is 10 KB, of a thread's 1 MB.
 - `src/shot.c`: screenshots, written beside the `.xex` (see "The console is the real test").
 - `assets/`: the day and night maps and the whole Earth's heights, built into the `.xex` with `#embed`;
   `assets/README.md` says where each came from
@@ -474,6 +476,7 @@ Commit first; only commits ship.
 | `mac/shots.sh [ip]` | fetches the screenshots the last run took into `shots/`, which git ignores |
 | `mac/previews.sh` | fetches the frames the latest build drew with the app's shaders into `previews/`, which git ignores |
 | `mac/build-log.sh [text]` | prints the newest build's log, or its lines that hold the text: what the build's tools and checks said |
+| `mac/symbols.sh <address>...` | names the function each address is in, for the return addresses the guard logs of a fault |
 | `mac/toolchain.sh [--force]` | starts and follows the Toolchain workflow (template repository only) |
 | `mac/setup-keychain.sh` | once: stores the console's FTP password in the Keychain |
 | `mac/setup-ion-token.sh` | once: stores a Cesium ion access token in the Keychain |
