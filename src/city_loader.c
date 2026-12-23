@@ -319,6 +319,44 @@ static Outcome load(CURL **curl, uint32_t key, uint32_t *folder_of, CityLoaded *
 	return made ? FROM_NETWORK : FAILED;
 }
 
+bool city_loader_tile(void **curl, uint32_t key, bool fetch, uint32_t *folder_of, uint8_t **bytes,
+	size_t *size_bytes)
+{
+	const unsigned x = (unsigned)city_key_x(key);
+	const unsigned y = (unsigned)city_key_y(key);
+	char path[FILES_PATH_MAX];
+	(void)snprintf(path, sizeof path, "%s/%u_%u/%u_%u.pbf", CACHE_FOLDER, x / FOLDER_SIDE, y / FOLDER_SIDE, x, y);
+	*size_bytes = 0;
+	*bytes = files_read(path, FILE_MAX_BYTES, size_bytes);
+	if (*bytes) {
+		// The one byte kept for a tile with nothing in it is no tile's.
+		if (*size_bytes == sizeof NOTHING && (*bytes)[0] == NOTHING[0])
+			*size_bytes = 0;
+		return true;
+	}
+	if (!fetch || !http_online())
+		return false;
+	if (!*curl)
+		*curl = http_open();
+	char under[CITY_BASE_MAX];
+	if (!*curl || !find_base(*curl, under))
+		return false;
+	char url[URL_MAX];
+	(void)snprintf(url, sizeof url, "%s/%u/%u/%u.pbf", under, (unsigned)CITY_ZOOM, x, y);
+	HttpAnswer answer;
+	if (!http_fetch_packed(*curl, url, FETCH_TIMEOUT_S, &answer)) {
+		free(answer.bytes);
+		return false;
+	}
+	if (answer.size_bytes > 0)
+		keep_file(key, path, answer.bytes, answer.size_bytes, folder_of);
+	else
+		keep_file(key, path, NOTHING, sizeof NOTHING, folder_of);
+	*bytes = answer.bytes;
+	*size_bytes = answer.size_bytes;
+	return true;
+}
+
 static void *work(void *context)
 {
 	const uint32_t worker = (uint32_t)(uintptr_t)context;

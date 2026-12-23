@@ -6,6 +6,7 @@
 #define APP_CITY_LOADER_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "city.h"
@@ -43,5 +44,12 @@ void city_loader_want(const uint32_t *keys, uint32_t count);
 // A mesh that has been made, if there is one; city_mesh_free gives it back.
 bool city_loader_take(CityLoaded *loaded);
 void city_loader_counts(CityLoaderCounts *counts);
+// A tile's bytes as they unpacked, from malloc, for whoever makes something else of the tiles (map_loader.h):
+// from the cache, or, if `fetch`, from OpenFreeMap, and then kept in the cache; none at all for a tile with
+// nothing in it. Without `fetch` it is false until a thread of this loader has kept the tile. `curl` is the
+// calling thread's own connection, NULL at first, for http_close when the thread ends; `folder_of` its own
+// too, CITY_NONE at first. Any thread, with or without city_loader_start.
+bool city_loader_tile(void **curl, uint32_t key, bool fetch, uint32_t *folder_of, uint8_t **bytes,
+	size_t *size_bytes);
 
 #endif

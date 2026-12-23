@@ -2850,6 +2850,12 @@ static void check_minimap(void)
 		"with room for them all",
 		sound && tile.road_count > 1000 && tile.left_out == 0 && kinds[MINIMAP_STREET] > 200 &&
 		kinds[MINIMAP_MAIN] > 20 && kinds[MINIMAP_LANE] > 50);
+	app_log("minimap: of its names, Graben %d, Kohlmarkt %d, the street with accents %d, Wollzeile %d, Opernring %d",
+		(int)minimap_has_name(&tile, "Graben"), (int)minimap_has_name(&tile, "Kohlmarkt"),
+		(int)minimap_has_name(&tile, street), (int)minimap_has_name(&tile, "Wollzeile"),
+		(int)minimap_has_name(&tile, "Opernring"));
+	for (uint32_t i = 0; i < tile.name_count; i += 9)
+		app_log("minimap: a name: %s", tile.names[i]);
 	check("minimap: its streets have their names, accents and all, and the place has its own",
 		tile.name_count > 60 && minimap_has_name(&tile, "Graben") && minimap_has_name(&tile, "Kohlmarkt") &&
 		minimap_has_name(&tile, street) && minimap_has_name(&tile, "Wollzeile") && tile.place_count >= 1);
