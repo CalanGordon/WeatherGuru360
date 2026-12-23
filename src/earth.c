@@ -1345,6 +1345,10 @@ uint32_t earth_foliage(const EarthGrid *grid, const double origin[3], const Eart
 	foliage_spread(ground, spare, reach[1], false, true);
 	foliage_spread(spare, ground, reach[0], true, false);
 	foliage_spread(ground, spare, reach[1], false, false);
+	// A roof's edge is in cells that are mostly wall, and those the taking-off lowers: a vertex is measured
+	// from the highest ground of its cell and the cells next to it, so a roof's edge is on its roof.
+	foliage_spread(spare, ground, 1, true, false);
+	foliage_spread(ground, spare, 1, false, false);
 	memcpy(ground, spare, (size_t)CELLS * sizeof ground[0]);
 
 	// How leafy the picture is over each cell, from the vertices in it.

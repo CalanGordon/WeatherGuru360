@@ -16,8 +16,22 @@ capitals, towns, airports and mountains, more of them the closer the camera come
 And there is a car. A puts it on the ground wherever the camera looks, with the camera behind it, and it
 drives over the land as the land stands: with Google's tiles (below) along the photographed streets of the
 place, on the road under the parked cars and the trees the photographs have on it, up its hills and off
-its roofs, sliding along a wall it meets at a slant and stopped by one it meets head on. The camera behind
+its roofs, sliding along a wall it meets at a slant and stopped by one it meets head on. The camera is over
+the car, looking down and a little ahead of it, as in the old top-down driving games, and a click of the
+right stick puts it close behind the car or far behind it instead; from behind
 it comes nearer rather than have a house or a tree between.
+
+While the car is driven a **little map** shows at the bottom left, turned as the camera is, with the car's
+mark at its middle: the roads about the car, wider and lighter the greater they are, the names of a few of
+them written on them, the road the car is on and the part of town beside it, and an N where north is. The
+roads and the names are OpenStreetMap's, so the map works anywhere on Earth. Over Google's tiles the
+map's ground is those tiles seen from straight above, with the roads laid over them: Google's terms allow
+no map of somebody else's beside theirs.
+
+The **trees** of Google's tiles, which are lumps of the mesh with a photograph of leaves on them, sway a
+little in the wind and have a dapple of leaves that flutters with them, from close by. They are still
+Google's own mesh, where it is: Google's terms don't allow picking objects out of the tiles and putting
+models of one's own in their place.
 
 | Control | What it does |
 |---|---|
@@ -25,7 +39,7 @@ it comes nearer rather than have a house or a tree between.
 | Right stick | tip the view up toward the horizon and turn it; click it to look straight down again, north up |
 | Triggers | right goes down toward the ground, left back out to space |
 | A | put a car on the ground where the camera looks, and get in; A again gets out, and the car stays there |
-| In the car | left stick steers, right trigger goes, left trigger brakes and then backs; right stick looks about the car, and a click of it stands the camera further back; a click of the left stick puts the street photographs away or brings them back. On the street photographs: right trigger goes on, the left stick held left or right takes the next turn, left trigger stops and then turns back |
+| In the car | left stick steers, right trigger goes, left trigger brakes and then backs; right stick looks about the car, and a click of it goes through the camera's places: over the car, close behind it, far behind it; a click of the left stick turns street view on, and off again: it is off to start with. On the street photographs: right trigger goes on, the left stick held left or right takes the next turn, left trigger stops and then turns back |
 | B | hide or show the clouds |
 | LB and RB | go through the forecast's fields painted over the globe: temperature, humidity, rain, and none |
 | Start | play the forecast's 48 hours, from now, again and again; Start or the D-pad stops it |
@@ -87,6 +101,8 @@ memory and given up only for new ones: first those the camera's place can't use,
 
 ### The street, from photographs
 
+Street view is a mode, off when the app starts: in the car, a click of the left stick turns it on, and
+another turns it off.
 With a Mapillary token on the console too, the car drives through the street itself wherever somebody has
 photographed it for Mapillary (https://www.mapillary.com). There it is on rails: the view is from where
 each photograph was taken, with the car on the road ahead; the right trigger glides on to the next

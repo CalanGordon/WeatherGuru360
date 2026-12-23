@@ -310,7 +310,8 @@ typedef struct {
 uint8_t earth_leafy(uint32_t argb);
 // Gives each vertex of a mesh its level: over 0 for one that stands 1.5 m or more over the ground about it,
 // the mesh's grid with whatever is narrower than 24 m taken off, is green itself and among green, and
-// isn't at the mesh's edge, where the next mesh's vertices wouldn't sway with it. Every first picture
+// isn't at the mesh's edge, where the next mesh's vertices wouldn't sway with it. The ground is taken a cell
+// wider than it is, so a roof's edge is on its roof and what is a cell from a wall stays still. Every first picture
 // coordinate is kept to 0..1 first. With no grid, or one whose cells are over 2.6 m, as a coarse mesh's
 // are, every level is 0. How many vertices have a level over 0.
 uint32_t earth_foliage(const EarthGrid *grid, const double origin[3], const EarthFoliagePart *parts,
