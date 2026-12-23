@@ -1184,3 +1184,78 @@ bool earth_grid_height(const EarthGrid *grid, const double direction[3], float *
 	*height = grid->low + grid->span * (sum / weight / 65534.0f);
 	return true;
 }
+
+typedef struct {
+	const EarthTree *tree;
+	const double *place;
+	float reach;
+	float error_most;
+	uint32_t *nodes;
+	uint8_t *marks;
+	uint32_t room;
+	uint32_t count;
+	bool full;
+} MapChoice;
+
+static void map_add(MapChoice *choice, uint32_t index, uint8_t mark)
+{
+	if (choice->count >= choice->room) {
+		choice->full = true;
+		return;
+	}
+	choice->nodes[choice->count] = index;
+	choice->marks[choice->count] = mark;
+	choice->count++;
+}
+
+// Whether what of the ground about the place lies in a tile is drawn by the tiles chosen in or under it.
+static bool map_walk(MapChoice *choice, uint32_t index)
+{
+	const EarthNode *const node = &choice->tree->nodes[index];
+	double exact[3];
+	if (box_distance(node, choice->place, exact) > choice->reach)
+		return true;
+	const bool held = node->content == EARTH_CONTENT_MESH && node->state == EARTH_HELD;
+	if (held && node->error <= choice->error_most) {
+		map_add(choice, index, EARTH_MAP_FINE);
+		return true;
+	}
+	bool whole = node->child_count > 0;
+	for (uint32_t i = 0; i < node->child_count; i++)
+		whole = map_walk(choice, node->first_child + i) && whole;
+	if (whole || !held)
+		return whole;
+	// The tile stands in where the finer ones under it don't reach: the deeper of two such wins.
+	map_add(choice, index, (uint8_t)(node->depth + 1 < EARTH_MAP_FINE ? node->depth + 1 : EARTH_MAP_FINE - 1));
+	return true;
+}
+
+uint32_t earth_map_tiles(const EarthTree *tree, const double place[3], float reach, float error_most,
+	uint32_t *nodes, uint8_t *marks, uint32_t room)
+{
+	MapChoice choice = { .tree = tree, .place = place, .reach = reach, .nodes = nodes, .marks = marks, .room = room };
+	// Tiles as fine as the map asks for first; if those are more than there is room for, as when the tiles of
+	// the levels between were never fetched, coarser ones will do, twice as coarse at a time.
+	for (uint32_t coarser = 0; coarser < EARTH_MAP_TRIES; coarser++) {
+		choice.count = 0;
+		choice.full = false;
+		choice.error_most = error_most * (float)(1u << coarser);
+		if (tree->count > 0)
+			map_walk(&choice, 0);
+		if (!choice.full)
+			break;
+	}
+	// The greatest marks first, as they are to be drawn: an insertion sort of a few tiles.
+	for (uint32_t i = 1; i < choice.count; i++) {
+		const uint32_t node = nodes[i];
+		const uint8_t mark = marks[i];
+		uint32_t at = i;
+		for (; at > 0 && marks[at - 1] < mark; at--) {
+			nodes[at] = nodes[at - 1];
+			marks[at] = marks[at - 1];
+		}
+		nodes[at] = node;
+		marks[at] = mark;
+	}
+	return choice.count;
+}

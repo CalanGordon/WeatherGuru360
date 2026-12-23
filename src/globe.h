@@ -17,6 +17,7 @@
 #include "clouds.h"
 #include "earth_draw.h"
 #include "image.h"
+#include "minimap_draw.h"
 #include "terrain.h"
 #include "tiles.h"
 #include "weather.h"
@@ -156,6 +157,8 @@ typedef struct {
 	bool street_drawn;
 	// The lines of where the street's photographs are (roads_draw.h), made room for with the photographs.
 	RoadsDraw roads;
+	// The little map of the roads about the car (minimap_draw.h).
+	MinimapDraw minimap;
 	XsdkTexture logos[EARTH_LOGOS];
 	uint32_t logo_width[EARTH_LOGOS];
 	uint32_t logo_height[EARTH_LOGOS];
@@ -193,6 +196,10 @@ typedef struct {
 	float roads;
 	// How much of the borders shows, 0 to 1: the app's to turn off.
 	float borders;
+	// The little map of the roads about the car, or NULL for none: where in the frame it is, and how its
+	// window lies in it. Over Google's tiles its ground is those tiles from straight above, and elsewhere
+	// it has none: no map of another's is drawn beside Google's (minimap.h).
+	const MinimapFrame *map;
 	// How much of the clouds shows, 0 to 1: the app's to turn off.
 	float clouds;
 } GlobeFrame;
@@ -224,6 +231,8 @@ void globe_draw_clouds(const Globe *globe, const Camera *camera, const GlobeFram
 // their place once they cover the view and while no field of the forecast shows, the clouds over them, the
 // air, then the forecast's bar of colours. Drawing thread. It leaves the depth test off.
 void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame);
+// Takes the roads the little map draws: the window about the car, as the map's loader made it.
+void globe_take_map(Globe *globe, const MinimapWindow *window);
 // Takes a new map of the clouds, on a cube. Drawing thread; it waits for the GPU to finish with the old one.
 bool globe_set_clouds(Globe *globe, const CloudsCube *clouds);
 // What globe_check_clouds found of the clouds drawn from far out.

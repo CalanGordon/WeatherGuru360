@@ -852,6 +852,132 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 	earth->finest_most = finest > earth->finest_most ? finest : earth->finest_most;
 }
 
+// The map's eye is this far over its place, and the frame's depth runs this far down from the eye: no tower
+// is over the eye, and no valley under the far end. Earth radii.
+static const float MAP_EYE_OVER = (float)(1500.0 / EARTH_RADIUS_M);
+static const float MAP_DEPTH = (float)(3000.0 / EARTH_RADIUS_M);
+// A tile is fine enough for the map when it is wrong by no more than so many of the map's pixels: Google's
+// tiles have twenty texels or so to their error, so the map then has two texels to a pixel.
+static const float MAP_ERROR_PIXELS = 10.0f;
+
+uint32_t earth_draw_map(EarthDraw *earth, const EarthMapView *map, const EarthLook *look)
+{
+	earth->map_tiles = 0;
+	earth->map_triangles = 0;
+	if (!earth->ready || earth->tree.count == 0)
+		return 0;
+	uint32_t nodes[EARTH_MAP_TILES_MAX];
+	uint8_t marks[EARTH_MAP_TILES_MAX];
+	const float error_most = map->half * 2.0f / map->side * MAP_ERROR_PIXELS;
+	const uint32_t count = earth_map_tiles(&earth->tree, map->place, map->half * 1.4143f, error_most, nodes, marks,
+		EARTH_MAP_TILES_MAX);
+	if (count == 0)
+		return 0;
+
+	// The map's axes at its place: up, north and east, then the map's own up and right, turned from those.
+	const double length = sqrt(map->place[0] * map->place[0] + map->place[1] * map->place[1] +
+		map->place[2] * map->place[2]);
+	const float up[3] = { (float)(map->place[0] / length), (float)(map->place[1] / length),
+		(float)(map->place[2] / length) };
+	float north[3] = { -up[0] * up[1], 1.0f - up[1] * up[1], -up[2] * up[1] };
+	const float north_length = sqrtf(north[0] * north[0] + north[1] * north[1] + north[2] * north[2]);
+	if (north_length < 1e-6f)
+		return 0;
+	for (uint32_t k = 0; k < 3; k++)
+		north[k] /= north_length;
+	const float east[3] = { north[1] * up[2] - north[2] * up[1], north[2] * up[0] - north[0] * up[2],
+		north[0] * up[1] - north[1] * up[0] };
+	const float c = cosf(map->heading);
+	const float s = sinf(map->heading);
+	// Clip space from the eye's own: right and ahead over half the map's side, and down over the depth.
+	Mat4 projection = { { 0.0f } };
+	double eye[3];
+	for (uint32_t k = 0; k < 3; k++) {
+		projection.m[k * 4 + 0] = (east[k] * c - north[k] * s) / map->half;
+		projection.m[k * 4 + 1] = (north[k] * c + east[k] * s) / map->half;
+		projection.m[k * 4 + 2] = -up[k] / MAP_DEPTH;
+		eye[k] = map->place[k] + (double)up[k] * MAP_EYE_OVER;
+	}
+	projection.m[15] = 1.0f;
+	// The photographs as they are by day, whatever the hour: the sun straight over the place, no cloud's
+	// shadow, no grain and no glint.
+	const float pixel_constants[EARTH_FRAG_PUSH_REGISTERS * 4] = {
+		up[0], up[1], up[2], 0.0f,
+		(float)eye[0], (float)eye[1], (float)eye[2], 0.0f,
+		0.0f, look->shadow_height, CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR),
+		(float)(EARTH_RADIUS_M / EARTH_GRAIN_GONE_M), (float)(EARTH_RADIUS_M / EARTH_GRAIN_FINE_GONE_M),
+		(float)EARTH_GRAIN_FINER, 0.0f,
+		look->grain_middle, 0.0f, 0.0f, 0.0f,
+	};
+	xsdk_gpu_set_viewport(map->x, map->y, map->side, map->side, 0.0f, 1.0f);
+	xsdk_gpu_set_blend(&earth->opaque);
+	xsdk_gpu_set_shaders(&earth->vertex, &earth->pixel);
+	xsdk_built_shader_set_literals(&earth_vert);
+	xsdk_built_shader_set_literals(&earth_frag);
+	xsdk_gpu_set_pixel_constants(EARTH_FRAG_PUSH, pixel_constants, EARTH_FRAG_PUSH_REGISTERS);
+	xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_1, look->cover, look->cover_sampler);
+	xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_2, look->grain, look->grain_sampler);
+	xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH, projection.m, 4);
+
+	uint32_t mark_of = 0xFFFFFFFFu;
+	for (uint32_t i = 0; i < count; i++) {
+		const EarthNode *const node = &earth->tree.nodes[nodes[i]];
+		if (node->held >= EARTH_HELD_MAX)
+			continue;
+		EarthHeld *const held = &earth->held[node->held];
+		if (held->dying || held->node != nodes[i] ||
+			earth->map_triangles + held->triangles > EARTH_MAP_TRIANGLES_MOST)
+			continue;
+		// A tile is drawn only where no tile of a greater mark has been: a coarse one under the finer ones
+		// shows where they don't reach, and nowhere through them.
+		if (marks[i] != mark_of) {
+			const XsdkDepthStencil setting = {
+				.depth_test = true,
+				.depth_write = true,
+				.depth_compare = XSDK_COMPARE_LESS_EQUAL,
+				.stencil_test = true,
+				.stencil_compare = XSDK_COMPARE_GREATER_EQUAL,
+				.stencil_fail = XSDK_STENCIL_KEEP,
+				.stencil_depth_fail = XSDK_STENCIL_KEEP,
+				.stencil_pass = XSDK_STENCIL_REPLACE,
+				.stencil_reference = marks[i],
+				.stencil_read_mask = 0xFF,
+				.stencil_write_mask = 0xFF,
+			};
+			XsdkDepthStencilState state;
+			xsdk_gpu_depth_stencil_state(&state, &setting);
+			xsdk_gpu_set_depth_stencil(&state);
+			mark_of = marks[i];
+		}
+		const float centre[8] = {
+			(float)(held->origin[0] - eye[0]), (float)(held->origin[1] - eye[1]), (float)(held->origin[2] - eye[2]),
+			0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+		};
+		xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH + 4, centre, 2);
+		for (uint32_t p = 0; p < held->part_count; p++) {
+			const EarthHeldPart *const part = &held->parts[p];
+			xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_0, &part->picture, &earth->sampler);
+			xsdk_gpu_set_vertices(0, part->vertex_address, part->vertex_bytes);
+			for (uint32_t first = 0; first < part->index_count; first += DRAW_INDICES_MOST) {
+				const uint32_t left = part->index_count - first;
+				xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, part->index_address + first * 2,
+					left < DRAW_INDICES_MOST ? left : DRAW_INDICES_MOST, false);
+			}
+		}
+		// The map has a use for the tile, so it is kept as one that is drawn.
+		held->last_frame = earth->frame;
+		earth->map_tiles++;
+		earth->map_triangles += held->triangles;
+	}
+	xsdk_gpu_set_depth_stencil(&earth->depth_off);
+	xsdk_gpu_set_viewport(0.0f, 0.0f, map->width, map->height, 0.0f, 1.0f);
+	earth->map_tiles_most = earth->map_tiles > earth->map_tiles_most ? earth->map_tiles : earth->map_tiles_most;
+	earth->map_triangles_most =
+		earth->map_triangles > earth->map_triangles_most ? earth->map_triangles : earth->map_triangles_most;
+	earth->map_frames += earth->map_tiles > 0;
+	return earth->map_tiles;
+}
+
 bool earth_draw_ground(const EarthDraw *earth, const double direction[3], float *height, float *highest)
 {
 	if (!earth->ready)

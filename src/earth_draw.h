@@ -132,6 +132,13 @@ typedef struct {
 	char owners[EARTH_OWNERS_MAX][EARTH_OWNER_MAX];
 	uint32_t owner_count;
 	uint32_t owner_tiles[EARTH_OWNERS_MAX];
+	// The little map's ground (earth_draw_map): the tiles and triangles its last frame drew, the most a
+	// frame has, and the frames that drew any.
+	uint32_t map_tiles;
+	uint32_t map_triangles;
+	uint32_t map_tiles_most;
+	uint32_t map_triangles_most;
+	uint32_t map_frames;
 } EarthDraw;
 
 // The ground's grain from close by (earth.frag): how long a repeat of it is and the distance it is gone by, in
@@ -167,6 +174,27 @@ void earth_draw_prepare(EarthDraw *earth, const Camera *camera, uint32_t frame, 
 // Whether the tiles are what a frame shows: they have covered the Earth in view once, and there are some to draw.
 bool earth_draw_shows(const EarthDraw *earth);
 void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLook *look);
+// A little map's view of the ground (minimap.h), from straight above: the place at its middle, from the
+// Earth's centre in Earth radii, as the tiles are drawn; which way is up on the map, clockwise from north;
+// half the map's side, Earth radii; the square of the frame it is in, pixels from the top left; and the
+// frame's size.
+typedef struct {
+	double place[3];
+	float heading;
+	float half;
+	float x;
+	float y;
+	float side;
+	float width;
+	float height;
+} EarthMapView;
+// The most tiles and triangles the map's ground is drawn of.
+enum { EARTH_MAP_TILES_MAX = 16, EARTH_MAP_TRIANGLES_MOST = 260000 };
+// Draws the ground under the map into its square, of the tiles held: the photographs as they are by day,
+// the coarsest that are sharp enough for the map, and nothing where none is held. The square's depth is to
+// be the far plane's and its stencil 0, with the scissor at the square, which minimap_draw_under leaves.
+// How many tiles it drew. After earth_draw_prepare.
+uint32_t earth_draw_map(EarthDraw *earth, const EarthMapView *map, const EarthLook *look);
 // How high the ground stands at a place, a unit vector from the Earth's centre, by the finest mesh held there:
 // the average height of its vertices and the greatest, in Earth radii above the sphere. False where no mesh fine
 // enough to stand on is held.

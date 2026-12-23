@@ -134,6 +134,19 @@ const char *earth_uri(const EarthTree *tree, uint32_t node);
 // Earth's centre; EARTH_NONE if no mesh held does.
 uint32_t earth_find(const EarthTree *tree, const double direction[3]);
 
+// The tiles a little map of the ground about a place is drawn of, from straight above (minimap.h): the mark
+// of a tile fine enough for the map, and how many times the map takes tiles twice as coarse as it asked for
+// when the finer are more than it has room for.
+enum { EARTH_MAP_FINE = 255, EARTH_MAP_TRIES = 4 };
+// Which tiles with a mesh held those are, for the ground within `reach` of a place, given from the Earth's
+// centre in Earth radii: the coarsest that are wrong by `error_most` or less, and, where none so fine is held,
+// the finest there is. Each has a mark, and they come the greatest mark first, to be drawn in that order
+// with each kept off the pixels a greater mark has drawn: EARTH_MAP_FINE for one fine enough, which no
+// other chosen lies over, and less, by its depth, for one that stands in under finer ones that don't cover
+// its ground. How many, `room` at the most.
+uint32_t earth_map_tiles(const EarthTree *tree, const double place[3], float reach, float error_most,
+	uint32_t *nodes, uint8_t *marks, uint32_t room);
+
 // A view of the Earth: where the eye is, its axes, the tangents of half its field of view, how many pixels a
 // length at distance 1 covers, and how many pixels a tile may be wrong by before the tiles under it are wanted.
 typedef struct {

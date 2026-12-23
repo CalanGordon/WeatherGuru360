@@ -27,6 +27,7 @@
 #include "guard.h"
 #include "guard_watch.h"
 #include "http.h"
+#include "map_loader.h"
 #include "net.h"
 #include "roadbed.h"
 #include "shot.h"
@@ -107,6 +108,14 @@ static const uint32_t ROUND_ARGB = 0xFF40B4FF;
 // takes two of its turns.
 static const double SLOW_FRAMES_A_SECOND = 25.0;
 static const uint32_t NAME_SHADOW_ARGB = 0xE0000000;
+// The little map (minimap.h): its side in pixels, how far it shows from the car to its edge, metres, how near
+// a named road has to be for the car to be said to be on it, and how long the car has been driven when the
+// run checks the map.
+static const float MAP_SIDE_PX = 216.0f;
+static const float MAP_HALF_M = 150.0f;
+static const float MAP_STREET_REACH_M = 30.0f;
+static const float MAP_CHECK_AFTER_S = 20.0f;
+enum { MINIMAP_NO_STREET = 0xFF };
 static const float NAMES_CLEAR_RIGHT = 620.0f;
 static const float NAMES_CLEAR_LOGOS = 300.0f;
 
@@ -252,6 +261,20 @@ typedef struct {
 	float chase_tilt;
 	uint32_t chase_view;
 	float chase_lead;
+	// The little map of the roads about the car (minimap.h): the window of them the loader last made and its
+	// number; whether the frame shows the map, where, and how the window lies in it; the road the car is on,
+	// which of the window's names, or MINIMAP_NO_STREET; the names written on the map; and how long it has
+	// shown, with whether the run has checked it.
+	MinimapWindow map_window;
+	uint32_t map_number;
+	bool map_shown;
+	MinimapFrame map_frame;
+	MinimapView map_view;
+	uint32_t map_street;
+	MinimapLabel map_labels[MINIMAP_LABELS_MAX];
+	uint32_t map_label_count;
+	float map_seconds;
+	bool map_checked;
 	// Counts of the car: times placed, seconds and the fastest driven, times something stopped it, and of the
 	// heights asked for it and its camera, how many Google's meshes gave from their grids.
 	uint32_t cars_placed;
@@ -1523,6 +1546,152 @@ static void draw_forecast_hud(const App *app, time_t utc, int32_t left, int32_t 
 	xsdk_text_draw((int32_t)(place[0] + place[2]) + XSDK_TEXT_CELL_WIDTH * 2, under, 1, TEXT_ARGB, forecast_unit(field));
 }
 
+// The car's place as a map has it.
+static void car_on_map(const App *app, double *lat, double *lon)
+{
+	const double sphere_lat = asin(fmin(fmax(app->car.towards[1], -1.0), 1.0));
+	*lat = app->earth_view ? earth_latitude(sphere_lat) : sphere_lat;
+	*lon = atan2(app->car.towards[0], app->car.towards[2]);
+}
+
+// The little map's lower edge: over the text at the frame's bottom left, of which Google's lines stay when X
+// hides the app's own.
+static float map_bottom(const App *app)
+{
+	const float line = (float)XSDK_TEXT_CELL_HEIGHT;
+	const float bottom = (float)app->height - floorf((float)app->height / 18.0f) - line;
+	const float lines = !app->hud ? 3.0f : app->globe.earth_drawn ? 6.5f : 7.0f;
+	return bottom - line * lines - 10.0f;
+}
+
+// The little map while the car is driven (minimap.h): asks for the roads about the car, takes a new window of
+// them when one has been made, and works out where the map is in the frame, which road the car is on and
+// which names are written on the map.
+static void map_update(App *app, float seconds, bool checking)
+{
+	const bool wanted = app->driving && app->car.placed && !checking;
+	double lat = 0.0;
+	double lon = 0.0;
+	if (wanted)
+		car_on_map(app, &lat, &lon);
+	map_loader_want(wanted, lat, lon);
+	app->map_shown = wanted;
+	if (!wanted) {
+		app->map_label_count = 0;
+		return;
+	}
+	// A new window has its own middle and its own list of names: a name written stays with its road.
+	MinimapLabel before[MINIMAP_LABELS_MAX];
+	char written[MINIMAP_LABELS_MAX][MINIMAP_NAME_MAX];
+	uint32_t before_count = app->map_label_count;
+	for (uint32_t i = 0; i < before_count; i++) {
+		before[i] = app->map_labels[i];
+		memcpy(written[i], app->map_window.names[before[i].name], MINIMAP_NAME_MAX);
+	}
+	const double old_lat = app->map_window.lat;
+	const double old_lon = app->map_window.lon;
+	if (map_loader_window(&app->map_window, &app->map_number)) {
+		globe_take_map(&app->globe, &app->map_window);
+		float moved_east = 0.0f;
+		float moved_north = 0.0f;
+		minimap_place(&app->map_window, old_lat, old_lon, &moved_east, &moved_north);
+		uint32_t kept = 0;
+		for (uint32_t i = 0; i < before_count; i++) {
+			for (uint32_t name = 0; name < app->map_window.name_count; name++) {
+				if (strncmp(app->map_window.names[name], written[i], MINIMAP_NAME_MAX) != 0)
+					continue;
+				before[kept++] = (MinimapLabel){ (uint8_t)name, before[i].east + moved_east,
+					before[i].north + moved_north };
+				break;
+			}
+		}
+		before_count = kept;
+	}
+	float east = 0.0f;
+	float north = 0.0f;
+	if (app->map_window.known)
+		minimap_place(&app->map_window, lat, lon, &east, &north);
+	app->map_view = (MinimapView){
+		.east = east,
+		.north = north,
+		.heading = app->camera.heading,
+		.half_m = MAP_HALF_M,
+		.half_px = MAP_SIDE_PX / 2.0f,
+		.letter_px = { (float)XSDK_TEXT_CELL_WIDTH, (float)XSDK_TEXT_CELL_HEIGHT },
+	};
+	app->map_street = app->map_window.known ? minimap_street(&app->map_window, east, north, MAP_STREET_REACH_M)
+		: MINIMAP_NO_STREET;
+	app->map_label_count = minimap_labels(&app->map_window, &app->map_view, app->map_street, before, before_count,
+		app->map_labels);
+	app->map_frame = (MinimapFrame){
+		.x = floorf((float)app->width / 20.0f),
+		.y = floorf(map_bottom(app) - MAP_SIDE_PX),
+		.side = MAP_SIDE_PX,
+		.width = (float)app->width,
+		.height = (float)app->height,
+		.east = east,
+		.north = north,
+		.heading = app->camera.heading,
+		.half_m = MAP_HALF_M,
+		.car_heading = app->car.heading,
+	};
+	app->map_seconds += seconds;
+	if (!app->map_checked && app->map_seconds > MAP_CHECK_AFTER_S) {
+		app->map_checked = true;
+		MapLoaderCounts counts;
+		map_loader_counts(&counts);
+		const EarthDraw *const earth = &app->globe.earth;
+		app_log("map: %.0f s of the car in, the little map has %u pieces of road and %u names, from %u tiles read, "
+			"%u that failed and %u windows made; Google's tiles were its ground in %u frames, %u tiles and %u "
+			"triangles at the most", (double)app->map_seconds, (unsigned)app->map_window.road_count,
+			(unsigned)app->map_window.name_count, (unsigned)counts.read, (unsigned)counts.failed,
+			(unsigned)counts.windows, (unsigned)earth->map_frames, (unsigned)earth->map_tiles_most,
+			(unsigned)earth->map_triangles_most);
+		app_check("map: the little map has the roads about the car (a place with no road within 240 m has none)",
+			app->map_window.known && app->map_window.road_count > 0);
+		if (app->with_earth)
+			app_check("map: over Google's tiles the map's ground is those tiles, from straight above",
+				earth->map_frames > 0);
+	}
+}
+
+// What is written on and beside the little map: the names of the roads on it, which way north is, the road
+// the car is on and the place it is in, and whose the roads and the names are, which OpenStreetMap's licence
+// and OpenFreeMap ask for wherever they show, so X doesn't hide them.
+static void draw_map_text(const App *app)
+{
+	if (!app->map_shown)
+		return;
+	const MinimapFrame *const map = &app->map_frame;
+	const MinimapWindow *const window = &app->map_window;
+	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
+	const float middle_x = map->x + map->side / 2.0f;
+	const float middle_y = map->y + map->side / 2.0f;
+	for (uint32_t i = 0; i < app->map_label_count; i++) {
+		float box[4];
+		if (!minimap_label_box(window, &app->map_view, &app->map_labels[i], box))
+			continue;
+		const char *const name = window->names[app->map_labels[i].name];
+		const int32_t x = (int32_t)(middle_x + box[0]);
+		const int32_t y = (int32_t)(middle_y + box[1]);
+		xsdk_text_draw(x + 1, y + 1, 1, NAME_SHADOW_ARGB, name);
+		xsdk_text_draw(x, y, 1, TITLE_ARGB, name);
+	}
+	const float reach = map->side / 2.0f - (float)XSDK_TEXT_CELL_HEIGHT * 0.7f;
+	const int32_t north_x = (int32_t)(middle_x - sinf(map->heading) * reach) - (int32_t)XSDK_TEXT_CELL_WIDTH / 2;
+	const int32_t north_y = (int32_t)(middle_y - cosf(map->heading) * reach) - line / 2;
+	xsdk_text_draw(north_x + 1, north_y + 1, 1, NAME_SHADOW_ARGB, "N");
+	xsdk_text_draw(north_x, north_y, 1, YELLOW_ARGB, "N");
+	const int32_t beside = (int32_t)(map->x + map->side) + (int32_t)XSDK_TEXT_CELL_WIDTH * 2;
+	const int32_t under = (int32_t)(map->y + map->side);
+	if (app->map_street != MINIMAP_NO_STREET)
+		xsdk_text_draw(beside, under - line * 3, 1, TITLE_ARGB, window->names[app->map_street]);
+	if (window->place[0])
+		xsdk_text_draw(beside, under - line * 2, 1, TEXT_ARGB, window->place);
+	xsdk_text_draw(beside, under - line, 1, DIM_ARGB,
+		"Map's roads and names: OpenFreeMap \xC2\xA9 OpenMapTiles Data from OpenStreetMap");
+}
+
 // Whose the car is, as its licence asks (CC BY 4.0).
 static const char CAR_CREDIT[] =
 	"Car: \"Car Concept\" by Eric Chadwick, Darmstadt Graphics Group GmbH, CC BY 4.0, from Khronos's glTF samples.";
@@ -1597,6 +1766,19 @@ static void draw_names(App *app)
 		{ width - left - NAMES_CLEAR_LOGOS, 0.0f, width, top + line * 4.5f },
 		{ 0.0f, height - top - line * (3.5f + lines_more), width, height },
 	};
+	// The little map and what is written beside it are the app's text too.
+	AtlasBox taken[4];
+	uint32_t taken_count = 0;
+	if (app->hud) {
+		memcpy(taken, text_taken, sizeof text_taken);
+		taken_count = 3;
+	} else if (globe->earth_drawn) {
+		memcpy(taken, owners_taken, sizeof owners_taken);
+		taken_count = 2;
+	}
+	if (app->map_shown)
+		taken[taken_count++] = (AtlasBox){ 0.0f, app->map_frame.y - line, app->map_frame.x + app->map_frame.side +
+			NAMES_CLEAR_RIGHT, app->map_frame.y + app->map_frame.side + line };
 	const AtlasView view = {
 		.width = width,
 		.height = height,
@@ -1604,8 +1786,8 @@ static void draw_names(App *app)
 		.cell_height = line,
 		// Under Google's tiles the sphere has other latitudes than a map's.
 		.squashed = globe->earth_drawn,
-		.taken = app->hud ? text_taken : owners_taken,
-		.taken_count = app->hud ? 3 : globe->earth_drawn ? 2 : 0,
+		.taken = taken,
+		.taken_count = taken_count,
 	};
 	static AtlasLabel labels[ATLAS_LABELS_MAX];
 	const uint32_t count = atlas_labels(&globe->atlas, &app->camera, &view, labels, ATLAS_LABELS_MAX);
@@ -2164,6 +2346,7 @@ static void run(App *app)
 			chase(app, seconds);
 		camera_update(&app->camera, aspect);
 		lines_frame(app, checking);
+		map_update(app, seconds, checking);
 		if (!checking)
 			tell_guard(app);
 		const time_t utc = shown_time(app);
@@ -2185,6 +2368,7 @@ static void run(App *app)
 			.borders = app->atlas_on && !checking ? 1.0f : 0.0f,
 			.roads = app->lines_shown,
 			.car = app->car.placed && !checking ? &app->car : NULL,
+			.map = app->map_shown ? &app->map_frame : NULL,
 		};
 		if (app->hud && !checking)
 			legend_place(app, globe_frame.legend);
@@ -2356,6 +2540,7 @@ static void run(App *app)
 			else if (app->globe.earth_drawn)
 				draw_owners(app, (int32_t)(app->width / 20),
 					(int32_t)app->height - (int32_t)(app->height / 18) - (int32_t)XSDK_TEXT_CELL_HEIGHT);
+			draw_map_text(app);
 		}
 		work_seconds += seconds_now() - drawing;
 		guard_mark(GUARD_CHECK);
@@ -2443,9 +2628,10 @@ static void stop_network(void)
 	const bool weather_ended = weather_stop();
 	const bool earth_ended = earth_loader_stop();
 	const bool street_ended = street_loader_stop();
+	const bool map_ended = map_loader_stop();
 	const bool watch_ended = http_watch_stop();
 	if (net_ended && tiles_ended && city_ended && terrain_ended && weather_ended && earth_ended && street_ended &&
-		watch_ended)
+		map_ended && watch_ended)
 		http_finish();
 }
 
@@ -2497,6 +2683,8 @@ int main(void)
 		weather_start();
 		if (with_street)
 			street_loader_start(street_token);
+		// The little map's roads are of the tiles the buildings are: with Google's ground nobody else fetches them.
+		map_loader_start(with_earth);
 	}
 	memset(token, 0, sizeof token);
 	memset(street_token, 0, sizeof street_token);

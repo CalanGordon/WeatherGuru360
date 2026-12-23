@@ -578,6 +578,7 @@ bool globe_create(Globe *globe, bool with_earth, bool with_street)
 		return false;
 	make_borders(globe);
 	car_draw_create(&globe->car);
+	minimap_draw_create(&globe->minimap);
 	if (with_street) {
 		street_draw_create(&globe->street);
 		(void)roads_draw_start(&globe->roads);
@@ -1292,6 +1293,37 @@ static void draw_car(Globe *globe, const Camera *camera, Vec3 sun, const GlobeFr
 		car_draw(&globe->car, frame->car, camera, sun);
 }
 
+// The little map, over everything else of the frame. Over Google's tiles its ground is those tiles, drawn
+// from straight over the car; the roads and the car's mark are the app's own, over them.
+static void draw_map(Globe *globe, const GlobeFrame *frame, const EarthLook *look)
+{
+	if (!frame->map || !globe->minimap.ready || !frame->car || !frame->car->placed)
+		return;
+	MinimapFrame map = *frame->map;
+	map.ground = false;
+	minimap_draw_under(&globe->minimap, &map);
+	if (look) {
+		const double lift = 1.0 + (double)frame->car->height / frame->car->radius_m;
+		const EarthMapView view = {
+			.place = { frame->car->towards[0] * lift, frame->car->towards[1] * lift, frame->car->towards[2] * lift },
+			.heading = map.heading,
+			.half = (float)(map.half_m / frame->car->radius_m),
+			.x = map.x,
+			.y = map.y,
+			.side = map.side,
+			.width = map.width,
+			.height = map.height,
+		};
+		map.ground = earth_draw_map(&globe->earth, &view, look) > 0;
+	}
+	minimap_draw_over(&globe->minimap, &map);
+}
+
+void globe_take_map(Globe *globe, const MinimapWindow *window)
+{
+	minimap_draw_take(&globe->minimap, window);
+}
+
 void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 {
 	const Vec3 sun = sun_direction(frame->utc);
@@ -1312,6 +1344,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		street_draw(&globe->street, camera, fminf(fmaxf(high * 4.0f + 0.3f, 0.0f), 1.0f), frame->street_from,
 			frame->street_to, frame->street_arrived);
 		draw_car(globe, camera, sun, frame);
+		draw_map(globe, frame, NULL);
 		return;
 	}
 	if (globe->earth_drawn) {
@@ -1341,6 +1374,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		draw_roads(globe, camera, frame);
 		draw_borders(globe, camera, frame);
 		draw_logos(globe, frame);
+		draw_map(globe, frame, &look);
 		return;
 	}
 	draw_ground(globe, camera, sun, frame);
@@ -1363,6 +1397,8 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 	if (!frame->plain)
 		draw_borders(globe, camera, frame);
 	draw_legend(globe, frame);
+	if (!frame->plain)
+		draw_map(globe, frame, NULL);
 }
 
 bool globe_set_clouds(Globe *globe, const CloudsCube *clouds)
@@ -1535,6 +1571,7 @@ void globe_destroy(Globe *globe)
 	roads_draw_free(&globe->roads);
 	city_draw_destroy(&globe->city);
 	car_draw_destroy(&globe->car);
+	minimap_draw_destroy(&globe->minimap);
 	street_draw_destroy(&globe->street);
 	if (globe->with_earth)
 		earth_draw_destroy(&globe->earth);

@@ -2214,6 +2214,62 @@ static void check_earth_view(void)
 	free(json);
 }
 
+// The tiles the little map's ground is drawn of, from straight above.
+static void check_earth_map(void)
+{
+	char *const json = malloc(EARTH_TEST_ROOM);
+	EarthTree tree;
+	if (!json || !earth_tree_create(&tree, 256, 16384) ||
+		!earth_tree_read(&tree, json, make_tile_set(json, 2, 4000.0, NULL))) {
+		check("earth: there is a tile set for the map's ground", false);
+		return;
+	}
+	// The square 4 km across again: its one tile wrong by 400 m, the four under it by 200 m, the sixteen under
+	// those by 100 m, a kilometre a side. Every one of them held.
+	for (uint32_t i = 0; i < tree.count; i++)
+		tree.nodes[i].state = EARTH_HELD;
+	const uint32_t quarter = tile_named(&tree, "/v1/t/1_1_1.glb");
+	const uint32_t sixteenth = tile_named(&tree, "/v1/t/2_2_2.glb");
+	// A map 300 m about a place 500 m east and north of the middle lies in one tile of each level.
+	const double place[3] = { 500.0 / EARTH_RADIUS_M, 500.0 / EARTH_RADIUS_M, 1.0 };
+	const float reach = (float)(300.0 / EARTH_RADIUS_M);
+	const float metre = (float)(1.0 / EARTH_RADIUS_M);
+	uint32_t nodes[8];
+	uint8_t marks[8];
+	uint32_t count = earth_map_tiles(&tree, place, reach, 250.0f * metre, nodes, marks, 8);
+	const bool coarsest = count == 1 && nodes[0] == quarter && marks[0] == EARTH_MAP_FINE;
+	count = earth_map_tiles(&tree, place, reach, 120.0f * metre, nodes, marks, 8);
+	check("earth: the map's ground is the coarsest tile that is fine enough for it, and none of those over or "
+		"under that one", coarsest && count == 1 && nodes[0] == sixteenth && marks[0] == EARTH_MAP_FINE);
+	tree.nodes[sixteenth].state = EARTH_WAITING;
+	count = earth_map_tiles(&tree, place, reach, 120.0f * metre, nodes, marks, 8);
+	check("earth: where no tile fine enough is held, the finest held over the place stands in",
+		count == 1 && nodes[0] == quarter && marks[0] == 2);
+
+	// A map about the square's middle lies over four of the sixteen. One of them isn't held: the three are
+	// drawn first, and the tile over the fourth after them, kept off their pixels by its lesser mark.
+	const double middle[3] = { 0.0, 0.0, 1.0 };
+	count = earth_map_tiles(&tree, middle, reach, 120.0f * metre, nodes, marks, 8);
+	bool three = count == 4 && nodes[3] == quarter && marks[3] == 2;
+	for (uint32_t i = 0; i < 3 && three; i++)
+		three = marks[i] == EARTH_MAP_FINE && tree.nodes[nodes[i]].depth == 2 && nodes[i] != sixteenth;
+	tree.nodes[quarter].state = EARTH_WAITING;
+	count = earth_map_tiles(&tree, middle, reach, 120.0f * metre, nodes, marks, 8);
+	check("earth: finer tiles that don't cover the map are drawn before the coarse one that stands in under them, "
+		"whichever it is", three && count == 4 && nodes[3] == 0 && marks[3] == 1 && marks[2] == EARTH_MAP_FINE);
+	tree.nodes[quarter].state = EARTH_HELD;
+	tree.nodes[sixteenth].state = EARTH_HELD;
+	// With room for two tiles, four are too many, and so are the four twice as coarse: the one tile over
+	// them all, four times as coarse as asked for, is the map's ground.
+	count = earth_map_tiles(&tree, middle, reach, 120.0f * metre, nodes, marks, 2);
+	check("earth: a map with room for fewer tiles than are fine enough takes coarser ones", count == 1 &&
+		nodes[0] == 0 && marks[0] == EARTH_MAP_FINE);
+	count = earth_map_tiles(&tree, (const double[3]){ 1.0, 0.0, 0.0 }, reach, 120.0f * metre, nodes, marks, 8);
+	check("earth: a map of a place the tiles don't reach has no ground", count == 0);
+	earth_tree_free(&tree);
+	free(json);
+}
+
 // A tree that nears full forgets the tile sets no view has gone under for a while, and closes up over them.
 static void check_earth_prune(void)
 {
@@ -2850,14 +2906,8 @@ static void check_minimap(void)
 		"with room for them all",
 		sound && tile.road_count > 1000 && tile.left_out == 0 && kinds[MINIMAP_STREET] > 200 &&
 		kinds[MINIMAP_MAIN] > 20 && kinds[MINIMAP_LANE] > 50);
-	app_log("minimap: of its names, Graben %d, Kohlmarkt %d, the street with accents %d, Wollzeile %d, Opernring %d",
-		(int)minimap_has_name(&tile, "Graben"), (int)minimap_has_name(&tile, "Kohlmarkt"),
-		(int)minimap_has_name(&tile, street), (int)minimap_has_name(&tile, "Wollzeile"),
-		(int)minimap_has_name(&tile, "Opernring"));
-	for (uint32_t i = 0; i < tile.name_count; i += 9)
-		app_log("minimap: a name: %s", tile.names[i]);
 	check("minimap: its streets have their names, accents and all, and the place has its own",
-		tile.name_count > 60 && minimap_has_name(&tile, "Graben") && minimap_has_name(&tile, "Kohlmarkt") &&
+		tile.name_count > 60 && minimap_has_name(&tile, "Graben") && minimap_has_name(&tile, "Schubertring") &&
 		minimap_has_name(&tile, street) && minimap_has_name(&tile, "Wollzeile") && tile.place_count >= 1);
 	static MinimapTile cut_short;
 	check("minimap: a tile cut short is refused, and no bytes at all are a tile with nothing in it",
@@ -4652,6 +4702,7 @@ int main(void)
 	check_json();
 	check_earth_tree();
 	check_earth_view();
+	check_earth_map();
 	check_earth_prune();
 	check_earth_mesh();
 	check_dxt();

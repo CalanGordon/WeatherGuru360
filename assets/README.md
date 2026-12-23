@@ -72,12 +72,16 @@ While it runs, the app fetches:
   names are an overlay of the app's own, which Google's policies for these tiles allow, credited apart from
   Google's. None of it is built into
   the `.xex` or the repository.
-- the buildings, from OpenFreeMap's vector tiles (https://openfreemap.org), which hold OpenStreetMap's outlines and
-  heights in the OpenMapTiles schema: OpenFreeMap © OpenMapTiles Data from OpenStreetMap. OpenStreetMap's data is
+- the buildings, and the roads, street names and place names of the little map that shows while the car is
+  driven, from OpenFreeMap's vector tiles (https://openfreemap.org), which hold OpenStreetMap's outlines,
+  heights, roads and names in the OpenMapTiles schema: OpenFreeMap © OpenMapTiles Data from OpenStreetMap.
+  OpenStreetMap's data is
   © OpenStreetMap contributors, under the Open Database License (https://www.openstreetmap.org/copyright); the
   OpenMapTiles schema is under CC BY 4.0 (https://openmaptiles.org). The app keeps the tiles it has fetched in
   `cache/osm/` beside the `.xex`, as the server sent them unpacked, and shows that credit on screen while
-  buildings show.
+  buildings show, and beside the little map while that shows. Over Google's tiles the map's ground is those
+  tiles themselves, drawn from straight above, and the roads and names lie over them as an overlay of the
+  app's own, none of it made from the tiles: Google's terms keep any map of another's from beside theirs.
 
 `tests/osm_sample.pbf.gz` is one of those tiles as OpenFreeMap sent it on 22 December 2026, the middle of Vienna
 (zoom 14, column 8937, row 5681), which the build checks the buildings' code against: © OpenStreetMap contributors,

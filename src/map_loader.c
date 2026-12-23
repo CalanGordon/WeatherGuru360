@@ -16,6 +16,7 @@ enum {
 	MAP_THREAD = 2,
 	IDLE_MS = 60,
 	RETRY_S = 15,
+	LOOK_AGAIN_S = 2,
 	STOP_WAIT_MS = 3000,
 	FAILURES_LOGGED = 6,
 };
@@ -48,18 +49,23 @@ static bool tile_held[MINIMAP_TILES_MAX];
 static uint32_t failed_key = CITY_NONE;
 static time_t failed_retry_at;
 static uint32_t failures_logged;
+// Without fetching: when the cache is next looked in for a tile it lacked.
+static time_t look_again_at;
 static MinimapWindow made;
 
 // Reads a tile into a place that is free. False if it isn't to be had yet.
 static bool read_tile(void **curl, uint32_t *folder_of, uint32_t key, uint32_t place)
 {
-	if (key == failed_key && time(NULL) < failed_retry_at)
+	if ((key == failed_key && time(NULL) < failed_retry_at) || (!fetching && time(NULL) < look_again_at))
 		return false;
 	uint8_t *bytes = NULL;
 	size_t size_bytes = 0;
 	if (!city_loader_tile(curl, key, fetching, folder_of, &bytes, &size_bytes)) {
-		// With the buildings' loader fetching, a tile not kept yet is only one to wait for.
-		if (fetching) {
+		// With the buildings' loader fetching, a tile not kept yet is only one to wait for, and to look for
+		// again in a little while.
+		if (!fetching)
+			look_again_at = time(NULL) + LOOK_AGAIN_S;
+		else {
 			failed_key = key;
 			failed_retry_at = time(NULL) + RETRY_S;
 		}
@@ -158,7 +164,6 @@ static void *work(void *context)
 			app_log("map: the first window of roads about the car: %u pieces of %u tiles, %u of them of named roads, "
 				"%u names, and the place has a name: %s", (unsigned)made.road_count, (unsigned)held_count,
 				(unsigned)made.named_count, (unsigned)made.name_count, made.place[0] ? "yes" : "no");
-			app_check("map: the roads about the car are read from OpenStreetMap's tiles", made.road_count > 0);
 		}
 	}
 	http_close(curl);

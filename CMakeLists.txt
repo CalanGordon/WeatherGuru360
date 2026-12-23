@@ -57,6 +57,9 @@ add_executable(app
 	src/json.c
 	src/main.c
 	src/mesh.c
+	src/map_loader.c
+	src/minimap.c
+	src/minimap_draw.c
 	src/net.c
 	src/shot.c
 	src/stb_impl.c
@@ -109,6 +112,8 @@ xsdk_add_shaders(app
 	src/shaders/globe.frag
 	src/shaders/line.frag
 	src/shaders/line.vert
+	src/shaders/map.frag
+	src/shaders/map.vert
 	src/shaders/road.frag
 	src/shaders/road.vert
 	src/shaders/over.frag
