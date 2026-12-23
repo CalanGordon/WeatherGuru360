@@ -124,7 +124,9 @@ meshes. Without the token it is as described above, and both ways are kept worki
   gives up what was drawn longest ago for what arrives, asks for less detail when the view wants more than
   fits, and draws them with `src/shaders/earth.vert` and `earth.frag`: each from its mesh's middle, as the
   ground is drawn from the camera, the photograph as it is by day, under the clouds' shadows, and dimmed to
-  moonlight by night. `src/globe.c` draws them in place of its own ground once they cover the view, with the
+  moonlight by night, and from closer than the photographs are sharp, under 300 m, with a grain over them
+  from the noise the clouds have, which is no detail of the place, only a texture for the eye to rest on.
+  `src/globe.c` draws them in place of its own ground once they cover the view, with the
   clouds and the air over them, and the logos Cesium and Google ask for; `src/main.c` writes whose the
   pictures in view are. **What their terms ask** (Cesium ion's Community plan and Google's Map Tiles API
   policies): nothing of Google's is kept on disk, only in memory while it shows; the logos and the names show
@@ -140,7 +142,9 @@ meshes. Without the token it is as described above, and both ways are kept worki
   Earth's GeoJSON on GitHub's machine, built into the `.xex` (`src/atlas.h` has its format); each piece of a
   border as a ribbon of four vertices that hold both its ends, which `src/shaders/line.vert` widens across the
   line in pixels, fades toward the horizon and puts away when past it, and `line.frag` draws light with a
-  dark edge; and the names a view shows, more of them the closer the camera, the weightiest first, none over
+  dark edge, the borders kept three times over, good to 150 m, 1.5 km and 12 km, and the one drawn that
+  suits the camera's height, as from far out the finest are tens of thousands of ribbons under a pixel long;
+  and the names a view shows, more of them the closer the camera, the weightiest first, none over
   another nor over the app's text, which `src/main.c` writes with xsdk's text. Under Google's tiles a place has
   another latitude on the app's sphere, so both take which sphere is drawn. `src/globe.c` holds the ribbons
   in GPU memory and draws them over the clouds; D-pad down hides them and the names.

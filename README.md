@@ -48,7 +48,9 @@ deleted at any time.
 
 With a Cesium ion access token on the console, the ground, the buildings and the trees are Google's
 Photorealistic 3D Tiles: the photographed cities and land of Google Earth, sharpening as the camera comes down
-until single houses and trees stand in 3D. Cesium ion's free Community account streams them, with no Google
+until single houses and trees stand in 3D, from 40 m over the ground at the closest, where the photographs
+are given a fine grain, as they are no sharper than 10 cm. Cesium ion's free Community account streams them,
+with no Google
 account and no card; it is for one person's own use, and counts 1,000 starts of the tiles a month.
 
 1. Sign up at https://ion.cesium.com/signup, open "Access Tokens" and copy the default token.
