@@ -8,6 +8,7 @@
 // It reads the maps from assets/ and the samples from tests/, so it runs from the repository's root.
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -20,10 +21,12 @@
 #include "../src/camera.h"
 #include "../src/city.h"
 #include "../src/clouds.h"
+#include "../src/earth.h"
 #include "../src/files.h"
 #include "../src/forecast.h"
 #include "../src/gzip.h"
 #include "../src/image.h"
+#include "../src/json.h"
 #include "../src/mesh.h"
 #include "../src/sun.h"
 #include "../src/terrain.h"
@@ -1795,6 +1798,538 @@ static void check_city_sample(void)
 	city_mesh_free(&mesh);
 }
 
+// A text grown a piece at a time, for the tile sets and meshes the checks make.
+typedef struct {
+	char *text;
+	size_t length;
+	size_t room;
+} Text;
+
+static void text_add(Text *text, const char *format, ...)
+{
+	va_list arguments;
+	va_start(arguments, format);
+	const int added = vsnprintf(text->text + text->length, text->room - text->length, format, arguments);
+	va_end(arguments);
+	if (added > 0 && text->length + (size_t)added < text->room)
+		text->length += (size_t)added;
+}
+
+static void check_json(void)
+{
+	static const char sample[] =
+		" { \"name\" : \"a \\\"b\\\" } ] c\\/d\", \"list\":[1, -2.5e3, [3,4], {\"x\":[]} , \"]\"],\n"
+		"\"deep\":{\"list\":[7],\"name\":\"inner\"}, \"flag\":true, \"none\":null, \"last\": 0.125 }";
+	const Json all = json_text(sample, sizeof sample - 1);
+	Json value = { 0 };
+	Json inner = { 0 };
+	char text[32];
+	double number = 0.0;
+	check("json: an object is told from an array, a string and a number",
+		json_kind(all) == '{' && json_member(all, "list", &value) && json_kind(value) == '[' &&
+		json_member(all, "name", &value) && json_kind(value) == '"' && json_member(all, "last", &value) &&
+		json_kind(value) == '0' && json_member(all, "flag", &value) && json_kind(value) == 't');
+	check("json: a string comes with its escaped quotes and slashes undone, whatever brackets it holds",
+		json_member(all, "name", &value) && json_string(value, text, sizeof text) &&
+		strcmp(text, "a \"b\" } ] c/d") == 0);
+	check("json: a string longer than its room is refused and left empty",
+		json_member(all, "name", &value) && !json_string(value, text, 5) && text[0] == 0);
+	check("json: a member is found past members that hold lists and objects, and one of the same name inside "
+		"another object is not taken for it",
+		json_member(all, "last", &value) && json_number(value, &number) && number == 0.125 &&
+		json_member(all, "deep", &inner) && json_member(inner, "name", &value) &&
+		json_string(value, text, sizeof text) && strcmp(text, "inner") == 0);
+	check("json: a member that isn't there isn't found", !json_member(all, "lis", &value) &&
+		!json_member(all, "x", &value));
+	bool walked = json_member(all, "list", &inner) && json_count(inner) == 5 && json_first(inner, &value) &&
+		json_number(value, &number) && number == 1.0;
+	walked = walked && json_next(&value) && json_number(value, &number) && number == -2500.0;
+	walked = walked && json_next(&value) && json_count(value) == 2;
+	walked = walked && json_next(&value) && json_kind(value) == '{';
+	walked = walked && json_next(&value) && json_string(value, text, sizeof text) && strcmp(text, "]") == 0;
+	check("json: a list's elements come in order, numbers with signs and exponents, and end after the last",
+		walked && !json_next(&value));
+	check("json: an empty list has no first element", json_member(all, "deep", &inner) &&
+		json_member(json_text("{\"x\":[ ]}", 9), "x", &value) && json_count(value) == 0 &&
+		!json_first(value, &inner));
+	static const char cut[] = "{\"a\":[1,2,{\"b\":\"c";
+	check("json: a text cut short has no end, and a whole one ends at its last character",
+		json_after(json_text(cut, sizeof cut - 1)) == NULL && json_after(all) == sample + sizeof sample - 1);
+	check("json: a word is no number, and neither is a string", json_member(all, "flag", &value) &&
+		!json_number(value, &number) && json_member(all, "name", &value) && !json_number(value, &number));
+}
+
+enum { EARTH_TEST_ROOM = 256 * 1024 };
+
+// A tile of a square of land about latitude 0, longitude 0, `side` metres across, with the four tiles that
+// quarter it under it, down to `levels`: each has a mesh, named for its level and place, but the one named as
+// `set_at`, whose file is a tile set and which has nothing under it.
+static void add_tile(Text *text, uint32_t level, uint32_t i, uint32_t j, uint32_t levels, double side,
+	const char *set_at)
+{
+	const double size = side / (double)(1u << level);
+	char name[32];
+	(void)snprintf(name, sizeof name, "%u_%u_%u", (unsigned)level, (unsigned)i, (unsigned)j);
+	const bool set = set_at && strcmp(name, set_at) == 0;
+	text_add(text, "{\"children\":[");
+	for (uint32_t child = 0; child < 4 && level < levels && !set; child++) {
+		text_add(text, "%s", child ? "," : "");
+		add_tile(text, level + 1, i * 2 + child % 2, j * 2 + child / 2, levels, side, set_at);
+	}
+	text_add(text, "],\"boundingVolume\":{\"box\":[%.3f,%.3f,%.3f,100,0,0,0,%.3f,0,0,0,%.3f]},", EARTH_RADIUS_M,
+		-side / 2.0 + ((double)i + 0.5) * size, -side / 2.0 + ((double)j + 0.5) * size, size / 2.0, size / 2.0);
+	text_add(text, "\"geometricError\":%.3f,\"refine\":\"REPLACE\",", size / 10.0);
+	text_add(text, "\"content\":{\"uri\":\"/v1/t/%s.%s\"}}", name, set ? "json?part=1" : "glb");
+}
+
+static size_t make_tile_set(char *json, uint32_t levels, double side, const char *set_at)
+{
+	Text text = { json, 0, EARTH_TEST_ROOM };
+	text_add(&text, "{\"asset\":{\"version\":\"1.0\"},\"geometricError\":1e11,\"root\":");
+	add_tile(&text, 0, 0, 0, levels, side, set_at);
+	text_add(&text, "}");
+	return text.length;
+}
+
+static uint32_t tile_named(const EarthTree *tree, const char *name)
+{
+	for (uint32_t i = 0; i < tree->count; i++)
+		if (strcmp(earth_uri(tree, i), name) == 0)
+			return i;
+	return EARTH_NONE;
+}
+
+static void hold(EarthTree *tree, const char *name, uint8_t state)
+{
+	const uint32_t tile = tile_named(tree, name);
+	if (tile != EARTH_NONE)
+		tree->nodes[tile].state = state;
+}
+
+static bool is_drawn(const EarthTree *tree, const EarthChosen *chosen, const char *name)
+{
+	const uint32_t tile = tile_named(tree, name);
+	for (uint32_t i = 0; i < chosen->drawn_count; i++)
+		if (chosen->drawn[i] == tile)
+			return true;
+	return false;
+}
+
+static void check_earth_tree(void)
+{
+	const double side = 4000.0;
+	const double stretch = EARTH_RADIUS_M / EARTH_POLAR_RADIUS_M;
+	double place[3];
+	earth_place((const double[3]){ EARTH_RADIUS_M, 0.0, 0.0 }, place);
+	bool placed = fabs(place[0]) < 1e-12 && fabs(place[1]) < 1e-12 && fabs(place[2] - 1.0) < 1e-12;
+	earth_place((const double[3]){ 0.0, EARTH_RADIUS_M, 0.0 }, place);
+	placed = placed && fabs(place[0] - 1.0) < 1e-12 && fabs(place[1]) < 1e-12 && fabs(place[2]) < 1e-12;
+	earth_place((const double[3]){ 0.0, 0.0, EARTH_POLAR_RADIUS_M }, place);
+	check("earth: Google's Earth lies on the app's sphere: latitude 0, longitude 0 at +z, 90 east at +x, and the "
+		"north pole, 21 km nearer the centre, at +y",
+		placed && fabs(place[0]) < 1e-12 && fabs(place[1] - 1.0) < 1e-12 && fabs(place[2]) < 1e-12);
+	// A place at latitude 45 on the flattened Earth: its height above the equator's plane over its distance from
+	// the poles' axis is the polar radius over the equator's, squared.
+	const double flat = EARTH_POLAR_RADIUS_M / EARTH_RADIUS_M;
+	const double on_sphere = atan(flat);
+	check("earth: the sphere's latitude is turned back to the map's, the same at the equator and the poles and up "
+		"to a tenth of a degree more between",
+		fabs(earth_latitude(on_sphere) - 0.785398163) < 1e-8 && earth_latitude(0.0) == 0.0 &&
+		fabs(earth_latitude(1.5707963) - 1.5707963) < 1e-6 && fabs(earth_latitude(-on_sphere) + 0.785398163) < 1e-8 &&
+		earth_latitude(on_sphere) - on_sphere > 0.0016 && earth_latitude(on_sphere) - on_sphere < 0.0035);
+	check("earth: and the map's latitude back to the sphere's, to where it came from",
+		fabs(earth_sphere_latitude(0.785398163) - on_sphere) < 1e-8 && earth_sphere_latitude(0.0) == 0.0 &&
+		fabs(earth_sphere_latitude(earth_latitude(-1.2)) + 1.2) < 1e-12 &&
+		fabs(earth_latitude(earth_sphere_latitude(0.3)) - 0.3) < 1e-12);
+
+	char *const json = malloc(EARTH_TEST_ROOM);
+	EarthTree set;
+	EarthTree tree;
+	if (!json || !earth_tree_create(&set, EARTH_SET_NODES_MAX, EARTH_SET_NAMES_BYTES) ||
+		!earth_tree_create(&tree, 64, 4096)) {
+		check("earth: there is memory for a tile set", false);
+		return;
+	}
+	size_t size = make_tile_set(json, 2, side, "2_3_3");
+	const bool read = earth_tree_read(&set, json, size);
+	check("earth: a tile set is read whole, a tile for each of its own and a name for each file",
+		read && set.count == 21 && !set.full && tile_named(&set, "/v1/t/0_0_0.glb") == 0 &&
+		tile_named(&set, "/v1/t/2_1_2.glb") != EARTH_NONE && tile_named(&set, "/v1/t/2_3_3.json?part=1") != EARTH_NONE);
+	const uint32_t one = tile_named(&set, "/v1/t/1_1_0.glb");
+	const uint32_t nested = tile_named(&set, "/v1/t/2_3_3.json?part=1");
+	if (!read || one == EARTH_NONE || nested == EARTH_NONE) {
+		check("earth: the tile set's tiles are found by name", false);
+		return;
+	}
+	const EarthNode *node = &set.nodes[one];
+	// The tile east of the middle and south of it: +x is east, +y north, and the box is 100 m thick up and down.
+	check("earth: a tile's box is where its tile set has it, in the app's axes and Earth radii",
+		fabs(node->centre[0] - 1000.0 / EARTH_RADIUS_M) < 1e-12 &&
+		fabs(node->centre[1] + 1000.0 * stretch / EARTH_RADIUS_M) < 1e-12 && fabs(node->centre[2] - 1.0) < 1e-12 &&
+		near(node->axes[0][2], (float)(100.0 / EARTH_RADIUS_M), 1e-10f) &&
+		near(node->axes[1][0], (float)(1000.0 / EARTH_RADIUS_M), 1e-10f) &&
+		near(node->axes[2][1], (float)(1000.0 * stretch / EARTH_RADIUS_M), 1e-10f) &&
+		node->radius * EARTH_RADIUS_M > 1417.0 && node->radius * EARTH_RADIUS_M < 1450.0);
+	check("earth: a tile has its error in Earth radii, its depth, and the four tiles under it",
+		near(node->error, (float)(200.0 / EARTH_RADIUS_M), 1e-10f) && node->depth == 1 && node->child_count == 4 &&
+		set.nodes[node->first_child].depth == 2 && set.nodes[0].depth == 0 && set.nodes[0].child_count == 4 &&
+		strcmp(earth_uri(&set, node->first_child + 3), "/v1/t/2_3_1.glb") == 0);
+	check("earth: a file named .json is a tile set, whatever follows its question mark, and the rest are meshes",
+		set.nodes[nested].content == EARTH_CONTENT_TILESET && set.nodes[nested].child_count == 0 &&
+		node->content == EARTH_CONTENT_MESH && node->state == EARTH_WAITING);
+
+	const bool rooted = earth_tree_graft(&tree, EARTH_NONE, &set);
+	const uint32_t under = tile_named(&tree, "/v1/t/2_3_3.json?part=1");
+	check("earth: a tile set becomes an empty tree's root, tile for tile", rooted && tree.count == 21 &&
+		under == nested && strcmp(earth_uri(&tree, one), "/v1/t/1_1_0.glb") == 0 &&
+		!earth_tree_graft(&tree, EARTH_NONE, &set));
+	size = make_tile_set(json, 1, side / 4.0, NULL);
+	const bool again = earth_tree_read(&set, json, size) && set.count == 5;
+	const bool grafted = again && under != EARTH_NONE && earth_tree_graft(&tree, under, &set);
+	const EarthNode *const parent = &tree.nodes[under != EARTH_NONE ? under : 0];
+	check("earth: a tile set goes under the tile whose file it is, which is then held, its tiles a level deeper "
+		"each and under their own names",
+		grafted && tree.count == 26 && parent->state == EARTH_HELD && parent->child_count == 1 &&
+		parent->first_child == 21 && tree.nodes[21].depth == 3 && tree.nodes[21].child_count == 4 &&
+		tree.nodes[21].first_child == 22 && tree.nodes[22].depth == 4 &&
+		strcmp(earth_uri(&tree, 25), "/v1/t/1_1_1.glb") == 0 && strcmp(earth_uri(&tree, 21), "/v1/t/0_0_0.glb") == 0);
+	check("earth: nothing goes under a tile that has tiles under it already", !earth_tree_graft(&tree, under, &set));
+	size = make_tile_set(json, 3, side, NULL);
+	const uint32_t leaf = tile_named(&tree, "/v1/t/2_0_0.glb");
+	check("earth: a tile set a tree has no room for is refused, the tree left as it was and said to be full",
+		earth_tree_read(&set, json, size) && set.count == 85 && leaf != EARTH_NONE &&
+		!earth_tree_graft(&tree, leaf, &set) && tree.count == 26 && tree.full && tree.nodes[leaf].child_count == 0);
+	check("earth: what is no tile set is refused", !earth_tree_read(&set, "{\"root\":[]}", 11) && set.count == 0 &&
+		!earth_tree_read(&set, "{\"root\":{\"geometricError\":1}}", 29));
+
+	char url[128];
+	const bool with_both = earth_address(url, sizeof url, "https://tiles.example", "/v1/a.glb", "S1", "K1") &&
+		strcmp(url, "https://tiles.example/v1/a.glb?session=S1&key=K1") == 0;
+	const bool with_key = earth_address(url, sizeof url, "https://tiles.example", "/v1/a.json?session=S0", "S1", "K1") &&
+		strcmp(url, "https://tiles.example/v1/a.json?session=S0&key=K1") == 0;
+	check("earth: a file's address is the server, its name, and the session and the key where the name hasn't them",
+		with_both && with_key);
+	check("earth: an address that doesn't fit, or a name that is no path, is refused and left empty",
+		!earth_address(url, 40, "https://tiles.example", "/v1/a.glb", "S1", "K1") && url[0] == 0 &&
+		!earth_address(url, sizeof url, "https://tiles.example", "a.glb", "S1", "K1"));
+	earth_tree_free(&tree);
+	earth_tree_free(&set);
+	free(json);
+}
+
+// A view straight down on latitude 0, longitude 0 from so many metres up, north up the frame, 1280 by 720.
+static EarthView view_down(double metres)
+{
+	const float tan_half_y = tanf(20.0f * APP_PI / 180.0f);
+	return (EarthView){
+		.eye = { 0.0, 0.0, 1.0 + metres / EARTH_RADIUS_M },
+		.forward = { 0.0f, 0.0f, -1.0f },
+		.right = { 1.0f, 0.0f, 0.0f },
+		.up = { 0.0f, 1.0f, 0.0f },
+		.tan_half_x = tan_half_y * 16.0f / 9.0f,
+		.tan_half_y = tan_half_y,
+		.pixels = 720.0f / (2.0f * tan_half_y),
+		.most_error = 16.0f,
+	};
+}
+
+static void check_earth_view(void)
+{
+	char *const json = malloc(EARTH_TEST_ROOM);
+	EarthTree tree;
+	static EarthChosen chosen;
+	if (!json || !earth_tree_create(&tree, 256, 16384)) {
+		check("earth: there is memory for a tile set", false);
+		return;
+	}
+	// A square 4 km across: its one tile is wrong by 400 m, the four under it by 200 m and the sixteen under
+	// those by 100 m. From 20 km up 400 m is 20 pixels and 200 m is 10.
+	if (!earth_tree_read(&tree, json, make_tile_set(json, 2, 4000.0, NULL))) {
+		check("earth: the view's tile set is read", false);
+		return;
+	}
+	static const char *const under[4] = { "/v1/t/1_0_0.glb", "/v1/t/1_1_0.glb", "/v1/t/1_0_1.glb", "/v1/t/1_1_1.glb" };
+	EarthView view = view_down(20000.0);
+	earth_select(&tree, &view, 0, &chosen);
+	bool wants_under = chosen.want_count == 5 && chosen.wants[0] == 0;
+	for (uint32_t i = 0; i < 4 && wants_under; i++)
+		wants_under = tree.nodes[chosen.wants[1 + i]].depth == 1;
+	check("earth: with no mesh held nothing is drawn, and the view asks for its tile and the four under it, the "
+		"coarsest first", chosen.drawn_count == 0 && !chosen.whole && chosen.wanted == 5 && wants_under);
+	hold(&tree, "/v1/t/0_0_0.glb", EARTH_HELD);
+	earth_select(&tree, &view, 0, &chosen);
+	check("earth: a tile too coarse for the view is drawn while those under it aren't held", chosen.drawn_count == 1 &&
+		chosen.drawn[0] == 0 && chosen.whole && chosen.want_count == 4 && chosen.finest == 0);
+	for (uint32_t i = 0; i < 3; i++)
+		hold(&tree, under[i], EARTH_HELD);
+	earth_select(&tree, &view, 0, &chosen);
+	check("earth: and still while one of them is missing, so no tile is drawn over a part of itself",
+		chosen.drawn_count == 1 && chosen.drawn[0] == 0 && chosen.want_count == 1 &&
+		chosen.wants[0] == tile_named(&tree, under[3]));
+	hold(&tree, under[3], EARTH_HELD);
+	earth_select(&tree, &view, 0, &chosen);
+	bool four = chosen.drawn_count == 4 && chosen.whole && chosen.want_count == 0 && chosen.finest == 1;
+	for (uint32_t i = 0; i < 4; i++)
+		four = four && is_drawn(&tree, &chosen, under[i]);
+	check("earth: once all four are held they are drawn in its place, and nothing finer is asked for", four);
+
+	hold(&tree, "/v1/t/0_0_0.glb", EARTH_WAITING);
+	view = view_down(100000.0);
+	earth_select(&tree, &view, 0, &chosen);
+	check("earth: from further off the coarse tile is what the view wants, and the four finer ones held stand in "
+		"for it until it comes", chosen.drawn_count == 4 && chosen.whole && chosen.want_count == 1 &&
+		chosen.wants[0] == 0);
+	hold(&tree, under[2], EARTH_WAITING);
+	earth_select(&tree, &view, 0, &chosen);
+	check("earth: but not three of them, which would leave a hole, and they ask for nothing themselves",
+		chosen.drawn_count == 0 && !chosen.whole && chosen.want_count == 1 && chosen.wants[0] == 0);
+	const uint32_t root_retry = 100;
+	tree.nodes[0].state = EARTH_FAILED;
+	tree.nodes[0].retry_frame = root_retry;
+	earth_select(&tree, &view, root_retry - 1, &chosen);
+	const bool waits = chosen.want_count == 0;
+	earth_select(&tree, &view, root_retry, &chosen);
+	check("earth: a tile whose file failed isn't asked for again until its time comes", waits &&
+		chosen.want_count == 1 && chosen.wants[0] == 0);
+
+	// From 1.2 km up the sixteen are wanted, but the frame is 0.9 km by 1.6 km of the square's 4 km.
+	hold(&tree, "/v1/t/0_0_0.glb", EARTH_HELD);
+	hold(&tree, under[2], EARTH_HELD);
+	view = view_down(1200.0);
+	earth_select(&tree, &view, 0, &chosen);
+	bool middle = chosen.drawn_count == 4 && chosen.want_count > 0 && chosen.wanted <= 12;
+	for (uint32_t i = 0; i < chosen.want_count; i++)
+		middle = middle && tree.nodes[chosen.wants[i]].depth == 2;
+	check("earth: close to, only the tiles in the frame are asked for", middle &&
+		tile_named(&tree, "/v1/t/2_0_0.glb") != chosen.wants[0]);
+	bool no_corner = true;
+	for (uint32_t i = 0; i < chosen.want_count; i++)
+		no_corner = no_corner && chosen.wants[i] != tile_named(&tree, "/v1/t/2_0_0.glb") &&
+			chosen.wants[i] != tile_named(&tree, "/v1/t/2_3_3.glb");
+	check("earth: and none of the square's far corners", no_corner);
+
+	view = view_down(20000.0);
+	view.forward[2] = 1.0f;
+	view.right[0] = -1.0f;
+	earth_select(&tree, &view, 0, &chosen);
+	check("earth: a view that looks away from the tiles draws none and asks for none",
+		chosen.drawn_count == 0 && chosen.want_count == 0 && chosen.whole);
+	view.eye[2] = -3.0;
+	earth_select(&tree, &view, 0, &chosen);
+	check("earth: nor does one from the far side of the Earth, which hides them", chosen.drawn_count == 0 &&
+		chosen.want_count == 0);
+	view.eye[2] = 3.0;
+	view.forward[2] = -1.0f;
+	view.right[0] = 1.0f;
+	earth_select(&tree, &view, 0, &chosen);
+	check("earth: from this side, as far off, the one coarse tile is drawn", chosen.drawn_count == 1 &&
+		chosen.drawn[0] == 0);
+
+	// A place 500 m east and north of the middle is over the tile of that quarter, and over its finest tile held.
+	double direction[3] = { 500.0 / EARTH_RADIUS_M, 500.0 / EARTH_RADIUS_M, 1.0 };
+	const double length = sqrt(direction[0] * direction[0] + direction[1] * direction[1] + 1.0);
+	for (uint32_t k = 0; k < 3; k++)
+		direction[k] /= length;
+	const bool finest = earth_find(&tree, direction) == tile_named(&tree, under[3]);
+	hold(&tree, under[3], EARTH_WAITING);
+	const bool coarser = earth_find(&tree, direction) == 0;
+	check("earth: the finest tile held over a place is found, a coarser one when that goes, and none over a place "
+		"the tiles don't reach", finest && coarser &&
+		earth_find(&tree, (const double[3]){ 1.0, 0.0, 0.0 }) == EARTH_NONE);
+
+	// The same square with a tile set in place of one of the four: the set is asked for before any mesh.
+	bool sets_first = earth_tree_read(&tree, json, make_tile_set(json, 2, 4000.0, "1_1_0"));
+	view = view_down(20000.0);
+	earth_select(&tree, &view, 0, &chosen);
+	sets_first = sets_first && chosen.want_count == 5 &&
+		chosen.wants[0] == tile_named(&tree, "/v1/t/1_1_0.json?part=1") && chosen.wants[1] == 0;
+	check("earth: a tile set the view needs is asked for before any mesh", sets_first);
+	earth_tree_free(&tree);
+	free(json);
+}
+
+static void put_le_u32(uint8_t *bytes, uint32_t value)
+{
+	for (uint32_t i = 0; i < 4; i++)
+		bytes[i] = (uint8_t)(value >> (8 * i));
+}
+
+static void put_le_float(uint8_t *bytes, float value)
+{
+	uint32_t bits;
+	memcpy(&bits, &value, sizeof bits);
+	put_le_u32(bytes, bits);
+}
+
+// A tile's file as Google's are: one mesh of one triangle, placed by a matrix, with a picture of four bytes.
+static size_t make_glb(uint8_t *glb, size_t room, const char *place, uint32_t last_index)
+{
+	enum { BIN_BYTES = 72 };
+	Text json = { (char *)glb + 20, 0, room - 20 - 8 - BIN_BYTES - 4 };
+	text_add(&json, "{\"asset\":{\"version\":\"2.0\",\"copyright\":\"Google;Somebody Else\"},");
+	text_add(&json, "\"buffers\":[{\"byteLength\":%d}],\"bufferViews\":[", (int)BIN_BYTES);
+	text_add(&json, "{\"buffer\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":24},");
+	text_add(&json, "{\"buffer\":0,\"byteOffset\":60,\"byteLength\":6},");
+	text_add(&json, "{\"buffer\":0,\"byteOffset\":68,\"byteLength\":4}],");
+	text_add(&json, "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},");
+	text_add(&json, "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},");
+	text_add(&json, "{\"bufferView\":2,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],");
+	text_add(&json, "\"images\":[{\"bufferView\":3,\"mimeType\":\"image/jpeg\"}],\"textures\":[{\"source\":0}],");
+	text_add(&json, "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}],");
+	text_add(&json, "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"TEXCOORD_0\":1},");
+	text_add(&json, "\"indices\":2,\"material\":0}]}],\"nodes\":[{%s\"mesh\":0}]}", place);
+	while (json.length % 4 != 0)
+		json.text[json.length++] = ' ';
+	put_le_u32(glb, 0x46546C67u);
+	put_le_u32(glb + 4, 2);
+	put_le_u32(glb + 12, (uint32_t)json.length);
+	put_le_u32(glb + 16, 0x4E4F534Au);
+	uint8_t *const bin = glb + 20 + json.length;
+	put_le_u32(bin, BIN_BYTES);
+	put_le_u32(bin + 4, 0x004E4942u);
+	static const float positions[9] = { 0.0f, 0.0f, 0.0f, 100.0f, 0.0f, 0.0f, 0.0f, 50.0f, -200.0f };
+	static const float coords[6] = { 0.0f, 0.0f, 1.0f, 0.0f, 0.25f, 0.75f };
+	memset(bin + 8, 0, BIN_BYTES);
+	for (uint32_t i = 0; i < 9; i++)
+		put_le_float(bin + 8 + 4 * i, positions[i]);
+	for (uint32_t i = 0; i < 6; i++)
+		put_le_float(bin + 8 + 36 + 4 * i, coords[i]);
+	bin[8 + 60 + 2] = 1;
+	bin[8 + 60 + 4] = (uint8_t)last_index;
+	memcpy(bin + 8 + 68, "\xFF\xD8\xFF\xD9", 4);
+	const size_t size = 20 + json.length + 8 + BIN_BYTES;
+	put_le_u32(glb + 8, (uint32_t)size);
+	return size;
+}
+
+static void check_earth_mesh(void)
+{
+	static uint8_t glb[4096];
+	static const char google_place[] = "\"matrix\":[1,0,0,0,0,0,-1,0,0,1,0,0,6378137,0,0,1],";
+	const double stretch = EARTH_RADIUS_M / EARTH_POLAR_RADIUS_M;
+	const float metre = (float)(1.0 / EARTH_RADIUS_M);
+	EarthMesh mesh;
+	char why[EARTH_WHY_MAX];
+	size_t size = make_glb(glb, sizeof glb, google_place, 2);
+	const bool read = earth_mesh_read(glb, size, &mesh, why);
+	check("earth: a tile's file is read: its one part's three vertices, its triangle and its picture's bytes",
+		read && why[0] == 0 && mesh.part_count == 1 && mesh.parts[0].vertex_count == 3 &&
+		mesh.parts[0].index_count == 3 && mesh.parts[0].index_bytes == 2 && earth_mesh_index(&mesh.parts[0], 1) == 1 &&
+		earth_mesh_index(&mesh.parts[0], 2) == 2 && mesh.parts[0].picture_bytes == 4 &&
+		mesh.parts[0].picture && mesh.parts[0].picture[1] == 0xD8);
+	check("earth: and whose it says it is", strcmp(mesh.copyright, "Google;Somebody Else") == 0);
+	if (!read)
+		return;
+	double origin[3];
+	earth_mesh_origin(&mesh, origin);
+	float vertices[3 * EARTH_VERTEX_FLOATS];
+	EarthSpan span = { 0 };
+	earth_mesh_vertices(&mesh, 0, vertices, &span);
+	// Google's matrix stands the mesh's own y up out of the equator's plane and its z south: 100 m along the
+	// mesh's x is 100 m out from the Earth's centre here, and 50 m up y and 200 m back along z is 200 m west
+	// and 50 m south.
+	check("earth: the mesh's middle and its vertices are where its matrix puts them, in the app's axes",
+		fabs(origin[0]) < 1e-12 && fabs(origin[1]) < 1e-12 && fabs(origin[2] - 1.0) < 1e-12 &&
+		near(vertices[0], 0.0f, 1e-12f) && near(vertices[2], 0.0f, 1e-12f) &&
+		near(vertices[5], 0.0f, 1e-12f) && near(vertices[6], 0.0f, 1e-12f) && near(vertices[7], 100.0f * metre, 1e-11f) &&
+		near(vertices[10], -200.0f * metre, 1e-11f) && near(vertices[11], (float)(-50.0 * stretch) * metre, 1e-11f) &&
+		near(vertices[12], 0.0f, 1e-12f));
+	check("earth: each vertex has its place in the picture", near(vertices[3], 0.0f, 1e-6f) &&
+		near(vertices[8], 1.0f, 1e-6f) && near(vertices[9], 0.0f, 1e-6f) && near(vertices[13], 0.25f, 1e-6f) &&
+		near(vertices[14], 0.75f, 1e-6f));
+	check("earth: what the vertices span is counted: the highest 100 m up, the furthest 206 m from the middle",
+		span.count == 3 && near((span.highest - 1.0f) / metre, 100.0f, 1.0f) && near(span.reach / metre, 206.2f, 0.5f) &&
+		span.radius_sum > 3.0 && span.radius_sum < 3.0 + 110.0 / EARTH_RADIUS_M);
+
+	size = make_glb(glb, sizeof glb, "", 2);
+	const bool plain = earth_mesh_read(glb, size, &mesh, why);
+	span = (EarthSpan){ 0 };
+	if (plain)
+		earth_mesh_vertices(&mesh, 0, vertices, &span);
+	// With no matrix the mesh's axes are Google's own: its x is the app's z, its y the app's x.
+	check("earth: a mesh with no matrix is left where it is", plain && mesh.origin[0] == 0.0 &&
+		near(vertices[7], 100.0f * metre, 1e-11f) && near(vertices[10], 50.0f * metre, 1e-11f));
+	size = make_glb(glb, sizeof glb, google_place, 3);
+	check("earth: a triangle that names a vertex its part hasn't is refused, with the reason",
+		!earth_mesh_read(glb, size, &mesh, why) && strstr(why, "vertex") != NULL);
+	size = make_glb(glb, sizeof glb, google_place, 2);
+	check("earth: a file cut short is refused, wherever it is cut", !earth_mesh_read(glb, size - 10, &mesh, why) &&
+		why[0] != 0 && !earth_mesh_read(glb, 40, &mesh, why) && !earth_mesh_read(glb, 11, &mesh, why));
+	glb[0] = 'x';
+	check("earth: what is no glTF is refused", !earth_mesh_read(glb, size, &mesh, why) && strstr(why, "glTF") != NULL);
+	size = make_glb(glb, sizeof glb, "\"rotation\":[0,0,0,1],", 2);
+	check("earth: a mesh placed by a turn, which Google's never are, is refused rather than drawn out of place",
+		!earth_mesh_read(glb, size, &mesh, why));
+}
+
+static uint32_t parts_apart(uint32_t a, uint32_t b)
+{
+	uint32_t most = 0;
+	for (uint32_t shift = 0; shift < 24; shift += 8) {
+		const int32_t apart = (int32_t)(a >> shift & 0xFF) - (int32_t)(b >> shift & 0xFF);
+		const uint32_t size = (uint32_t)(apart < 0 ? -apart : apart);
+		most = size > most ? size : most;
+	}
+	return most;
+}
+
+static void check_dxt(void)
+{
+	// Three blocks side by side: one colour all over, a ramp from black to white across, and one of two colours
+	// in a pattern.
+	enum { WIDTH = 12, HEIGHT = 4 };
+	uint32_t pixels[WIDTH * HEIGHT];
+	static const uint32_t ramp[4] = { 0x000000, 0x555555, 0xAAAAAA, 0xFFFFFF };
+	for (uint32_t y = 0; y < HEIGHT; y++) {
+		for (uint32_t x = 0; x < 4; x++) {
+			pixels[y * WIDTH + x] = 0xFF336699u;
+			pixels[y * WIDTH + 4 + x] = 0xFF000000u | ramp[x];
+			pixels[y * WIDTH + 8 + x] = (x + y) % 2 ? 0xFFC02010u : 0xFF204080u;
+		}
+	}
+	const Image image = { WIDTH, HEIGHT, pixels };
+	uint16_t words[WIDTH * HEIGHT / 4];
+	image_to_dxt1(&image, words);
+	uint32_t worst[3] = { 0, 0, 0 };
+	for (uint32_t i = 0; i < WIDTH * HEIGHT; i++) {
+		const uint32_t block = i % WIDTH / 4;
+		const uint32_t shown = image_dxt1_pixel(words + block * 4, i % 4, i / WIDTH);
+		const uint32_t apart = parts_apart(shown, pixels[i]);
+		worst[block] = apart > worst[block] ? apart : worst[block];
+	}
+	check("dxt1: a block of one colour comes back as that colour, to what 5 and 6 bits hold", worst[0] <= 7);
+	check("dxt1: a ramp of four shades comes back as four shades, each near its own", worst[1] <= 16 &&
+		image_dxt1_pixel(words + 4, 0, 0) < image_dxt1_pixel(words + 4, 1, 0) &&
+		image_dxt1_pixel(words + 4, 1, 3) < image_dxt1_pixel(words + 4, 2, 3) &&
+		image_dxt1_pixel(words + 4, 2, 2) < image_dxt1_pixel(words + 4, 3, 2));
+	check("dxt1: every block's first colour is the greater number, so none has DXT1's see-through black",
+		words[0] >= words[1] && words[4] > words[5] && words[8] > words[9]);
+	check("dxt1: two colours, one redder and the other bluer, each come back near their own in a pattern of both",
+		parts_apart(image_dxt1_pixel(words + 8, 1, 0), 0xC02010) <= 16 &&
+		parts_apart(image_dxt1_pixel(words + 8, 0, 0), 0x204080) <= 16 &&
+		parts_apart(image_dxt1_pixel(words + 8, 2, 3), 0xC02010) <= 16 &&
+		parts_apart(image_dxt1_pixel(words + 8, 3, 3), 0x204080) <= 16);
+
+	Image odd = { 6, 5, malloc(30 * sizeof(uint32_t)) };
+	Image large = { 64, 32, malloc(64 * 32 * sizeof(uint32_t)) };
+	if (!odd.argb || !large.argb) {
+		check("dxt1: there is memory for a picture", false);
+		return;
+	}
+	for (uint32_t i = 0; i < 30; i++)
+		odd.argb[i] = 0xFF000000u | i;
+	for (uint32_t i = 0; i < 64 * 32; i++)
+		large.argb[i] = 0xFF808080u;
+	const bool fitted = image_fit_blocks(&odd, 512);
+	check("dxt1: a picture whose sides aren't multiples of 4 is stretched to the next, corner to corner",
+		fitted && odd.width == 8 && odd.height == 8 && (odd.argb[0] & 0xFF) == 0 && (odd.argb[63] & 0xFF) == 29 &&
+		(odd.argb[7] & 0xFF) == 5);
+	check("dxt1: a picture longer than the most a side may be is halved until it isn't",
+		image_fit_blocks(&large, 16) && large.width == 16 && large.height == 8 && large.argb[0] == 0xFF808080u);
+	image_free(&odd);
+	image_free(&large);
+}
+
 int main(void)
 {
 	check_axes();
@@ -1815,6 +2350,11 @@ int main(void)
 	check_city_view();
 	check_city_sample();
 	check_files();
+	check_json();
+	check_earth_tree();
+	check_earth_view();
+	check_earth_mesh();
+	check_dxt();
 	app_log_checks();
 	return failed ? 1 : 0;
 }

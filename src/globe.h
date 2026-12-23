@@ -11,6 +11,7 @@
 #include "camera.h"
 #include "city_draw.h"
 #include "clouds.h"
+#include "earth_draw.h"
 #include "image.h"
 #include "terrain.h"
 #include "tiles.h"
@@ -122,6 +123,15 @@ typedef struct {
 	// How much of the clouds shows, 0 until a clouds map arrives, then rising to 1.
 	float cloud_amount;
 	bool has_clouds;
+	// Google's Photorealistic 3D Tiles, which take the place of the ground's tiles and the buildings when the
+	// user's access token for them is on the console: the meshes, whether the last frame drew them, and the
+	// logos their terms ask for wherever they show, each a texture once it has arrived.
+	bool with_earth;
+	bool earth_drawn;
+	EarthDraw earth;
+	XsdkTexture logos[EARTH_LOGOS];
+	uint32_t logo_width[EARTH_LOGOS];
+	uint32_t logo_height[EARTH_LOGOS];
 } Globe;
 
 // What one frame shows.
@@ -146,8 +156,9 @@ typedef struct {
 } GlobeFrame;
 
 // Loads the shaders, builds the meshes and decodes the maps built into the .xex into textures. The GPU open; drawing
-// thread. False, with the reason logged, if anything fails.
-bool globe_create(Globe *globe);
+// thread. False, with the reason logged, if anything fails. With Google's tiles, the memory the ground's own tiles
+// and the buildings would take is theirs.
+bool globe_create(Globe *globe, bool with_earth);
 // Once the display's size is known: makes the frame the clouds are drawn into, which lies past the display's own in
 // eDRAM. Drawing thread. False if its texture can't be made; where eDRAM has no room for it, true, and no clouds
 // are drawn.
@@ -158,7 +169,8 @@ void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame);
 // Draws the frame's clouds into their own frame and makes a texture of it, for globe_draw to lay over the ground.
 // Before the frame's own target is set: it sets another, and resolves it. Drawing thread.
 void globe_draw_clouds(const Globe *globe, const Camera *camera, const GlobeFrame *frame);
-// Draws the frame into the target that's set: the stars, the ground, its buildings, the clouds over them, the
+// Draws the frame into the target that's set: the stars, the ground and its buildings, or Google's tiles in
+// their place once they cover the view and while no field of the forecast shows, the clouds over them, the
 // air, then the forecast's bar of colours. Drawing thread. It leaves the depth test off.
 void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame);
 // Takes a new map of the clouds, on a cube. Drawing thread; it waits for the GPU to finish with the old one.

@@ -1,0 +1,194 @@
+// The Earth as it was photographed: Google's Photorealistic 3D Tiles, the meshes of land, buildings and trees that
+// Google Earth draws, each with its own picture, in a tree of tiles that sharpens toward the ground. No xsdk call
+// in it: the tree as its tile sets describe it, which tiles a view shows and which it still wants, and a tile's
+// mesh as its file holds it. src/earth_loader.c fetches both and src/earth_draw.c draws them.
+//
+// Google's tiles are in metres from the Earth's centre, on an Earth flattened at its poles: x through latitude 0,
+// longitude 0, y through 90 east and z through the north pole. The app's Earth is a unit sphere (src/vecmath.h),
+// so every place is turned to the app's axes, divided by the Earth's radius at the equator, and stretched along
+// the poles' axis by as much as the Earth is flattened: that lays the flattened Earth's surface on the sphere,
+// and no shape on it is changed by more than a third of a percent.
+#ifndef APP_EARTH_H
+#define APP_EARTH_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define EARTH_RADIUS_M 6378137.0
+#define EARTH_POLAR_RADIUS_M 6356752.314245
+
+enum {
+	EARTH_NONE = 0xFFFFFFFFu,
+	// The tiles the app's tree holds at most, and the bytes of their files' names: a flight over a city reads a few
+	// thousand, and a tree that fills is started again from its root. A tile set by itself has a few hundred.
+	EARTH_NODES_MAX = 60000,
+	EARTH_NAMES_BYTES = 10 * 1024 * 1024,
+	EARTH_SET_NODES_MAX = 4096,
+	EARTH_SET_NAMES_BYTES = 1024 * 1024,
+	EARTH_URI_MAX = 512,
+	// A mesh's parts, each with a picture of its own.
+	EARTH_PARTS_MAX = 8,
+	EARTH_DRAWN_MAX = 320,
+	EARTH_WANTS_MAX = 24,
+	EARTH_COPYRIGHT_MAX = 128,
+	EARTH_WHY_MAX = 96,
+	// What a vertex is for the GPU: where it is from its mesh's own place, three floats, and where in its picture,
+	// two.
+	EARTH_VERTEX_FLOATS = 5,
+};
+
+// What a tile's file is: nothing, a mesh, or a tile set of the tiles under it.
+enum {
+	EARTH_CONTENT_NONE,
+	EARTH_CONTENT_MESH,
+	EARTH_CONTENT_TILESET,
+};
+
+// Whether a tile's file is here: not yet, here, or not to be had for now.
+enum {
+	EARTH_WAITING,
+	EARTH_HELD,
+	EARTH_FAILED,
+};
+
+typedef struct {
+	// The box that holds all of the tile: its middle and three half edges, in the app's axes and Earth radii.
+	double centre[3];
+	float axes[3][3];
+	// Of the sphere about the middle that holds the box.
+	float radius;
+	// How far the tile's mesh is from the truth, Earth radii: what a view weighs against its distance.
+	float error;
+	uint32_t first_child;
+	// Where the file's name starts among the tree's names.
+	uint32_t uri;
+	uint16_t child_count;
+	uint8_t content;
+	uint8_t state;
+	uint8_t depth;
+	// For the caller: what holds the tile's mesh while state is EARTH_HELD, and the frame from which a failed one
+	// is asked for again.
+	uint32_t held;
+	uint32_t retry_frame;
+} EarthNode;
+
+typedef struct {
+	EarthNode *nodes;
+	uint32_t count;
+	uint32_t nodes_max;
+	char *names;
+	uint32_t names_bytes;
+	uint32_t names_max;
+	// A tile set had more tiles than there was room left for.
+	bool full;
+} EarthTree;
+
+// A tree with room for so many tiles and so many bytes of their files' names. False without memory.
+bool earth_tree_create(EarthTree *tree, uint32_t nodes_max, uint32_t names_max);
+void earth_tree_free(EarthTree *tree);
+// Forgets every tile.
+void earth_tree_clear(EarthTree *tree);
+// Reads a tile set's text into a tree, in place of what it held: the set's root is tile 0. False if the text is no
+// tile set.
+bool earth_tree_read(EarthTree *tree, const char *json, size_t size_bytes);
+// Gives back the room a tree has and doesn't use: it then holds what it holds and no more.
+void earth_tree_trim(EarthTree *tree);
+// Adds a tile set's tiles to a tree: as its root, for `parent` EARTH_NONE and an empty tree, or as what is under
+// the tile whose file the set is, which is then EARTH_HELD. False, with nothing changed, without room.
+bool earth_tree_graft(EarthTree *tree, uint32_t parent, const EarthTree *set);
+// The name of a tile's file as its tile set gives it, a path on the server; "" if it has none.
+const char *earth_uri(const EarthTree *tree, uint32_t node);
+// The finest tile with a mesh held that lies under or over a place, given as the unit vector to it from the
+// Earth's centre; EARTH_NONE if no mesh held does.
+uint32_t earth_find(const EarthTree *tree, const double direction[3]);
+
+// A view of the Earth: where the eye is, its axes, the tangents of half its field of view, how many pixels a
+// length at distance 1 covers, and how many pixels a tile may be wrong by before the tiles under it are wanted.
+typedef struct {
+	double eye[3];
+	float forward[3];
+	float right[3];
+	float up[3];
+	float tan_half_x;
+	float tan_half_y;
+	float pixels;
+	float most_error;
+} EarthView;
+
+typedef struct {
+	// The tiles to draw: together they cover what the view sees of the Earth once, as far as the meshes held
+	// allow.
+	uint32_t drawn[EARTH_DRAWN_MAX];
+	uint32_t drawn_count;
+	// The tiles whose files the view wants and hasn't, the most wanted first: tile sets, then the coarser meshes.
+	uint32_t wants[EARTH_WANTS_MAX];
+	float want_weights[EARTH_WANTS_MAX];
+	uint32_t want_count;
+	// How many tiles the view wants a file of in all, and the finest tile drawn.
+	uint32_t wanted;
+	uint32_t finest;
+	// Whether the tiles to draw leave no gap in what the view sees of the Earth, and whether there were more of
+	// them than the list holds.
+	bool whole;
+	bool too_many;
+} EarthChosen;
+
+// Chooses a frame's tiles. A tile is drawn in place of those under it until all of those the view sees are held,
+// and those under it are drawn in its place while its own mesh isn't.
+void earth_select(const EarthTree *tree, const EarthView *view, uint32_t frame, EarthChosen *chosen);
+
+// A part of a mesh as its file holds it, little-endian: three floats a vertex, two floats of where in the picture,
+// indices of 1, 2 or 4 bytes each, and the picture's own file, a JPEG.
+typedef struct {
+	const uint8_t *positions;
+	const uint8_t *coords;
+	const uint8_t *indices;
+	uint32_t vertex_count;
+	uint32_t index_count;
+	uint32_t index_bytes;
+	const uint8_t *picture;
+	uint32_t picture_bytes;
+} EarthPart;
+
+typedef struct {
+	EarthPart parts[EARTH_PARTS_MAX];
+	uint32_t part_count;
+	// Where the mesh's own axes and middle are in Google's Earth: a column an axis, metres.
+	double turn[3][3];
+	double origin[3];
+	char copyright[EARTH_COPYRIGHT_MAX];
+} EarthMesh;
+
+// What a mesh's vertices span: how many there are, the sum of their distances from the Earth's centre and the
+// greatest of them, Earth radii, and the furthest any is from the mesh's middle.
+typedef struct {
+	uint32_t count;
+	double radius_sum;
+	float highest;
+	float reach;
+} EarthSpan;
+
+// Reads a tile's file, a binary glTF. The mesh points into `glb`. False, with the reason in `why`, if the file is
+// cut short or is anything but what Google's tiles are.
+bool earth_mesh_read(const uint8_t *glb, size_t size_bytes, EarthMesh *mesh, char why[EARTH_WHY_MAX]);
+// Google's metres from the Earth's centre as the app's place, Earth radii.
+void earth_place(const double metres[3], double place[3]);
+// Where the mesh's middle is, in the app's axes and Earth radii.
+void earth_mesh_origin(const EarthMesh *mesh, double origin[3]);
+// A part's vertices as the GPU takes them, EARTH_VERTEX_FLOATS floats each, measured from the mesh's middle, and
+// what they span added to `span`.
+void earth_mesh_vertices(const EarthMesh *mesh, uint32_t part, float *vertices, EarthSpan *span);
+uint32_t earth_mesh_index(const EarthPart *part, uint32_t i);
+
+// The latitude a map means, from the one the app's sphere has a place at: the stretch along the poles' axis moves
+// each place by up to a tenth of a degree.
+double earth_latitude(double sphere_latitude);
+// And back: the latitude the app's sphere has a map's place at.
+double earth_sphere_latitude(double latitude);
+
+// The address of a tile's file: the server, the file's name, and the session and key the server wants with every
+// request, where the name hasn't them. False if it doesn't fit.
+bool earth_address(char *url, size_t room, const char *server, const char *uri, const char *session, const char *key);
+
+#endif

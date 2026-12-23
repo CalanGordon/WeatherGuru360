@@ -177,3 +177,145 @@ bool gray_drop_near_white(Gray *gray, uint32_t first_row, uint32_t rows, uint8_t
 	free(is_white);
 	return got;
 }
+
+bool image_fit_blocks(Image *image, uint32_t most)
+{
+	while (image->width > most || image->height > most) {
+		Image half;
+		if (!image_halve(&half, image))
+			return false;
+		free(image->argb);
+		*image = half;
+	}
+	const uint32_t width = (image->width + 3) / 4 * 4;
+	const uint32_t height = (image->height + 3) / 4 * 4;
+	if (width == image->width && height == image->height)
+		return true;
+	uint32_t *const argb = malloc((size_t)width * height * sizeof argb[0]);
+	if (!argb)
+		return false;
+	// The pixel or two a side lacks comes of showing some of its pixels twice.
+	for (uint32_t y = 0; y < height; y++) {
+		const uint32_t *const row = image->argb + (size_t)(y * image->height / height) * image->width;
+		for (uint32_t x = 0; x < width; x++)
+			argb[(size_t)y * width + x] = row[x * image->width / width];
+	}
+	free(image->argb);
+	image->argb = argb;
+	image->width = width;
+	image->height = height;
+	return true;
+}
+
+// A colour of 8 bits a part as DXT1's 16: 5 of red, 6 of green, 5 of blue.
+static uint16_t to_565(const int32_t rgb[3])
+{
+	return (uint16_t)((rgb[0] >> 3) << 11 | (rgb[1] >> 2) << 5 | rgb[2] >> 3);
+}
+
+// And back, each part's top bits again below them, as the GPU widens them.
+static void from_565(uint16_t colour, int32_t rgb[3])
+{
+	const int32_t red = colour >> 11;
+	const int32_t green = colour >> 5 & 0x3F;
+	const int32_t blue = colour & 0x1F;
+	rgb[0] = red << 3 | red >> 2;
+	rgb[1] = green << 2 | green >> 4;
+	rgb[2] = blue << 3 | blue >> 2;
+}
+
+// A block's four colours: its two, then the two between them, a third and two thirds of the way from the first, as
+// they are when the first is the greater number; else the one halfway, and black.
+static void block_colours(uint16_t first, uint16_t second, int32_t colours[4][3])
+{
+	from_565(first, colours[0]);
+	from_565(second, colours[1]);
+	for (uint32_t k = 0; k < 3; k++) {
+		if (first > second) {
+			colours[2][k] = (2 * colours[0][k] + colours[1][k] + 1) / 3;
+			colours[3][k] = (colours[0][k] + 2 * colours[1][k] + 1) / 3;
+		} else {
+			colours[2][k] = (colours[0][k] + colours[1][k]) / 2;
+			colours[3][k] = 0;
+		}
+	}
+}
+
+void image_to_dxt1(const Image *image, uint16_t *words)
+{
+	for (uint32_t by = 0; by < image->height / 4; by++) {
+		for (uint32_t bx = 0; bx < image->width / 4; bx++) {
+			// The block's two colours are the corners of the box its pixels' colours lie in, each drawn in a
+			// little, as most of a photograph's blocks run from a dark colour to a light one.
+			int32_t pixels[16][3];
+			int32_t low[3] = { 255, 255, 255 };
+			int32_t high[3] = { 0, 0, 0 };
+			for (uint32_t i = 0; i < 16; i++) {
+				const uint32_t pixel = image->argb[(size_t)(by * 4 + i / 4) * image->width + bx * 4 + i % 4];
+				for (uint32_t k = 0; k < 3; k++) {
+					const int32_t part = (int32_t)(pixel >> (16 - 8 * k) & 0xFF);
+					pixels[i][k] = part;
+					low[k] = part < low[k] ? part : low[k];
+					high[k] = part > high[k] ? part : high[k];
+				}
+			}
+			for (uint32_t k = 0; k < 3; k++) {
+				const int32_t inset = (high[k] - low[k]) / 16;
+				low[k] += inset;
+				high[k] -= inset;
+			}
+			// Where red or green falls as blue rises, the box's other diagonal is the one the colours lie along.
+			int32_t with_blue[2] = { 0, 0 };
+			for (uint32_t i = 0; i < 16; i++) {
+				const int32_t blue = 2 * pixels[i][2] - low[2] - high[2];
+				with_blue[0] += (2 * pixels[i][0] - low[0] - high[0]) * blue;
+				with_blue[1] += (2 * pixels[i][1] - low[1] - high[1]) * blue;
+			}
+			for (uint32_t k = 0; k < 2; k++) {
+				if (with_blue[k] < 0) {
+					const int32_t kept = low[k];
+					low[k] = high[k];
+					high[k] = kept;
+				}
+			}
+			// The first colour is the greater number: the other way round, a block's fourth colour is see-through
+			// black.
+			const uint16_t one = to_565(high);
+			const uint16_t other = to_565(low);
+			const uint16_t first = one > other ? one : other;
+			const uint16_t second = one > other ? other : one;
+			uint32_t which = 0;
+			if (first > second) {
+				int32_t colours[4][3];
+				block_colours(first, second, colours);
+				for (uint32_t i = 0; i < 16; i++) {
+					uint32_t best = 0;
+					int32_t least = INT32_MAX;
+					for (uint32_t c = 0; c < 4; c++) {
+						int32_t off = 0;
+						for (uint32_t k = 0; k < 3; k++)
+							off += (pixels[i][k] - colours[c][k]) * (pixels[i][k] - colours[c][k]);
+						if (off < least) {
+							least = off;
+							best = c;
+						}
+					}
+					which |= best << (2 * i);
+				}
+			}
+			uint16_t *const block = words + ((size_t)by * (image->width / 4) + bx) * 4;
+			block[0] = first;
+			block[1] = second;
+			block[2] = (uint16_t)which;
+			block[3] = (uint16_t)(which >> 16);
+		}
+	}
+}
+
+uint32_t image_dxt1_pixel(const uint16_t block[4], uint32_t x, uint32_t y)
+{
+	int32_t colours[4][3];
+	block_colours(block[0], block[1], colours);
+	const uint32_t which = ((uint32_t)block[3] << 16 | block[2]) >> (2 * (y * 4 + x)) & 3;
+	return (uint32_t)colours[which][0] << 16 | (uint32_t)colours[which][1] << 8 | (uint32_t)colours[which][2];
+}

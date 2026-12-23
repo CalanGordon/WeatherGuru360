@@ -253,3 +253,11 @@ bool http_fetch_packed(CURL *curl, const char *url, uint32_t timeout_seconds, Ht
 	answer->room_bytes = size_bytes;
 	return true;
 }
+
+bool http_fetch_as(CURL *curl, const char *url, const char *header, uint32_t timeout_seconds, HttpAnswer *answer)
+{
+	struct curl_slist *const headers = curl_slist_append(NULL, header);
+	const bool fetched = fetch(curl, url, timeout_seconds, answer, headers);
+	curl_slist_free_all(headers);
+	return fetched;
+}

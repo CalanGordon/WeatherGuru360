@@ -18,6 +18,8 @@
 
 #include "app_log.h"
 #include "camera.h"
+#include "earth.h"
+#include "earth_loader.h"
 #include "forecast.h"
 #include "globe.h"
 #include "http.h"
@@ -53,6 +55,8 @@ enum {
 	CHECK_TOLERANCE = 40,
 	CHECK_DISTINCT = 60,
 	TEXT_LINE_MAX = 128,
+	// The room for the names of whose pictures Google's tiles in view are: a line of the screen.
+	OWNERS_MAX = 100,
 	EARTH_RADIUS_KM = 6371,
 	EARTH_AROUND_M = 40075017,
 	// The heights below which a screenshot is taken by itself, the first time the ground there is sharp.
@@ -114,6 +118,8 @@ static const float LAND_FOLLOW_RATE = 6.0f;
 static const double STATUS_SECONDS = 15.0;
 // About 300 km and 25 km up.
 static const float low_shot_altitudes[LOW_SHOTS] = { 0.05f, 0.004f };
+// And for Google's tiles, which go on sharpening far lower: from under 300 km and from under 2 km.
+static const float earth_shot_altitudes[LOW_SHOTS] = { 0.05f, 0.0003f };
 
 // Where the app starts: a third of the way round from the sun, so the day, the terminator and the night all show.
 static const float START_LAT = 18.0f * APP_DEGREES;
@@ -189,6 +195,15 @@ typedef struct {
 	uint32_t sharp_frames;
 	uint32_t finest_shown;
 	uint32_t patches_most;
+	// Google's tiles: whether the console has the token for them; whether the last frame drew them, in which
+	// the camera's latitude is the sphere's and not a map's (earth.h); the frames that drew them, and those
+	// that drew them with none still to arrive; and which of their screenshots are taken.
+	bool with_earth;
+	bool earth_view;
+	uint32_t earth_frames;
+	uint32_t earth_sharp_frames;
+	bool shot_earth;
+	bool shot_earth_low[LOW_SHOTS];
 } App;
 
 static double seconds_now(void)
@@ -371,6 +386,12 @@ static time_t shown_time(const App *app)
 	return time(NULL) + (time_t)net_clock_correction() + (time_t)app->clock_offset;
 }
 
+// The latitude a map has the place looked at at.
+static double map_latitude(const App *app)
+{
+	return app->earth_view ? earth_latitude(app->camera.lat) : app->camera.lat;
+}
+
 // Where the forecast's bar of colours goes, in pixels: x, y, width and height. Under the text at the top left.
 static void legend_place(const App *app, float place[4])
 {
@@ -394,7 +415,7 @@ static void draw_forecast_hud(const App *app, time_t utc, int32_t left, int32_t 
 	size_t length = 0;
 	for (uint32_t field = 0; field < FORECAST_FIELDS; field++) {
 		float shown = 0.0f;
-		if (!weather_at((ForecastField)field, (double)utc, app->camera.lat, app->camera.lon, &shown))
+		if (!weather_at((ForecastField)field, (double)utc, map_latitude(app), app->camera.lon, &shown))
 			continue;
 		char value[32];
 		if (field == FORECAST_TEMPERATURE)
@@ -456,7 +477,7 @@ static void draw_hud(const App *app, time_t utc)
 	xsdk_text_draw(left, top, big, TITLE_ARGB, "WeatherGuru 360");
 
 	const Camera *const camera = &app->camera;
-	const float lat = camera->lat / APP_DEGREES;
+	const float lat = (float)map_latitude(app) / APP_DEGREES;
 	const float lon = camera->lon / APP_DEGREES;
 	// The height in metres once it is under ten kilometres.
 	const float up_km = camera->height * EARTH_RADIUS_KM;
@@ -482,7 +503,23 @@ static void draw_hud(const App *app, time_t utc)
 	xsdk_text_draw(left, top + big_line + line * 7 / 2, 1, DIM_ARGB, text);
 
 	const Globe *const globe = &app->globe;
-	if (globe->finest_shown == 0) {
+	if (globe->earth_drawn) {
+		char sharpening[40] = "";
+		if (globe->earth.chosen.wanted > 0)
+			(void)snprintf(sharpening, sizeof sharpening, ", sharpening (%u to come)",
+				(unsigned)globe->earth.chosen.wanted);
+		(void)snprintf(text, sizeof text, "Ground: Google Photorealistic 3D Tiles, %u in view%s",
+			(unsigned)globe->earth.tiles_drawn, sharpening);
+	} else if (app->with_earth) {
+		EarthLoaderCounts counts;
+		earth_loader_counts(&counts);
+		if (app->field_drawn >= 0)
+			(void)snprintf(text, sizeof text, "Ground: NASA Blue Marble, under the forecast");
+		else if (counts.trouble[0])
+			(void)snprintf(text, sizeof text, "Ground: NASA Blue Marble. Google's 3D tiles: %.80s", counts.trouble);
+		else
+			(void)snprintf(text, sizeof text, "Ground: NASA Blue Marble, Google's 3D tiles on the way");
+	} else if (globe->finest_shown == 0) {
 		(void)snprintf(text, sizeof text, "Ground: NASA Blue Marble, satellite tiles on the way");
 	} else {
 		// A level's tiles are 256 pixels each, twice as many round the equator a level.
@@ -514,14 +551,29 @@ static void draw_hud(const App *app, time_t utc)
 		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: spin   B: clouds   X: text");
 	xsdk_text_draw(left, bottom - line * 7 / 2, 1, DIM_ARGB,
 		"LB/RB: forecast   Start: play 48 hours   D-pad: clock (up: now)   Y: screenshot   Back: exit");
+	if (globe->earth_drawn) {
+		// Google's terms and Cesium's ask for these wherever the tiles show, with the logos at the top right:
+		// whose the pictures in view are, and Cesium's own words. Nothing of another map is on the screen.
+		char owners[OWNERS_MAX];
+		earth_draw_owners(&globe->earth, owners, sizeof owners);
+		(void)snprintf(text, sizeof text, "Map data: %s", owners[0] ? owners : "Google");
+		xsdk_text_draw(left, bottom - line * 2, 1, DIM_ARGB, text);
+		char credit[EARTH_CREDIT_MAX];
+		earth_loader_credit(credit);
+		(void)snprintf(text, sizeof text, "Google Photorealistic 3D Tiles, through Cesium ion. %.70s", credit);
+		xsdk_text_draw(left, bottom - line, 1, DIM_ARGB, text);
+		xsdk_text_draw(left, bottom, 1, DIM_ARGB, "Clouds: NOAA nowCOAST.   Time: Open-Meteo.");
+		return;
+	}
 	// OpenFreeMap asks for these words wherever its tiles show.
 	if (globe->city.shown > 0.0f)
 		xsdk_text_draw(left, bottom - line * 6, 1, DIM_ARGB,
 			"Buildings: OpenFreeMap \xC2\xA9 OpenMapTiles Data from OpenStreetMap");
-	// EOX's licence asks for these words.
-	xsdk_text_draw(left, bottom - line * 3 / 2, 1, DIM_ARGB,
-		"EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH"
-		" (Contains modified Copernicus Sentinel data 2016)");
+	// EOX's licence asks for these words; with Google's tiles on the way, none of EOX's are fetched or shown.
+	if (!app->with_earth)
+		xsdk_text_draw(left, bottom - line * 3 / 2, 1, DIM_ARGB,
+			"EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH"
+			" (Contains modified Copernicus Sentinel data 2016)");
 	xsdk_text_draw(left, bottom, 1, DIM_ARGB,
 		"Maps: NASA Blue Marble and Black Marble, through GIBS.   Clouds: NOAA nowCOAST.   Time: Open-Meteo."
 		"   Heights: Mapzen, USGS and others.");
@@ -661,12 +713,30 @@ static void stand_on_land(App *app, float seconds, bool checking)
 		return;
 	}
 	const float metre = 1.0f / (float)TERRAIN_EARTH_RADIUS_M;
-	const float looked_at = terrain_loader_height(camera->lat, camera->lon) * metre;
+	float looked_at = terrain_loader_height(map_latitude(app), camera->lon) * metre;
 	// Under the camera, where the last frame had it.
 	const double *const eye = camera->eye_exact;
 	const double distance = sqrt(eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2]);
-	const float under =
-		distance > 0.5 ? terrain_loader_height(asin(eye[1] / distance), atan2(eye[0], eye[2])) * metre : looked_at;
+	float under = looked_at;
+	if (distance > 0.5) {
+		const double eye_lat = asin(eye[1] / distance);
+		under = terrain_loader_height(app->earth_view ? earth_latitude(eye_lat) : eye_lat, atan2(eye[0], eye[2])) * metre;
+	}
+	if (app->earth_view) {
+		// Google's meshes are the ground then, buildings and trees with it: where one fine enough is held, the
+		// camera looks at its height, and keeps clear of its highest.
+		const double cos_lat = cos(camera->lat);
+		const double place[3] = { cos_lat * sin(camera->lon), sin(camera->lat), cos_lat * cos(camera->lon) };
+		float height = 0.0f;
+		float highest = 0.0f;
+		if (earth_draw_ground(&app->globe.earth, place, &height, &highest))
+			looked_at = height;
+		if (distance > 0.5) {
+			const double below[3] = { eye[0] / distance, eye[1] / distance, eye[2] / distance };
+			if (earth_draw_ground(&app->globe.earth, below, &height, &highest))
+				under = highest;
+		}
+	}
 	// How far above the place looked at the camera is: if that leaves it too near the land under it, or in it,
 	// the place looked at is taken as higher.
 	const float above = camera->altitude * cosf(camera->tilt);
@@ -729,6 +799,13 @@ static void run(App *app)
 			}
 			clouds_cube_free(&clouds);
 		}
+		// The sphere has a place at another latitude than a map has, where Google's tiles are drawn (earth.h): as
+		// the view changes from one to the other, the camera stays over its place.
+		if (app->globe.earth_drawn != app->earth_view) {
+			app->camera.lat = app->globe.earth_drawn ? earth_sphere_latitude(app->camera.lat)
+				: earth_latitude(app->camera.lat);
+			app->earth_view = app->globe.earth_drawn;
+		}
 		stand_on_land(app, seconds, checking);
 		camera_update(&app->camera, aspect);
 		const time_t utc = shown_time(app);
@@ -746,7 +823,13 @@ static void run(App *app)
 		if (app->hud && !checking)
 			legend_place(app, globe_frame.legend);
 		globe_prepare(&app->globe, &app->camera, &globe_frame);
-		const bool sharp = !checking && app->globe.patches_sharp == app->globe.patch_count;
+		const EarthDraw *const earth = &app->globe.earth;
+		const bool earth_drawn = app->globe.earth_drawn;
+		const bool earth_sharp = earth_drawn && earth->chosen.wanted == 0 && earth->chosen.whole;
+		app->earth_frames += earth_drawn;
+		app->earth_sharp_frames += earth_sharp;
+		const bool sharp =
+			!checking && !app->with_earth && app->globe.patches_sharp == app->globe.patch_count;
 		app->sharp_frames += sharp;
 		if (app->globe.finest_shown > app->finest_shown)
 			app->finest_shown = app->globe.finest_shown;
@@ -777,6 +860,21 @@ static void run(App *app)
 		// Every so often the log says how the app is doing, so a run that ends without a word still says how far it
 		// got, and how fast it drew what.
 		status_frames++;
+		if (now - status_at >= STATUS_SECONDS && app->with_earth) {
+			EarthLoaderCounts loads;
+			earth_loader_counts(&loads);
+			app_log("app: %.0f s in, %.1f frames a second from %.1f km up over land %.0f m high, with %u of Google's "
+				"tiles drawn in %u triangles, the finest of level %u, %u more wanted, %u held in %u MB of %u, a tile "
+				"wrong by %.0f pixels at most; %u fetched, %u failed, %u being fetched; %u patches of the globe's own",
+				now - started, (double)status_frames / (now - status_at), (double)app->camera.height * EARTH_RADIUS_KM,
+				(double)app->camera.under * TERRAIN_EARTH_RADIUS_M, (unsigned)earth->tiles_drawn,
+				(unsigned)earth->triangles_drawn, (unsigned)earth->chosen.finest, (unsigned)earth->chosen.wanted,
+				(unsigned)earth->held_count, (unsigned)(earth->units_taken / 256), (unsigned)(earth->units / 256),
+				(double)earth->most_error, (unsigned)loads.meshes, (unsigned)loads.failed, (unsigned)loads.busy,
+				(unsigned)app->globe.patch_count);
+			status_at = now;
+			status_frames = 0;
+		}
 		if (now - status_at >= STATUS_SECONDS) {
 			app_log("app: %.0f s in, %.1f frames a second from %.1f km up over land %.0f m high, with %u patches of "
 				"ground, %u spared, and %u triangles of buildings in %u tiles and %u blocks", now - started,
@@ -813,6 +911,24 @@ static void run(App *app)
 			};
 			app->shot_field[app->field_drawn] = true;
 			why = field_shot_names[app->field_drawn];
+		} else if (!app->shot_earth && earth_sharp) {
+			app->shot_earth = true;
+			why = "Google's tiles first whole and sharp";
+		} else if (earth_sharp && app->camera.altitude < low_shot_altitudes[0]) {
+			static const char *const earth_shot_names[LOW_SHOTS] = {
+				"Google's tiles first sharp from under 300 km",
+				"Google's tiles first sharp from under 2 km",
+			};
+			for (uint32_t i = 0; i < LOW_SHOTS && !why; i++) {
+				if (!app->shot_earth_low[i] && app->camera.altitude < earth_shot_altitudes[i]) {
+					app->shot_earth_low[i] = true;
+					why = earth_shot_names[i];
+					app_log("app: Google's tiles are sharp from %.2f km up: %u tiles of %u triangles, the finest of "
+						"level %u, at %.0f fps", (double)app->camera.height * EARTH_RADIUS_KM,
+						(unsigned)earth->tiles_drawn, (unsigned)earth->triangles_drawn, (unsigned)earth->chosen.finest,
+						app->frame_seconds > 0.0f ? 1.0 / app->frame_seconds : 0.0);
+				}
+			}
 		} else if (!app->shot_city && city->standing && city->buildings_shown > 0) {
 			app->shot_city = true;
 			why = "the buildings first standing";
@@ -846,7 +962,8 @@ static void stop_network(void)
 	const bool city_ended = city_loader_stop();
 	const bool terrain_ended = terrain_loader_stop();
 	const bool weather_ended = weather_stop();
-	if (net_ended && tiles_ended && city_ended && terrain_ended && weather_ended)
+	const bool earth_ended = earth_loader_stop();
+	if (net_ended && tiles_ended && city_ended && terrain_ended && weather_ended && earth_ended)
 		http_finish();
 }
 
@@ -868,16 +985,28 @@ int main(void)
 		return 1;
 	}
 	threads_init();
+	// With the user's access token for Google's Photorealistic 3D Tiles beside the .xex (mac/push-ion-token.sh),
+	// those are the ground and what stands on it, and the ground's own tiles and the buildings aren't fetched.
+	static char token[EARTH_TOKEN_MAX];
+	const bool with_earth = earth_loader_token(token);
+	app_log(with_earth ? "app: an access token for Google's 3D tiles is here, so they are the ground"
+		: "app: no access token for Google's 3D tiles (ion.token), so the ground is EOX's tiles and OpenStreetMap's");
 	// The network's threads start now, so the clouds and the first tiles are on their way while the maps load.
 	const bool http = http_start();
 	if (http) {
 		net_start();
 		terrain_loader_start();
-		tile_loader_start();
-		city_loader_start();
+		if (with_earth) {
+			earth_loader_start(token);
+		} else {
+			tile_loader_start();
+			city_loader_start();
+		}
 		weather_start();
 	}
+	memset(token, 0, sizeof token);
 	static App app;
+	app.with_earth = with_earth;
 	app.hud = true;
 	app.turning = true;
 	// Turning from the start, not after a wait as it does once the sticks have been touched.
@@ -890,7 +1019,7 @@ int main(void)
 	app.frame_seconds = 1.0f / 60.0f;
 	app.camera = (Camera){ .lat = CHECK_LAT, .lon = CHECK_LON, .altitude = CHECK_ALTITUDE };
 	const double start = seconds_now();
-	if (!globe_create(&app.globe)) {
+	if (!globe_create(&app.globe, with_earth)) {
 		stop_network();
 		return 1;
 	}
@@ -919,15 +1048,43 @@ int main(void)
 		app.globe.tiles_taken ? app.globe.take_seconds * 1000.0 / app.globe.tiles_taken : 0.0);
 	app_log("app: the finest tiles shown were level %u; at most %u patches a frame; %u frames with every patch sharp",
 		(unsigned)app.finest_shown, (unsigned)app.patches_most, (unsigned)app.sharp_frames);
-	app_check("app: satellite tiles reached the globe as textures", app.globe.tiles_taken > 0);
-	app_check("app: every patch of ground in view came to show its own tile", app.sharp_frames > 0);
+	if (!app.with_earth) {
+		app_check("app: satellite tiles reached the globe as textures", app.globe.tiles_taken > 0);
+		app_check("app: every patch of ground in view came to show its own tile", app.sharp_frames > 0);
+	}
 	TerrainLoaderCounts land;
 	terrain_loader_counts(&land);
 	app_log("app: of the land's heights, %u tiles from the cache, %u from the network in %u KB, %u failed, %u held at "
 		"the end; %u reliefs made of them for the ground's patches", (unsigned)land.from_cache,
 		(unsigned)land.from_network, (unsigned)(land.network_bytes / 1024), (unsigned)land.failed, (unsigned)land.held,
 		(unsigned)app.globe.reliefs_made);
-	app_check("app: the land's heights reached the ground as reliefs", app.globe.reliefs_made > 0);
+	// With Google's tiles the globe's own ground shows only until they cover the view, and under the forecast.
+	if (!app.with_earth)
+		app_check("app: the land's heights reached the ground as reliefs", app.globe.reliefs_made > 0);
+	if (app.with_earth) {
+		// And for Google's tiles: a session opened with the user's token, tile sets and meshes fetched over HTTPS,
+		// read, their pictures decoded and packed, put on the GPU and drawn, until the view had all it asked for.
+		// It fails without a network, with a token Cesium refuses, and when the app is left at once.
+		EarthLoaderCounts loads;
+		earth_loader_counts(&loads);
+		const EarthDraw *const earth = &app.globe.earth;
+		app_log("app: of Google's tiles, %u sessions opened, %u tile sets and %u meshes fetched in %u KB, %u failed; "
+			"a mesh made in %.2f s at most, %.2f s of it its pictures", (unsigned)loads.sessions, (unsigned)loads.sets,
+			(unsigned)loads.meshes, (unsigned)(loads.network_bytes / 1024), (unsigned)loads.failed,
+			(double)loads.slowest_s, (double)loads.slowest_pictures_s);
+		app_log("app: %u of those meshes and %u tile sets taken, a mesh put on the GPU in %.1f ms at most; %u dropped "
+			"for want of room, %u given up for others, the tree started again %u times; at most %u held in %u MB of "
+			"%u", (unsigned)earth->meshes_taken, (unsigned)earth->sets_taken, (double)earth->slowest_take_ms,
+			(unsigned)earth->dropped, (unsigned)earth->evicted, (unsigned)earth->restarts, (unsigned)earth->held_most,
+			(unsigned)(earth->units_most / 256), (unsigned)(earth->units / 256));
+		app_log("app: at most %u of Google's tiles drawn in a frame, and %u triangles; the finest of level %u; %u "
+			"frames drew them, %u with every tile as fine as the view asked", (unsigned)earth->tiles_most,
+			(unsigned)earth->triangles_most, (unsigned)earth->finest_most, (unsigned)app.earth_frames,
+			(unsigned)app.earth_sharp_frames);
+		app_check("app: Google's 3D tiles reached the screen", app.earth_frames > 0 && earth->triangles_most > 0);
+		app_check("app: every tile of Google's in view came to be as fine as the view asked",
+			app.earth_sharp_frames > 0);
+	}
 
 	// And for the forecast: three fields fetched or read from the cache, read as numbers, painted as maps and made
 	// into textures. The first time, that takes PacIOOS about a minute.

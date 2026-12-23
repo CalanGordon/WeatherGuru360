@@ -1,0 +1,753 @@
+#include "earth.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "json.h"
+
+// How much longer the Earth's radius is at the equator than at a pole.
+static const double POLAR_STRETCH = EARTH_RADIUS_M / EARTH_POLAR_RADIUS_M;
+// A tile hidden by a sphere this size about the Earth's centre is behind the Earth: 3 km under the sea, as no land
+// is lower.
+static const float HIDING_RADIUS = 0.9995f;
+// An error a tile set gives as too large to count, as Google's does for the tiles that hold nothing: more than any
+// view allows.
+static const double ERROR_MOST = 1e6;
+// The stretch leaves a box's edges a little off their right angles, so the sphere about it is taken a little large.
+static const float RADIUS_SLACK = 1.01f;
+// How far past a box's faces a place may be and still be over the box's tile, in half edges.
+static const double OVER_SLACK = 1.05;
+
+void earth_place(const double metres[3], double place[3])
+{
+	place[0] = metres[1] / EARTH_RADIUS_M;
+	place[1] = metres[2] * POLAR_STRETCH / EARTH_RADIUS_M;
+	place[2] = metres[0] / EARTH_RADIUS_M;
+}
+
+double earth_latitude(double sphere_latitude)
+{
+	const double limit = 1.5707;
+	if (sphere_latitude > limit || sphere_latitude < -limit)
+		return sphere_latitude;
+	return atan(POLAR_STRETCH * tan(sphere_latitude));
+}
+
+double earth_sphere_latitude(double latitude)
+{
+	const double limit = 1.5707;
+	if (latitude > limit || latitude < -limit)
+		return latitude;
+	return atan(tan(latitude) / POLAR_STRETCH);
+}
+
+bool earth_tree_create(EarthTree *tree, uint32_t nodes_max, uint32_t names_max)
+{
+	memset(tree, 0, sizeof *tree);
+	if (nodes_max == 0 || names_max == 0)
+		return false;
+	tree->nodes = malloc((size_t)nodes_max * sizeof *tree->nodes);
+	tree->names = malloc(names_max);
+	if (!tree->nodes || !tree->names) {
+		earth_tree_free(tree);
+		return false;
+	}
+	tree->nodes_max = nodes_max;
+	tree->names_max = names_max;
+	earth_tree_clear(tree);
+	return true;
+}
+
+void earth_tree_free(EarthTree *tree)
+{
+	free(tree->nodes);
+	free(tree->names);
+	memset(tree, 0, sizeof *tree);
+}
+
+void earth_tree_clear(EarthTree *tree)
+{
+	tree->count = 0;
+	// The first name is the empty one, which a tile with no file has.
+	tree->names[0] = 0;
+	tree->names_bytes = 1;
+	tree->full = false;
+}
+
+const char *earth_uri(const EarthTree *tree, uint32_t node)
+{
+	return node < tree->count ? tree->names + tree->nodes[node].uri : "";
+}
+
+// A tile set's twelve numbers of a box, or false.
+static bool read_box(Json tile, double box[12])
+{
+	Json volume = { 0 };
+	Json numbers = { 0 };
+	Json number = { 0 };
+	if (!json_member(tile, "boundingVolume", &volume) || !json_member(volume, "box", &numbers) ||
+		!json_first(numbers, &number))
+		return false;
+	for (uint32_t i = 0; i < 12; i++) {
+		if (!json_number(number, &box[i]))
+			return false;
+		if (i < 11 && !json_next(&number))
+			return false;
+	}
+	return true;
+}
+
+// A tile with nothing in it and nothing under it.
+static EarthNode empty_node(uint32_t depth)
+{
+	return (EarthNode){ .first_child = EARTH_NONE, .held = EARTH_NONE, .depth = (uint8_t)(depth < 255 ? depth : 255) };
+}
+
+// Reads a tile set's tile into a node the tree already has room for, and the tiles under it into new ones. False
+// if the tile has no box.
+static bool read_tile(EarthTree *tree, uint32_t index, Json tile, uint32_t depth)
+{
+	double box[12];
+	if (!read_box(tile, box))
+		return false;
+	EarthNode node = empty_node(depth);
+	earth_place(box, node.centre);
+	double square = 0.0;
+	for (uint32_t axis = 0; axis < 3; axis++) {
+		double placed[3];
+		earth_place(&box[3 + 3 * axis], placed);
+		for (uint32_t k = 0; k < 3; k++) {
+			node.axes[axis][k] = (float)placed[k];
+			square += placed[k] * placed[k];
+		}
+	}
+	node.radius = (float)sqrt(square) * RADIUS_SLACK;
+	Json value = { 0 };
+	double error = 0.0;
+	if (json_member(tile, "geometricError", &value))
+		(void)json_number(value, &error);
+	error /= EARTH_RADIUS_M;
+	node.error = (float)(error < ERROR_MOST ? error : ERROR_MOST);
+
+	Json content = { 0 };
+	char uri[EARTH_URI_MAX];
+	if (json_member(tile, "content", &content) && json_member(content, "uri", &value) &&
+		json_string(value, uri, sizeof uri) && uri[0]) {
+		const size_t length = strlen(uri) + 1;
+		if (tree->names_bytes + length > tree->names_max) {
+			tree->full = true;
+		} else {
+			// A tile set's name ends in .json before whatever follows a question mark; the rest are meshes.
+			const char *const query = strchr(uri, '?');
+			const size_t path = query ? (size_t)(query - uri) : length - 1;
+			node.content = path >= 5 && memcmp(uri + path - 5, ".json", 5) == 0 ? EARTH_CONTENT_TILESET :
+				EARTH_CONTENT_MESH;
+			node.uri = tree->names_bytes;
+			memcpy(tree->names + tree->names_bytes, uri, length);
+			tree->names_bytes += (uint32_t)length;
+		}
+	}
+
+	Json children = { 0 };
+	const size_t count = json_member(tile, "children", &children) ? json_count(children) : 0;
+	if (count > 0 && count <= 0xFFFF && tree->count + count <= tree->nodes_max) {
+		node.first_child = tree->count;
+		node.child_count = (uint16_t)count;
+		tree->count += (uint32_t)count;
+	} else if (count > 0) {
+		tree->full = true;
+	}
+	tree->nodes[index] = node;
+	if (node.child_count == 0)
+		return true;
+	Json child = { 0 };
+	bool more = json_first(children, &child);
+	for (uint32_t i = 0; i < node.child_count; i++) {
+		// A tile that can't be read holds nothing and has nothing under it.
+		if (!more || !read_tile(tree, node.first_child + i, child, depth + 1))
+			tree->nodes[node.first_child + i] = empty_node(depth + 1);
+		more = more && json_next(&child);
+	}
+	return true;
+}
+
+void earth_tree_trim(EarthTree *tree)
+{
+	if (tree->count == 0)
+		return;
+	EarthNode *const nodes = realloc(tree->nodes, (size_t)tree->count * sizeof *tree->nodes);
+	if (nodes) {
+		tree->nodes = nodes;
+		tree->nodes_max = tree->count;
+	}
+	char *const names = realloc(tree->names, tree->names_bytes);
+	if (names) {
+		tree->names = names;
+		tree->names_max = tree->names_bytes;
+	}
+}
+
+bool earth_tree_read(EarthTree *tree, const char *json, size_t size_bytes)
+{
+	earth_tree_clear(tree);
+	Json root = { 0 };
+	if (!json_member(json_text(json, size_bytes), "root", &root) || json_kind(root) != '{')
+		return false;
+	tree->count = 1;
+	if (read_tile(tree, 0, root, 0))
+		return true;
+	tree->count = 0;
+	return false;
+}
+
+bool earth_tree_graft(EarthTree *tree, uint32_t parent, const EarthTree *set)
+{
+	if (set->count == 0)
+		return false;
+	if (parent == EARTH_NONE ? tree->count != 0 : parent >= tree->count || tree->nodes[parent].child_count != 0)
+		return false;
+	if (tree->count + set->count > tree->nodes_max || tree->names_bytes + set->names_bytes > tree->names_max) {
+		tree->full = true;
+		return false;
+	}
+	const uint32_t base = tree->count;
+	const uint32_t names = tree->names_bytes;
+	const uint32_t depth = parent == EARTH_NONE ? 0 : (uint32_t)tree->nodes[parent].depth + 1;
+	memcpy(tree->names + names, set->names, set->names_bytes);
+	for (uint32_t i = 0; i < set->count; i++) {
+		EarthNode node = set->nodes[i];
+		if (node.first_child != EARTH_NONE)
+			node.first_child += base;
+		// A tile with no file has the set's first name, the empty one.
+		node.uri += names;
+		node.depth = (uint8_t)(node.depth + depth < 255 ? node.depth + depth : 255);
+		tree->nodes[base + i] = node;
+	}
+	tree->count += set->count;
+	tree->names_bytes += set->names_bytes;
+	if (parent != EARTH_NONE) {
+		tree->nodes[parent].first_child = base;
+		tree->nodes[parent].child_count = 1;
+		tree->nodes[parent].state = EARTH_HELD;
+	}
+	return true;
+}
+
+// Whether a place is under or over a tile: the point toward it as far from the Earth's centre as the box's middle
+// is in the box.
+static bool over(const EarthNode *node, const double direction[3])
+{
+	const double *const c = node->centre;
+	const double away = sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+	const double from[3] = { direction[0] * away - c[0], direction[1] * away - c[1], direction[2] * away - c[2] };
+	for (uint32_t axis = 0; axis < 3; axis++) {
+		const float *const half = node->axes[axis];
+		const double square = (double)half[0] * half[0] + (double)half[1] * half[1] + (double)half[2] * half[2];
+		const double along = from[0] * half[0] + from[1] * half[1] + from[2] * half[2];
+		if (square > 0.0 && fabs(along) > OVER_SLACK * square)
+			return false;
+	}
+	return true;
+}
+
+static void find(const EarthTree *tree, uint32_t index, const double direction[3], uint32_t *best)
+{
+	const EarthNode *const node = &tree->nodes[index];
+	if (!over(node, direction))
+		return;
+	if (node->content == EARTH_CONTENT_MESH && node->state == EARTH_HELD &&
+		(*best == EARTH_NONE || node->depth > tree->nodes[*best].depth))
+		*best = index;
+	for (uint32_t i = 0; i < node->child_count; i++)
+		find(tree, node->first_child + i, direction, best);
+}
+
+uint32_t earth_find(const EarthTree *tree, const double direction[3])
+{
+	uint32_t best = EARTH_NONE;
+	if (tree->count > 0)
+		find(tree, 0, direction, &best);
+	return best;
+}
+
+typedef struct {
+	const EarthTree *tree;
+	const EarthView *view;
+	EarthChosen *chosen;
+	uint32_t frame;
+} Choice;
+
+// Whether any of a tile can be in the view, and how far the eye is from its box.
+static bool seen(const EarthNode *node, const EarthView *view, float *distance)
+{
+	const double exact[3] = {
+		node->centre[0] - view->eye[0], node->centre[1] - view->eye[1], node->centre[2] - view->eye[2] };
+	const float to[3] = { (float)exact[0], (float)exact[1], (float)exact[2] };
+	float outside = 0.0f;
+	for (uint32_t axis = 0; axis < 3; axis++) {
+		const float *const half = node->axes[axis];
+		const float length = sqrtf(half[0] * half[0] + half[1] * half[1] + half[2] * half[2]);
+		if (length <= 0.0f)
+			continue;
+		const float along = fabsf(to[0] * half[0] + to[1] * half[1] + to[2] * half[2]) / length;
+		const float past = along - length;
+		outside += past > 0.0f ? past * past : 0.0f;
+	}
+	*distance = sqrtf(outside);
+
+	const float radius = node->radius;
+	const float ahead = to[0] * view->forward[0] + to[1] * view->forward[1] + to[2] * view->forward[2];
+	if (ahead < -radius)
+		return false;
+	const float beside = fabsf(to[0] * view->right[0] + to[1] * view->right[1] + to[2] * view->right[2]);
+	const float above = fabsf(to[0] * view->up[0] + to[1] * view->up[1] + to[2] * view->up[2]);
+	if (beside > ahead * view->tan_half_x + radius * sqrtf(1.0f + view->tan_half_x * view->tan_half_x) ||
+		above > ahead * view->tan_half_y + radius * sqrtf(1.0f + view->tan_half_y * view->tan_half_y))
+		return false;
+	// Behind the Earth: the line from the eye to the tile's middle passes deeper in the Earth than the tile reaches.
+	const float hides = HIDING_RADIUS - radius;
+	if (hides <= 0.0f)
+		return true;
+	const double length_squared = exact[0] * exact[0] + exact[1] * exact[1] + exact[2] * exact[2];
+	if (length_squared <= 0.0)
+		return true;
+	const double along =
+		-(view->eye[0] * exact[0] + view->eye[1] * exact[1] + view->eye[2] * exact[2]) / length_squared;
+	if (along <= 0.0 || along >= 1.0)
+		return true;
+	double nearest_squared = 0.0;
+	for (uint32_t k = 0; k < 3; k++) {
+		const double at = view->eye[k] + along * exact[k];
+		nearest_squared += at * at;
+	}
+	return nearest_squared >= (double)hides * (double)hides;
+}
+
+// Lists a tile whose file the view wants, among the most wanted: tile sets first, as nothing under one can be
+// chosen without it, then the coarser, so the whole view sharpens together, then the nearer.
+static void want(Choice *choice, uint32_t index, float distance)
+{
+	const EarthNode *const node = &choice->tree->nodes[index];
+	if (node->state == EARTH_FAILED && choice->frame < node->retry_frame)
+		return;
+	EarthChosen *const chosen = choice->chosen;
+	chosen->wanted++;
+	const float weight = (node->content == EARTH_CONTENT_TILESET ? 1000.0f : 0.0f) + (float)(255 - node->depth) +
+		0.5f / (1.0f + distance * 100.0f);
+	uint32_t at = chosen->want_count;
+	if (at == EARTH_WANTS_MAX) {
+		if (weight <= chosen->want_weights[at - 1])
+			return;
+		at--;
+	} else {
+		chosen->want_count++;
+	}
+	for (; at > 0 && chosen->want_weights[at - 1] < weight; at--) {
+		chosen->wants[at] = chosen->wants[at - 1];
+		chosen->want_weights[at] = chosen->want_weights[at - 1];
+	}
+	chosen->wants[at] = index;
+	chosen->want_weights[at] = weight;
+}
+
+static bool draw(Choice *choice, uint32_t index)
+{
+	EarthChosen *const chosen = choice->chosen;
+	if (chosen->drawn_count < EARTH_DRAWN_MAX) {
+		chosen->drawn[chosen->drawn_count++] = index;
+		const uint32_t depth = choice->tree->nodes[index].depth;
+		chosen->finest = depth > chosen->finest ? depth : chosen->finest;
+	} else {
+		chosen->too_many = true;
+	}
+	return true;
+}
+
+static bool choose(Choice *choice, uint32_t index, bool standing_in);
+
+// Chooses among the tiles under one. True if they cover all the view sees of it.
+static bool choose_under(Choice *choice, const EarthNode *node, bool standing_in)
+{
+	bool all = true;
+	for (uint32_t i = 0; i < node->child_count; i++)
+		all = choose(choice, node->first_child + i, standing_in) && all;
+	return all;
+}
+
+// The same, drawing none of them unless they cover it all.
+static bool choose_whole(Choice *choice, const EarthNode *node, bool standing_in)
+{
+	const uint32_t mark = choice->chosen->drawn_count;
+	if (node->child_count > 0 && choose_under(choice, node, standing_in))
+		return true;
+	choice->chosen->drawn_count = mark;
+	return false;
+}
+
+// Chooses what is drawn for a tile and what is asked for. True if what was listed covers all the view sees of it.
+// Standing in for a tile over it whose own mesh isn't held, a tile asks for nothing.
+static bool choose(Choice *choice, uint32_t index, bool standing_in)
+{
+	const EarthNode *const node = &choice->tree->nodes[index];
+	float distance = 0.0f;
+	if (!seen(node, choice->view, &distance))
+		return true;
+	const bool held = node->state == EARTH_HELD;
+	if (node->content == EARTH_CONTENT_TILESET) {
+		if (held)
+			return node->child_count > 0 && choose_under(choice, node, standing_in);
+		if (!standing_in)
+			want(choice, index, distance);
+		return false;
+	}
+	// A tile with nothing of its own to draw is whatever is under it, as far as that goes.
+	if (node->content == EARTH_CONTENT_NONE)
+		return choose_under(choice, node, standing_in);
+	if (standing_in)
+		return held ? draw(choice, index) : choose_whole(choice, node, true);
+	const float wrong_by = node->error * choice->view->pixels / fmaxf(distance, 1e-9f);
+	if (wrong_by > choice->view->most_error && node->child_count > 0) {
+		if (choose_whole(choice, node, false))
+			return true;
+		if (held)
+			return draw(choice, index);
+		want(choice, index, distance);
+		return false;
+	}
+	if (held)
+		return draw(choice, index);
+	want(choice, index, distance);
+	// Finer tiles held from before stand in for it until it comes.
+	return choose_whole(choice, node, true);
+}
+
+void earth_select(const EarthTree *tree, const EarthView *view, uint32_t frame, EarthChosen *chosen)
+{
+	chosen->drawn_count = 0;
+	chosen->want_count = 0;
+	chosen->wanted = 0;
+	chosen->finest = 0;
+	chosen->whole = false;
+	chosen->too_many = false;
+	if (tree->count == 0)
+		return;
+	Choice choice = { tree, view, chosen, frame };
+	chosen->whole = choose(&choice, 0, false);
+}
+
+static void append(char *url, size_t room, size_t *length, const char *text)
+{
+	const size_t more = strlen(text);
+	if (*length + more < room)
+		memcpy(url + *length, text, more + 1);
+	*length += more;
+}
+
+bool earth_address(char *url, size_t room, const char *server, const char *uri, const char *session, const char *key)
+{
+	if (room == 0)
+		return false;
+	url[0] = 0;
+	// A name is a path on the server, or a whole address of its own.
+	const bool whole = strncmp(uri, "https://", 8) == 0;
+	if (!whole && uri[0] != '/')
+		return false;
+	size_t length = 0;
+	if (!whole)
+		append(url, room, &length, server);
+	append(url, room, &length, uri);
+	const char *between = strchr(uri, '?') ? "&" : "?";
+	if (session[0] && !strstr(uri, "session=")) {
+		append(url, room, &length, between);
+		append(url, room, &length, "session=");
+		append(url, room, &length, session);
+		between = "&";
+	}
+	if (key[0] && !strstr(uri, "key=")) {
+		append(url, room, &length, between);
+		append(url, room, &length, "key=");
+		append(url, room, &length, key);
+	}
+	if (length >= room) {
+		url[0] = 0;
+		return false;
+	}
+	return true;
+}
+
+static uint32_t le_u32(const uint8_t *bytes)
+{
+	return (uint32_t)bytes[0] | (uint32_t)bytes[1] << 8 | (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24;
+}
+
+static float le_float(const uint8_t *bytes)
+{
+	const uint32_t bits = le_u32(bytes);
+	float value;
+	memcpy(&value, &bits, sizeof value);
+	return value;
+}
+
+static bool fail(char why[EARTH_WHY_MAX], const char *reason)
+{
+	(void)snprintf(why, EARTH_WHY_MAX, "%s", reason);
+	return false;
+}
+
+// An array's element at an index, or false.
+static bool element(Json array, uint32_t index, Json *found)
+{
+	bool more = json_first(array, found);
+	for (uint32_t i = 0; more && i < index; i++)
+		more = json_next(found);
+	return more;
+}
+
+// An object's member as a whole number; `otherwise` if it has none.
+static uint32_t member_u32(Json object, const char *name, uint32_t otherwise)
+{
+	Json value = { 0 };
+	double number = 0.0;
+	if (!json_member(object, name, &value) || !json_number(value, &number) || number < 0.0 || number > 4294967295.0)
+		return otherwise;
+	return (uint32_t)number;
+}
+
+typedef struct {
+	Json accessors;
+	Json views;
+	const uint8_t *bin;
+	uint32_t bin_bytes;
+} Buffers;
+
+// A buffer view's bytes, or false if they aren't all in the file.
+static bool view_bytes(const Buffers *buffers, uint32_t index, const uint8_t **bytes, uint32_t *size_bytes,
+	uint32_t *stride)
+{
+	Json view = { 0 };
+	if (!element(buffers->views, index, &view))
+		return false;
+	const uint32_t offset = member_u32(view, "byteOffset", 0);
+	const uint32_t length = member_u32(view, "byteLength", 0);
+	if (offset > buffers->bin_bytes || length > buffers->bin_bytes - offset)
+		return false;
+	*bytes = buffers->bin + offset;
+	*size_bytes = length;
+	*stride = member_u32(view, "byteStride", 0);
+	return true;
+}
+
+// An accessor's values, packed one after another: `count` of them, each `parts` numbers of the type
+// `component` names. False if it isn't that, or isn't all in the file.
+static bool accessor_bytes(const Buffers *buffers, uint32_t index, const char *type, uint32_t parts,
+	uint32_t *component, const uint8_t **bytes, uint32_t *count)
+{
+	Json accessor = { 0 };
+	Json value = { 0 };
+	char name[8];
+	if (!element(buffers->accessors, index, &accessor) || !json_member(accessor, "type", &value) ||
+		!json_string(value, name, sizeof name) || strcmp(name, type) != 0)
+		return false;
+	*component = member_u32(accessor, "componentType", 0);
+	const uint32_t width = *component == 5126 || *component == 5125 ? 4 : *component == 5123 ? 2 :
+		*component == 5121 ? 1 : 0;
+	const uint32_t view = member_u32(accessor, "bufferView", EARTH_NONE);
+	const uint8_t *all = NULL;
+	uint32_t all_bytes = 0;
+	uint32_t stride = 0;
+	if (width == 0 || view == EARTH_NONE || !view_bytes(buffers, view, &all, &all_bytes, &stride))
+		return false;
+	const uint32_t offset = member_u32(accessor, "byteOffset", 0);
+	*count = member_u32(accessor, "count", 0);
+	const uint32_t each = width * parts;
+	if ((stride != 0 && stride != each) || offset > all_bytes || *count > (all_bytes - offset) / each)
+		return false;
+	*bytes = all + offset;
+	return true;
+}
+
+// The picture a material shows, as its file's bytes; none is no failure.
+static void material_picture(Json gltf, const Buffers *buffers, uint32_t material, EarthPart *part)
+{
+	Json list = { 0 };
+	Json found = { 0 };
+	Json value = { 0 };
+	if (!json_member(gltf, "materials", &list) || !element(list, material, &found) ||
+		!json_member(found, "pbrMetallicRoughness", &value) || !json_member(value, "baseColorTexture", &value))
+		return;
+	const uint32_t texture = member_u32(value, "index", EARTH_NONE);
+	if (!json_member(gltf, "textures", &list) || !element(list, texture, &found))
+		return;
+	const uint32_t image = member_u32(found, "source", EARTH_NONE);
+	if (!json_member(gltf, "images", &list) || !element(list, image, &found))
+		return;
+	const uint8_t *bytes = NULL;
+	uint32_t size_bytes = 0;
+	uint32_t stride = 0;
+	if (!view_bytes(buffers, member_u32(found, "bufferView", EARTH_NONE), &bytes, &size_bytes, &stride))
+		return;
+	part->picture = bytes;
+	part->picture_bytes = size_bytes;
+}
+
+// A node's place for its mesh: a matrix, a column after another, or three numbers, or nothing, which leaves the
+// mesh where it is.
+static bool read_place(Json node, EarthMesh *mesh, char why[EARTH_WHY_MAX])
+{
+	Json value = { 0 };
+	Json number = { 0 };
+	if (json_member(node, "rotation", &value) || json_member(node, "scale", &value))
+		return fail(why, "its mesh is placed by a turn and not a matrix");
+	if (json_member(node, "matrix", &value)) {
+		double matrix[16];
+		bool more = json_first(value, &number);
+		for (uint32_t i = 0; i < 16; i++) {
+			if (!more || !json_number(number, &matrix[i]))
+				return fail(why, "its mesh's matrix is not sixteen numbers");
+			more = json_next(&number);
+		}
+		for (uint32_t column = 0; column < 3; column++)
+			for (uint32_t row = 0; row < 3; row++)
+				mesh->turn[column][row] = matrix[column * 4 + row];
+		memcpy(mesh->origin, &matrix[12], sizeof mesh->origin);
+	} else if (json_member(node, "translation", &value)) {
+		bool more = json_first(value, &number);
+		for (uint32_t i = 0; i < 3; i++) {
+			if (!more || !json_number(number, &mesh->origin[i]))
+				return fail(why, "its mesh's place is not three numbers");
+			more = json_next(&number);
+		}
+	}
+	return true;
+}
+
+bool earth_mesh_read(const uint8_t *glb, size_t size_bytes, EarthMesh *mesh, char why[EARTH_WHY_MAX])
+{
+	// A header of three words, "glTF", 2 and the file's length, then a description in JSON and the numbers it
+	// names, each after two words: its length and what it is.
+	const size_t header = 12;
+	const size_t chunk = 8;
+	const uint32_t magic = 0x46546C67u;
+	const uint32_t json_chunk = 0x4E4F534Au;
+	const uint32_t bin_chunk = 0x004E4942u;
+	memset(mesh, 0, sizeof *mesh);
+	why[0] = 0;
+	if (size_bytes < header + chunk || le_u32(glb) != magic || le_u32(glb + 4) != 2)
+		return fail(why, "it is no binary glTF 2");
+	const uint32_t json_bytes = le_u32(glb + header);
+	if (le_u32(glb + header + 4) != json_chunk || json_bytes > size_bytes - header - chunk)
+		return fail(why, "its description is cut short");
+	const size_t bin_at = header + chunk + (size_t)json_bytes;
+	if (size_bytes < bin_at + chunk || le_u32(glb + bin_at + 4) != bin_chunk ||
+		le_u32(glb + bin_at) > size_bytes - bin_at - chunk)
+		return fail(why, "its numbers are cut short");
+	const Json gltf = json_text((const char *)glb + header + chunk, json_bytes);
+	Buffers buffers = { .bin = glb + bin_at + chunk, .bin_bytes = le_u32(glb + bin_at) };
+	Json value = { 0 };
+	if (json_kind(gltf) != '{' || !json_member(gltf, "accessors", &buffers.accessors) ||
+		!json_member(gltf, "bufferViews", &buffers.views))
+		return fail(why, "its description names no numbers");
+	if (json_member(gltf, "asset", &value) && json_member(value, "copyright", &value))
+		(void)json_string(value, mesh->copyright, sizeof mesh->copyright);
+
+	// The first node with a mesh places it.
+	for (uint32_t k = 0; k < 3; k++)
+		mesh->turn[k][k] = 1.0;
+	Json nodes = { 0 };
+	Json node = { 0 };
+	uint32_t mesh_index = EARTH_NONE;
+	for (bool more = json_member(gltf, "nodes", &nodes) && json_first(nodes, &node); more; more = json_next(&node)) {
+		mesh_index = member_u32(node, "mesh", EARTH_NONE);
+		if (mesh_index != EARTH_NONE)
+			break;
+	}
+	if (mesh_index == EARTH_NONE)
+		return fail(why, "it has no mesh");
+	if (!read_place(node, mesh, why))
+		return false;
+
+	Json meshes = { 0 };
+	Json found = { 0 };
+	Json primitives = { 0 };
+	Json primitive = { 0 };
+	if (!json_member(gltf, "meshes", &meshes) || !element(meshes, mesh_index, &found) ||
+		!json_member(found, "primitives", &primitives))
+		return fail(why, "its mesh has no parts");
+	for (bool more = json_first(primitives, &primitive); more && mesh->part_count < EARTH_PARTS_MAX;
+		more = json_next(&primitive)) {
+		EarthPart *const part = &mesh->parts[mesh->part_count];
+		memset(part, 0, sizeof *part);
+		Json attributes = { 0 };
+		if (member_u32(primitive, "mode", 4) != 4 || !json_member(primitive, "attributes", &attributes))
+			return fail(why, "a part of it is not triangles");
+		uint32_t component = 0;
+		uint32_t count = 0;
+		if (!accessor_bytes(&buffers, member_u32(attributes, "POSITION", EARTH_NONE), "VEC3", 3, &component,
+				&part->positions, &part->vertex_count) || component != 5126)
+			return fail(why, "a part's vertices are not three floats each, all in the file");
+		if (!accessor_bytes(&buffers, member_u32(attributes, "TEXCOORD_0", EARTH_NONE), "VEC2", 2, &component,
+				&part->coords, &count) || component != 5126 || count != part->vertex_count)
+			return fail(why, "a part's places in its picture are not two floats a vertex");
+		if (!accessor_bytes(&buffers, member_u32(primitive, "indices", EARTH_NONE), "SCALAR", 1, &component,
+				&part->indices, &part->index_count) || component == 5126)
+			return fail(why, "a part's triangles are not whole numbers, all in the file");
+		part->index_bytes = component == 5125 ? 4 : component == 5123 ? 2 : 1;
+		part->index_count -= part->index_count % 3;
+		for (uint32_t i = 0; i < part->index_count; i++)
+			if (earth_mesh_index(part, i) >= part->vertex_count)
+				return fail(why, "a triangle names a vertex its part hasn't");
+		material_picture(gltf, &buffers, member_u32(primitive, "material", EARTH_NONE), part);
+		if (part->vertex_count > 0 && part->index_count > 0)
+			mesh->part_count++;
+	}
+	if (mesh->part_count == 0)
+		return fail(why, "it has no triangles");
+	return true;
+}
+
+void earth_mesh_origin(const EarthMesh *mesh, double origin[3])
+{
+	earth_place(mesh->origin, origin);
+}
+
+void earth_mesh_vertices(const EarthMesh *mesh, uint32_t part, float *vertices, EarthSpan *span)
+{
+	const EarthPart *const from_part = &mesh->parts[part];
+	double origin[3];
+	earth_mesh_origin(mesh, origin);
+	for (uint32_t i = 0; i < from_part->vertex_count; i++) {
+		const uint8_t *const at = from_part->positions + (size_t)i * 12;
+		const double own[3] = { (double)le_float(at), (double)le_float(at + 4), (double)le_float(at + 8) };
+		double metres[3];
+		for (uint32_t row = 0; row < 3; row++)
+			metres[row] = mesh->turn[0][row] * own[0] + mesh->turn[1][row] * own[1] + mesh->turn[2][row] * own[2];
+		double from[3];
+		earth_place(metres, from);
+		float *const vertex = vertices + (size_t)i * EARTH_VERTEX_FLOATS;
+		double away_squared = 0.0;
+		double radius_squared = 0.0;
+		for (uint32_t k = 0; k < 3; k++) {
+			vertex[k] = (float)from[k];
+			away_squared += from[k] * from[k];
+			radius_squared += (origin[k] + from[k]) * (origin[k] + from[k]);
+		}
+		vertex[3] = le_float(from_part->coords + (size_t)i * 8);
+		vertex[4] = le_float(from_part->coords + (size_t)i * 8 + 4);
+		const double radius = sqrt(radius_squared);
+		const float away = (float)sqrt(away_squared);
+		span->count++;
+		span->radius_sum += radius;
+		span->highest = (float)radius > span->highest ? (float)radius : span->highest;
+		span->reach = away > span->reach ? away : span->reach;
+	}
+}
+
+uint32_t earth_mesh_index(const EarthPart *part, uint32_t i)
+{
+	const uint8_t *const at = part->indices + (size_t)i * part->index_bytes;
+	if (part->index_bytes == 4)
+		return le_u32(at);
+	return part->index_bytes == 2 ? (uint32_t)at[0] | (uint32_t)at[1] << 8 : at[0];
+}

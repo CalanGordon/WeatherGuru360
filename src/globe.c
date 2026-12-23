@@ -45,6 +45,9 @@ enum {
 	// Tipped toward the horizon the ground is squeezed many times over one way; this keeps it sharp the other.
 	MAX_ANISOTROPY = 8,
 	FENCE_TIMEOUT_MS = 2000,
+	// The logos that go with Google's tiles: how far under the frame rate, and how far apart, in pixels.
+	LOGOS_DOWN = 28,
+	LOGOS_APART = 12,
 	// A texture starts on 4 KB (xsdk/texture.h).
 	TEXTURE_ALIGN_BYTES = 4096,
 	// The tiles made into textures in one frame: each takes the drawing thread a millisecond or two.
@@ -498,16 +501,22 @@ bool globe_make_clouds_frame(Globe *globe, uint32_t width, uint32_t height)
 	return size_clouds_frame(globe, CLOUDS_SIZES[0][0], CLOUDS_SIZES[0][1]);
 }
 
-bool globe_create(Globe *globe)
+bool globe_create(Globe *globe, bool with_earth)
 {
 	memset(globe, 0, sizeof *globe);
+	globe->with_earth = with_earth;
 	tile_cache_init(&globe->cache);
 	relief_cache_init(&globe->reliefs);
-	if (!make_shaders(globe) || !make_meshes(globe) || !make_tile_textures(globe) || !make_field_textures(globe) ||
-		!make_ramp(globe) || !load_maps(globe) || !make_cover_texture(&globe->cover, NULL) || !make_noise(globe))
+	// With Google's tiles the ground's own never arrive, and their textures' memory is left for Google's.
+	if (!make_shaders(globe) || !make_meshes(globe) || (!with_earth && !make_tile_textures(globe)) ||
+		!make_field_textures(globe) || !make_ramp(globe) || !load_maps(globe) ||
+		!make_cover_texture(&globe->cover, NULL) || !make_noise(globe))
 		return false;
-	// Without its buildings the globe still shows: the reason is logged.
-	city_draw_create(&globe->city);
+	// Without its buildings, or without Google's tiles, the globe still shows: the reason is logged.
+	if (with_earth)
+		earth_draw_create(&globe->earth);
+	else
+		city_draw_create(&globe->city);
 	if (!globe->day_small.argb) {
 		app_log("globe: the day map has no level %u wide for the check", (unsigned)SMALL_WIDTH);
 		return false;
@@ -973,9 +982,79 @@ static void plan_reliefs(Globe *globe, const TileSeen *seen, const GlobeFrame *f
 	}
 }
 
+// The logos that have arrived become textures.
+static void take_logos(Globe *globe)
+{
+	for (uint32_t i = 0; i < EARTH_LOGOS; i++) {
+		Image logo;
+		if (globe->logo_width[i] != 0 || !earth_loader_take_logo(i, &logo))
+			continue;
+		const NTSTATUS status =
+			xsdk_texture_create(&globe->logos[i], XSDK_FORMAT_A8R8G8B8, logo.width, logo.height, 1, true);
+		if (NT_SUCCESS(status)) {
+			xsdk_texture_upload(&globe->logos[i], 0, logo.argb, logo.width * 4);
+			xsdk_gpu_invalidate(globe->logos[i].address, globe->logos[i].size_bytes);
+			globe->logo_width[i] = logo.width;
+			globe->logo_height[i] = logo.height;
+		} else {
+			app_log("globe: xsdk_texture_create failed for a logo of %ux%u: 0x%08X", (unsigned)logo.width,
+				(unsigned)logo.height, (unsigned)status);
+		}
+		image_free(&logo);
+	}
+}
+
+// Cesium's logo and Google's, at the frame's top right under the frame rate, the later to the left: their
+// terms ask for them wherever Google's tiles show. A logo's colours are already multiplied by its cover.
+static void draw_logos(const Globe *globe, const GlobeFrame *frame)
+{
+	const float no_reach[OVER_FRAG_PUSH_REGISTERS * 4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	float right = frame->width - floorf(frame->width / 20.0f);
+	const float top = floorf(frame->height / 18.0f) + LOGOS_DOWN;
+	for (uint32_t i = 0; i < EARTH_LOGOS; i++) {
+		if (globe->logo_width[i] == 0)
+			continue;
+		const float width = (float)globe->logo_width[i];
+		const float height = (float)globe->logo_height[i];
+		// From pixels, down from the top left, to clip space, up from the middle.
+		const float vertex_constants[BAR_VERT_PUSH_REGISTERS * 4] = {
+			(right - width * 0.5f) / frame->width * 2.0f - 1.0f,
+			1.0f - (top + height * 0.5f) / frame->height * 2.0f,
+			width / frame->width,
+			height / frame->height,
+		};
+		xsdk_gpu_set_blend(&globe->blend_cover);
+		xsdk_gpu_set_shaders(&globe->bar_vertex, &globe->over_pixel);
+		xsdk_built_shader_set_literals(&bar_vert);
+		xsdk_built_shader_set_literals(&over_frag);
+		xsdk_gpu_set_vertex_constants(BAR_VERT_PUSH, vertex_constants, BAR_VERT_PUSH_REGISTERS);
+		xsdk_gpu_set_pixel_constants(OVER_FRAG_PUSH, no_reach, OVER_FRAG_PUSH_REGISTERS);
+		xsdk_gpu_set_texture(OVER_FRAG_SAMPLER_0_0, &globe->logos[i], &globe->frame_sampler);
+		xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->quad_vertices), QUAD_VERTICES_BYTES);
+		xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
+		right -= width + LOGOS_APART;
+	}
+}
+
 void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 {
+	if (globe->with_earth) {
+		earth_draw_prepare(&globe->earth, camera, frame->number, frame->height);
+		take_logos(globe);
+	}
+	// Google's tiles are the ground and what stands on it both, once they cover the view. A field of the forecast
+	// is painted on the globe's own ground, as their terms keep other maps off them.
+	globe->earth_drawn =
+		globe->with_earth && !frame->plain && frame->field < 0 && earth_draw_shows(&globe->earth);
 	take_maps(globe, frame);
+	if (globe->earth_drawn) {
+		// The globe's own ground isn't drawn then, and none of it is chosen or made.
+		globe->patch_count = 0;
+		globe->patches_spared = 0;
+		globe->patches_sharp = 0;
+		globe->finest_shown = 0;
+		return;
+	}
 	city_draw_prepare(&globe->city, camera, frame->seconds);
 	// The tiles that have arrived become textures, a few a frame. A tile with no slot to take is dropped, and is
 	// asked for again if it is still wanted.
@@ -1024,12 +1103,32 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 	const Vec3 sun = sun_direction(frame->utc);
 	if (!frame->plain)
 		draw_stars(globe, camera, frame->utc);
-	draw_ground(globe, camera, sun, frame);
-	// Buildings stand under the clouds' base. From under it they hide whatever cloud is behind them, so they are
-	// drawn over the clouds; from over it the clouds lie over them as over the ground.
 	CloudsLayer layer;
 	clouds_layer(camera->height, &layer);
 	const bool under_clouds = camera->height < layer.base;
+	if (globe->earth_drawn) {
+		const float shown = clouds_shown(globe, frame);
+		const EarthLook look = {
+			.cover = &globe->cover,
+			.cover_sampler = &globe->cover_sampler,
+			.shadows = CLOUDS_SHADOW * shown,
+			.shadow_height = clouds_shadow_height(&layer),
+		};
+		// From under the clouds' base the land hides whatever cloud is behind it, so it is drawn over the clouds;
+		// from over it the clouds lie over the land.
+		if (!under_clouds)
+			earth_draw(&globe->earth, camera, sun, &look);
+		if (shown > 0.0f)
+			draw_clouds_over(globe);
+		if (under_clouds)
+			earth_draw(&globe->earth, camera, sun, &look);
+		draw_air(globe, camera, sun, frame);
+		draw_logos(globe, frame);
+		return;
+	}
+	draw_ground(globe, camera, sun, frame);
+	// Buildings stand under the clouds' base. From under it they hide whatever cloud is behind them, so they are
+	// drawn over the clouds; from over it the clouds lie over them as over the ground.
 	if (!frame->plain && !under_clouds)
 		city_draw(&globe->city, camera, sun);
 	if (clouds_shown(globe, frame) > 0.0f)
@@ -1209,6 +1308,11 @@ void globe_advance(Globe *globe, float seconds)
 void globe_destroy(Globe *globe)
 {
 	city_draw_destroy(&globe->city);
+	if (globe->with_earth)
+		earth_draw_destroy(&globe->earth);
+	for (uint32_t i = 0; i < EARTH_LOGOS; i++)
+		if (globe->logo_width[i] != 0)
+			xsdk_texture_free(&globe->logos[i]);
 	if (globe->map_waiting)
 		weather_free(&globe->waiting_map);
 	image_free(&globe->day_small);

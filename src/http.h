@@ -51,4 +51,8 @@ bool http_fetch(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswe
 // and unpacking it if it does: answer->bytes is then the unpacked body.
 bool http_fetch_packed(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer);
 
+// The same as http_fetch, with a header line of the caller's, as "Authorization: Bearer ...". The line is never
+// logged.
+bool http_fetch_as(CURL *curl, const char *url, const char *header, uint32_t timeout_seconds, HttpAnswer *answer);
+
 #endif

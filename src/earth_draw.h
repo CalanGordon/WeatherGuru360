@@ -1,0 +1,139 @@
+// Google's Photorealistic 3D Tiles on the GPU: the tree of tiles as it grows, the meshes held, each with its
+// pictures, in memory of their own, which of them a frame draws, and the files it asks src/earth_loader.c for.
+// What the view hasn't looked at for longest gives its memory to what arrives.
+#ifndef APP_EARTH_DRAW_H
+#define APP_EARTH_DRAW_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "camera.h"
+#include "earth.h"
+#include "earth_loader.h"
+#include "vecmath.h"
+#include "xsdk/gpu.h"
+
+enum {
+	// The meshes held at once, and the blocks their memory comes in.
+	EARTH_HELD_MAX = 768,
+	EARTH_CHUNKS_MAX = 12,
+	// Whose the meshes' pictures are: so many names, each so long with its end.
+	EARTH_OWNERS_MAX = 32,
+	EARTH_OWNER_MAX = 64,
+};
+
+typedef struct {
+	uint32_t vertex_address;
+	uint32_t vertex_bytes;
+	uint32_t index_address;
+	uint32_t index_count;
+	XsdkTexture picture;
+} EarthHeldPart;
+
+// A mesh on the GPU.
+typedef struct {
+	// The tile it is of, or EARTH_NONE for none.
+	uint32_t node;
+	// The last frame that drew it, and, once it is to go, the frame that said so: its memory is another's only
+	// when no frame queued still draws it.
+	uint32_t last_frame;
+	uint32_t dying_frame;
+	bool dying;
+	// A tile of a whole region stays: it is small, and without it a view of somewhere new would have holes.
+	bool pinned;
+	// Its memory: so many units from the first.
+	uint32_t first_unit;
+	uint32_t unit_count;
+	double origin[3];
+	float mean_radius;
+	float highest;
+	uint32_t part_count;
+	uint32_t triangles;
+	// Whose its pictures are: a bit for each of the names it gave.
+	uint32_t owners;
+	EarthHeldPart parts[EARTH_PARTS_MAX];
+} EarthHeld;
+
+typedef struct {
+	bool ready;
+	XsdkShader vertex;
+	XsdkShader pixel;
+	XsdkSamplerState sampler;
+	XsdkDepthStencilState depth_on;
+	XsdkDepthStencilState depth_off;
+	XsdkBlendState opaque;
+	// The meshes' memory, in units of 4 KB, and which of them are taken.
+	volatile uint32_t *chunks[EARTH_CHUNKS_MAX];
+	uint32_t chunk_count;
+	uint8_t *unit_taken;
+	uint32_t units;
+	uint32_t units_taken;
+	// The tree of tiles, the first tile set as it arrived, to start the tree again from, and the tree's number,
+	// which every start changes.
+	EarthTree tree;
+	EarthTree root;
+	bool has_root;
+	uint32_t generation;
+	EarthHeld *held;
+	uint32_t held_count;
+	// The frame's tiles.
+	EarthChosen chosen;
+	// What has arrived and waits for memory.
+	EarthLoaded arrived;
+	bool arrival_waits;
+	uint32_t arrival_frames;
+	// How many pixels a tile may be wrong by: more while the view asks for more than can be held or drawn.
+	float most_error;
+	// The frame's tiles covered all of the Earth in view once, and so the tiles are what is drawn.
+	bool shown;
+	uint32_t frame;
+	// Counts since the start, and of the last frame drawn.
+	uint32_t meshes_taken;
+	uint32_t sets_taken;
+	uint32_t dropped;
+	uint32_t evicted;
+	uint32_t restarts;
+	uint32_t units_most;
+	uint32_t held_most;
+	float slowest_take_ms;
+	uint32_t tiles_drawn;
+	uint32_t triangles_drawn;
+	uint32_t tiles_most;
+	uint32_t triangles_most;
+	uint32_t finest_most;
+	uint32_t frames_drawn;
+	// The names the meshes have given for whose their pictures are, and how many of the tiles last drawn gave each.
+	char owners[EARTH_OWNERS_MAX][EARTH_OWNER_MAX];
+	uint32_t owner_count;
+	uint32_t owner_tiles[EARTH_OWNERS_MAX];
+} EarthDraw;
+
+// What the meshes are lit with besides the sun: the clouds' map on a cube and its sampler, how dark their shadows
+// are and how high the clouds stand (globe.frag takes the same).
+typedef struct {
+	const XsdkTexture *cover;
+	const XsdkSamplerState *cover_sampler;
+	float shadows;
+	float shadow_height;
+} EarthLook;
+
+// Makes the shaders and takes the memory. Without either there are no tiles, and the reason is logged.
+void earth_draw_create(EarthDraw *earth);
+void earth_draw_destroy(EarthDraw *earth);
+// Takes what has arrived, a little a frame, chooses the frame's tiles and asks for the files it lacks.
+// height_pixels is the frame's.
+void earth_draw_prepare(EarthDraw *earth, const Camera *camera, uint32_t frame, float height_pixels);
+// Whether the tiles are what a frame shows: they have covered the Earth in view once, and there are some to draw.
+bool earth_draw_shows(const EarthDraw *earth);
+void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLook *look);
+// How high the ground stands at a place, a unit vector from the Earth's centre, by the finest mesh held there:
+// the average height of its vertices and the greatest, in Earth radii above the sphere. False where no mesh fine
+// enough to stand on is held.
+bool earth_draw_ground(const EarthDraw *earth, const double direction[3], float *height, float *highest);
+
+// Whose the pictures of the tiles last drawn are, the names most of them gave first, as Google asks for them to
+// be shown with its tiles. As many as fit.
+void earth_draw_owners(const EarthDraw *earth, char *text, size_t room);
+
+#endif

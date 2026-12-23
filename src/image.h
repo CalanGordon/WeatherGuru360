@@ -22,6 +22,17 @@ bool image_halve(Image *half, const Image *image);
 // 180 west at its left edge and the north pole at its top; the average of the four pixels around the point.
 uint32_t image_at(const Image *image, float lat, float lon);
 void image_free(Image *image);
+// Makes the picture no longer than `most` a side, halving it while it is, and its sides multiples of 4, as DXT1
+// takes them, by showing a pixel or two of a side twice. False without memory, the picture then as far as it got.
+bool image_fit_blocks(Image *image, uint32_t most);
+// The picture as DXT1, an eighth of its size: for each 4 by 4 pixels, a row of them after another from the top,
+// four 16-bit words as the CPU holds them. The first two are colours, 5 bits of red over 6 of green over 5 of
+// blue, and the other two say of each pixel, two bits each from the block's top left, which of four colours it
+// is: the first, the second, or one of the two between them. The picture's sides are multiples of 4, and `words`
+// has room for width * height / 4.
+void image_to_dxt1(const Image *image, uint16_t *words);
+// A pixel of a DXT1 block as the GPU shows it, 0x00RRGGBB.
+uint32_t image_dxt1_pixel(const uint16_t block[4], uint32_t x, uint32_t y);
 
 // width by height pixels of one byte each, a row after another from the top, from malloc: 0 black to 255 white.
 typedef struct {

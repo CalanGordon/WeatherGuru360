@@ -1,0 +1,626 @@
+#include "earth_draw.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "app_log.h"
+#include "app_shaders.h"
+#include "clouds.h"
+#include "xsdk/kernel.h"
+#include "xsdk/shader.h"
+#include "xsdk/texture.h"
+
+enum {
+	// The meshes' memory is handed out in units of 4 KB, which a texture must start on, from blocks of 8 MB
+	// (xsdk:docs/GUIDE.md, "Allocate few, large blocks").
+	UNIT_BYTES = 4096,
+	CHUNK_BYTES = 8 * 1024 * 1024,
+	CHUNK_UNITS = CHUNK_BYTES / UNIT_BYTES,
+	// What is left of the console's memory for everything else, after the blocks are taken.
+	MEMORY_LEFT_MB = 72,
+	VERTEX_BYTES = EARTH_VERTEX_FLOATS * 4,
+	COORDS_OFFSET_BYTES = 12,
+	// A mesh's memory is another's only this many frames after it was last drawn: the frames queued still read it.
+	FRAMES_BEFORE_REUSE = 3,
+	// What arrives is put on the GPU a few a frame, and no more once a frame has spent its time on them.
+	TAKES_A_FRAME = 4,
+	// A mesh drawn this lately is never given up, and one not drawn for this long is given up to keep some memory
+	// and some places spare.
+	KEEP_FRAMES = 20,
+	IDLE_FRAMES = 300,
+	UNITS_SPARE = 1536,
+	HELD_SPARE = 32,
+	// How long a mesh waits for memory before it is dropped, and how long before a file that failed, or a mesh
+	// dropped, is asked for again; a file the server no longer has is never asked for again.
+	ARRIVAL_WAIT_FRAMES = 30,
+	RETRY_FRAMES = 600,
+	GONE_FRAMES = 0x40000000,
+	// xsdk draws at most 65,535 indices a call; this many are whole triangles and whole words.
+	DRAW_INDICES_MOST = 65532,
+};
+
+static const float TAKE_BUDGET_MS = 4.0f;
+// How many pixels a tile may be wrong by before the tiles under it are wanted, and the most that goes up to while
+// the view asks for more than can be held. Google's tiles have about ten texels to the length they are wrong by.
+static const float ERROR_BASE = 24.0f;
+static const float ERROR_MOST = 128.0f;
+// In Earth radii: a tile wider than the first is of a whole region and stays held, and one wider than the second
+// is too coarse to stand the camera on.
+static const float PIN_RADIUS = 0.05f;
+static const float STAND_RADIUS = 0.001f;
+
+static const XsdkVertexElement layout[] = {
+	{ .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT3, .offset_bytes = 0 },
+	{ .usage = XSDK_USAGE_TEXCOORD, .format = XSDK_VERTEX_FLOAT2, .offset_bytes = COORDS_OFFSET_BYTES },
+};
+
+_Static_assert(EARTH_VERT_PUSH_REGISTERS == 5, "earth.vert takes a mat4 and a vec4");
+_Static_assert(EARTH_FRAG_PUSH_REGISTERS == 3, "earth.frag takes three vec4");
+
+static double seconds_now(void)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
+}
+
+// The megabytes of memory the title has free, or 0 if the kernel won't say.
+static uint32_t memory_free_mb(void)
+{
+	MM_QUERY_STATISTICS_RESULT statistics = { .size = sizeof(statistics) };
+	const NTSTATUS status = MmQueryStatistics(&statistics);
+	if (!NT_SUCCESS(status)) {
+		app_log("earth: MmQueryStatistics failed: 0x%08X", (unsigned)status);
+		return 0;
+	}
+	return statistics.title.available_pages / (1024 * 1024 / 4096);
+}
+
+static volatile uint32_t *unit_memory(const EarthDraw *earth, uint32_t unit)
+{
+	return earth->chunks[unit / CHUNK_UNITS] + (size_t)(unit % CHUNK_UNITS) * (UNIT_BYTES / 4);
+}
+
+void earth_draw_create(EarthDraw *earth)
+{
+	memset(earth, 0, sizeof *earth);
+	earth->most_error = ERROR_BASE;
+	NTSTATUS status = xsdk_shader_load(&earth->vertex, earth_vert.container, earth_vert.container_bytes);
+	if (NT_SUCCESS(status))
+		status = xsdk_shader_load(&earth->pixel, earth_frag.container, earth_frag.container_bytes);
+	if (NT_SUCCESS(status))
+		status = xsdk_shader_set_vertex_layout(&earth->vertex, layout, 2, (const uint32_t[]){ VERTEX_BYTES });
+	if (!NT_SUCCESS(status)) {
+		app_log("earth: the tiles' shaders couldn't be made, so there are none: 0x%08X", (unsigned)status);
+		return;
+	}
+	earth->held = calloc(EARTH_HELD_MAX, sizeof *earth->held);
+	earth->unit_taken = calloc((size_t)EARTH_CHUNKS_MAX * CHUNK_UNITS, 1);
+	if (!earth->held || !earth->unit_taken || !earth_tree_create(&earth->tree, EARTH_NODES_MAX, EARTH_NAMES_BYTES)) {
+		app_log("earth: no memory for the tree of tiles, so there are none");
+		return;
+	}
+	for (uint32_t i = 0; i < EARTH_HELD_MAX; i++)
+		earth->held[i].node = EARTH_NONE;
+	const uint32_t free_before = memory_free_mb();
+	for (uint32_t i = 0; i < EARTH_CHUNKS_MAX; i++) {
+		// With no word from the kernel the blocks are taken until one is refused.
+		const uint32_t free_mb = memory_free_mb();
+		if (free_mb != 0 && free_mb < MEMORY_LEFT_MB + CHUNK_BYTES / (1024 * 1024))
+			break;
+		earth->chunks[i] = xsdk_gpu_alloc(CHUNK_BYTES);
+		if (!earth->chunks[i])
+			break;
+		earth->chunk_count++;
+	}
+	earth->units = earth->chunk_count * CHUNK_UNITS;
+	app_log("earth: %u of %u blocks of %u MB for Google's meshes and their pictures; the console had %u MB free "
+		"before them and has %u after", (unsigned)earth->chunk_count, (unsigned)EARTH_CHUNKS_MAX,
+		(unsigned)(CHUNK_BYTES / (1024 * 1024)), (unsigned)free_before, (unsigned)memory_free_mb());
+	if (earth->chunk_count == 0)
+		return;
+
+	// A mesh's picture stops at its edges, and has one level.
+	const XsdkSampler sampler = {
+		.mag_filter = XSDK_FILTER_LINEAR,
+		.min_filter = XSDK_FILTER_LINEAR,
+		.mip_filter = XSDK_FILTER_POINT,
+		.address_u = XSDK_ADDRESS_CLAMP,
+		.address_v = XSDK_ADDRESS_CLAMP,
+	};
+	xsdk_texture_sampler_state(&earth->sampler, &sampler);
+	const XsdkDepthStencil depth_on = {
+		.depth_test = true,
+		.depth_write = true,
+		.depth_compare = XSDK_COMPARE_LESS_EQUAL,
+	};
+	xsdk_gpu_depth_stencil_state(&earth->depth_on, &depth_on);
+	const XsdkDepthStencil depth_off = {
+		.depth_test = false,
+		.depth_write = false,
+		.depth_compare = XSDK_COMPARE_ALWAYS,
+	};
+	xsdk_gpu_depth_stencil_state(&earth->depth_off, &depth_off);
+	const XsdkBlend opaque = {
+		.color_source = XSDK_BLEND_ONE,
+		.color_dest = XSDK_BLEND_ZERO,
+		.color_op = XSDK_BLEND_OP_ADD,
+		.alpha_source = XSDK_BLEND_ONE,
+		.alpha_dest = XSDK_BLEND_ZERO,
+		.alpha_op = XSDK_BLEND_OP_ADD,
+		.write_mask = XSDK_WRITE_ALL,
+	};
+	xsdk_gpu_blend_state(&earth->opaque, &opaque);
+	earth->ready = true;
+}
+
+void earth_draw_destroy(EarthDraw *earth)
+{
+	if (earth->arrival_waits)
+		earth_loaded_free(&earth->arrived);
+	for (uint32_t i = 0; i < earth->chunk_count; i++)
+		xsdk_gpu_free(earth->chunks[i]);
+	if (earth->tree.nodes)
+		earth_tree_free(&earth->tree);
+	if (earth->root.nodes)
+		earth_tree_free(&earth->root);
+	free(earth->held);
+	free(earth->unit_taken);
+	memset(earth, 0, sizeof *earth);
+}
+
+// A run of so many units no mesh has, all in one block, or EARTH_NONE.
+static uint32_t find_units(const EarthDraw *earth, uint32_t count)
+{
+	if (count == 0 || count > CHUNK_UNITS)
+		return EARTH_NONE;
+	for (uint32_t chunk = 0; chunk < earth->chunk_count; chunk++) {
+		uint32_t run = 0;
+		for (uint32_t i = 0; i < CHUNK_UNITS; i++) {
+			run = earth->unit_taken[chunk * CHUNK_UNITS + i] ? 0 : run + 1;
+			if (run == count)
+				return chunk * CHUNK_UNITS + i + 1 - count;
+		}
+	}
+	return EARTH_NONE;
+}
+
+// Says a mesh is to go: no frame draws it from now, its tile is as if it had never arrived, and its memory is
+// free once the frames queued are through with it.
+static void give_up(EarthDraw *earth, EarthHeld *held)
+{
+	if (held->node == EARTH_NONE || held->dying)
+		return;
+	if (held->node < earth->tree.count && earth->tree.nodes[held->node].held == (uint32_t)(held - earth->held)) {
+		earth->tree.nodes[held->node].state = EARTH_WAITING;
+		earth->tree.nodes[held->node].held = EARTH_NONE;
+	}
+	held->dying = true;
+	held->dying_frame = earth->frame;
+}
+
+// Frees the memory of the meshes that went long enough ago.
+static void bury(EarthDraw *earth)
+{
+	for (uint32_t i = 0; i < EARTH_HELD_MAX; i++) {
+		EarthHeld *const held = &earth->held[i];
+		if (held->node == EARTH_NONE || !held->dying || earth->frame - held->dying_frame < FRAMES_BEFORE_REUSE)
+			continue;
+		memset(earth->unit_taken + held->first_unit, 0, held->unit_count);
+		earth->units_taken -= held->unit_count;
+		earth->held_count--;
+		memset(held, 0, sizeof *held);
+		held->node = EARTH_NONE;
+	}
+}
+
+// Gives up the meshes drawn longest ago, none drawn within `idle` frames, until so many units and so many places
+// are free or on their way to being. False if that many can't be had.
+static bool make_room(EarthDraw *earth, uint32_t units, uint32_t places, uint32_t idle)
+{
+	uint32_t units_coming = earth->units - earth->units_taken;
+	uint32_t places_coming = EARTH_HELD_MAX - earth->held_count;
+	for (uint32_t i = 0; i < EARTH_HELD_MAX; i++) {
+		if (earth->held[i].node != EARTH_NONE && earth->held[i].dying) {
+			units_coming += earth->held[i].unit_count;
+			places_coming++;
+		}
+	}
+	while (units_coming < units || places_coming < places) {
+		EarthHeld *oldest = NULL;
+		for (uint32_t i = 0; i < EARTH_HELD_MAX; i++) {
+			EarthHeld *const held = &earth->held[i];
+			if (held->node == EARTH_NONE || held->dying || held->pinned || earth->frame - held->last_frame < idle)
+				continue;
+			if (!oldest || held->last_frame < oldest->last_frame)
+				oldest = held;
+		}
+		if (!oldest)
+			return false;
+		units_coming += oldest->unit_count;
+		places_coming++;
+		give_up(earth, oldest);
+		earth->evicted++;
+	}
+	return true;
+}
+
+// Starts the tree again from the first tile set: every mesh goes, and what is on its way for the old tree is
+// known by the tree's number and dropped.
+static void start_tree(EarthDraw *earth)
+{
+	for (uint32_t i = 0; i < EARTH_HELD_MAX; i++)
+		give_up(earth, &earth->held[i]);
+	earth_tree_clear(&earth->tree);
+	earth->generation++;
+	if (earth->has_root && !earth_tree_graft(&earth->tree, EARTH_NONE, &earth->root))
+		app_log("earth: the first tile set has %u tiles, more than the tree holds", (unsigned)earth->root.count);
+}
+
+// Copies words into GPU memory with volatile 32-bit stores (xsdk:docs/PITFALLS.md, "Plain stores to GPU memory").
+static void write_words(volatile uint32_t *memory, const void *data, uint32_t count)
+{
+	const uint8_t *const bytes = data;
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t word;
+		memcpy(&word, bytes + (size_t)i * 4, sizeof word);
+		memory[i] = word;
+	}
+}
+
+static uint32_t units_for(uint32_t size_bytes)
+{
+	return (size_bytes + UNIT_BYTES - 1) / UNIT_BYTES;
+}
+
+// How many bytes a part's vertices and indices take: the indices are 16 bits each, two to a word.
+static uint32_t mesh_bytes(const EarthLoadedPart *part)
+{
+	return part->vertex_count * VERTEX_BYTES + (part->index_count + 1) / 2 * 4;
+}
+
+// The names a mesh gives for whose its pictures are, parted by semicolons, as a bit each: a name not met before
+// is kept, while there is room for it.
+static uint32_t owners_of(EarthDraw *earth, const char *copyright)
+{
+	uint32_t owners = 0;
+	const char *at = copyright;
+	while (*at) {
+		while (*at == ' ' || *at == ';')
+			at++;
+		const char *end = at;
+		while (*end && *end != ';')
+			end++;
+		size_t length = (size_t)(end - at);
+		while (length > 0 && at[length - 1] == ' ')
+			length--;
+		if (length > 0 && length < EARTH_OWNER_MAX) {
+			uint32_t found = EARTH_OWNERS_MAX;
+			for (uint32_t i = 0; i < earth->owner_count && found == EARTH_OWNERS_MAX; i++)
+				if (strlen(earth->owners[i]) == length && memcmp(earth->owners[i], at, length) == 0)
+					found = i;
+			if (found == EARTH_OWNERS_MAX && earth->owner_count < EARTH_OWNERS_MAX) {
+				found = earth->owner_count++;
+				memcpy(earth->owners[found], at, length);
+				earth->owners[found][length] = '\0';
+			}
+			if (found < EARTH_OWNERS_MAX)
+				owners |= 1u << found;
+		}
+		at = end;
+	}
+	return owners;
+}
+
+typedef enum {
+	PLACED,
+	NO_ROOM,
+	REFUSED,
+} Placing;
+
+// Puts the mesh that has arrived on the GPU, in a place and memory of its own.
+static Placing place_mesh(EarthDraw *earth, uint32_t node)
+{
+	const EarthLoaded *const loaded = &earth->arrived;
+	XsdkTexture pictures[EARTH_PARTS_MAX];
+	uint32_t units = 0;
+	for (uint32_t i = 0; i < loaded->part_count; i++) {
+		const EarthLoadedPart *const part = &loaded->parts[i];
+		const NTSTATUS status =
+			xsdk_texture_init(&pictures[i], XSDK_FORMAT_DXT1, part->width, part->height, 1, true);
+		if (!NT_SUCCESS(status)) {
+			app_log("earth: xsdk_texture_init failed for a picture of %ux%u: 0x%08X", (unsigned)part->width,
+				(unsigned)part->height, (unsigned)status);
+			return REFUSED;
+		}
+		units += units_for(mesh_bytes(part)) + units_for(pictures[i].size_bytes);
+	}
+	if (units > CHUNK_UNITS)
+		return REFUSED;
+	uint32_t place = EARTH_NONE;
+	for (uint32_t i = 0; i < EARTH_HELD_MAX && place == EARTH_NONE; i++)
+		if (earth->held[i].node == EARTH_NONE)
+			place = i;
+	const uint32_t first = place == EARTH_NONE ? EARTH_NONE : find_units(earth, units);
+	if (first == EARTH_NONE)
+		return NO_ROOM;
+
+	EarthHeld *const held = &earth->held[place];
+	memset(held, 0, sizeof *held);
+	held->node = node;
+	held->last_frame = earth->frame;
+	held->pinned = earth->tree.nodes[node].radius > PIN_RADIUS;
+	held->first_unit = first;
+	held->unit_count = units;
+	memcpy(held->origin, loaded->origin, sizeof held->origin);
+	held->mean_radius = loaded->mean_radius;
+	held->highest = loaded->highest;
+	held->part_count = loaded->part_count;
+	held->triangles = loaded->triangles;
+	uint32_t unit = first;
+	for (uint32_t i = 0; i < loaded->part_count; i++) {
+		const EarthLoadedPart *const part = &loaded->parts[i];
+		EarthHeldPart *const to = &held->parts[i];
+		volatile uint32_t *const vertices = unit_memory(earth, unit);
+		const uint32_t vertex_words = part->vertex_count * EARTH_VERTEX_FLOATS;
+		write_words(vertices, part->vertices, vertex_words);
+		// Two indices to a word, the first in its high half.
+		volatile uint32_t *const indices = vertices + vertex_words;
+		for (uint32_t k = 0; k < part->index_count; k += 2) {
+			const uint32_t second = k + 1 < part->index_count ? part->indices[k + 1] : 0;
+			indices[k / 2] = (uint32_t)part->indices[k] << 16 | second;
+		}
+		to->vertex_address = xsdk_gpu_address(vertices);
+		to->vertex_bytes = part->vertex_count * VERTEX_BYTES;
+		to->index_address = to->vertex_address + to->vertex_bytes;
+		to->index_count = part->index_count;
+		xsdk_gpu_invalidate(to->vertex_address, mesh_bytes(part));
+		unit += units_for(mesh_bytes(part));
+
+		to->picture = pictures[i];
+		xsdk_texture_attach(&to->picture, unit_memory(earth, unit));
+		// A row of blocks is 8 bytes for every 4 texels across.
+		xsdk_texture_upload(&to->picture, 0, part->blocks, part->width / 4 * 8);
+		xsdk_gpu_invalidate(to->picture.address, to->picture.size_bytes);
+		unit += units_for(to->picture.size_bytes);
+	}
+	memset(earth->unit_taken + first, 1, units);
+	earth->units_taken += units;
+	earth->held_count++;
+	earth->units_most = earth->units_taken > earth->units_most ? earth->units_taken : earth->units_most;
+	earth->held_most = earth->held_count > earth->held_most ? earth->held_count : earth->held_most;
+	earth->tree.nodes[node].state = EARTH_HELD;
+	earth->tree.nodes[node].held = place;
+	earth->meshes_taken++;
+	held->owners = owners_of(earth, loaded->copyright);
+	return PLACED;
+}
+
+static void fail_node(EarthDraw *earth, uint32_t node, uint32_t frames)
+{
+	earth->tree.nodes[node].state = EARTH_FAILED;
+	earth->tree.nodes[node].retry_frame = earth->frame + frames;
+}
+
+// Deals with what has arrived. False if it has to wait for memory, and is kept for the next frame.
+static bool take_arrival(EarthDraw *earth)
+{
+	EarthLoaded *const loaded = &earth->arrived;
+	if (loaded->kind == EARTH_LOADED_ROOT) {
+		// A new session: the old one's files are no longer to be had under their names.
+		if (earth->root.nodes)
+			earth_tree_free(&earth->root);
+		earth->root = loaded->set;
+		memset(&loaded->set, 0, sizeof loaded->set);
+		earth->has_root = true;
+		start_tree(earth);
+		return true;
+	}
+	const uint32_t node = loaded->node;
+	const uint8_t content = loaded->kind == EARTH_LOADED_SET ? EARTH_CONTENT_TILESET : EARTH_CONTENT_MESH;
+	// What was asked of a tree since started again is no longer anyone's, and nor is what arrived twice.
+	const bool ours = loaded->generation == earth->generation && node < earth->tree.count &&
+		earth->tree.nodes[node].state != EARTH_HELD &&
+		(loaded->kind == EARTH_LOADED_FAILED || earth->tree.nodes[node].content == content);
+	if (!ours)
+		return true;
+	if (loaded->kind == EARTH_LOADED_FAILED) {
+		fail_node(earth, node, loaded->gone ? GONE_FRAMES : RETRY_FRAMES);
+	} else if (loaded->kind == EARTH_LOADED_SET) {
+		if (earth_tree_graft(&earth->tree, node, &loaded->set)) {
+			earth->sets_taken++;
+		} else if (earth->tree.full) {
+			earth->restarts++;
+			app_log("earth: the tree of tiles is full at %u tiles and %u bytes of names, and starts again from its "
+				"first tile set", (unsigned)earth->tree.count, (unsigned)earth->tree.names_bytes);
+			start_tree(earth);
+		} else {
+			fail_node(earth, node, GONE_FRAMES);
+		}
+	} else {
+		const double start = seconds_now();
+		const Placing placing = place_mesh(earth, node);
+		if (placing == NO_ROOM && earth->arrival_frames < ARRIVAL_WAIT_FRAMES &&
+			make_room(earth, UNITS_SPARE, 1, KEEP_FRAMES)) {
+			earth->arrival_frames++;
+			return false;
+		}
+		if (placing == PLACED) {
+			const float ms = (float)((seconds_now() - start) * 1000.0);
+			earth->slowest_take_ms = ms > earth->slowest_take_ms ? ms : earth->slowest_take_ms;
+		} else {
+			// Everything held is in the frame, or the mesh is like none of Google's: the view asks for less.
+			earth->dropped++;
+			fail_node(earth, node, placing == REFUSED ? GONE_FRAMES : RETRY_FRAMES);
+			earth->most_error = fminf(earth->most_error * 1.15f, ERROR_MOST);
+		}
+	}
+	return true;
+}
+
+void earth_draw_prepare(EarthDraw *earth, const Camera *camera, uint32_t frame, float height_pixels)
+{
+	if (!earth->ready)
+		return;
+	earth->frame = frame;
+	bury(earth);
+	const double start = seconds_now();
+	for (uint32_t taken = 0; taken < TAKES_A_FRAME; taken++) {
+		if (!earth->arrival_waits) {
+			if (!earth_loader_take(&earth->arrived))
+				break;
+			earth->arrival_waits = true;
+			earth->arrival_frames = 0;
+		}
+		if (!take_arrival(earth))
+			break;
+		earth_loaded_free(&earth->arrived);
+		earth->arrival_waits = false;
+		if ((seconds_now() - start) * 1000.0 > (double)TAKE_BUDGET_MS)
+			break;
+	}
+	// Some memory and some places are kept spare of what hasn't been drawn for a while.
+	(void)make_room(earth, UNITS_SPARE, HELD_SPARE, IDLE_FRAMES);
+
+	const EarthView view = {
+		.eye = { camera->eye_exact[0], camera->eye_exact[1], camera->eye_exact[2] },
+		.forward = { camera->forward.x, camera->forward.y, camera->forward.z },
+		.right = { camera->right.x, camera->right.y, camera->right.z },
+		.up = { camera->up.x, camera->up.y, camera->up.z },
+		.tan_half_x = camera->tan_half_fov_x,
+		.tan_half_y = camera->tan_half_fov_y,
+		.pixels = height_pixels / (2.0f * camera->tan_half_fov_y),
+		.most_error = earth->most_error,
+	};
+	EarthChosen *const chosen = &earth->chosen;
+	earth_select(&earth->tree, &view, frame, chosen);
+	for (uint32_t i = 0; i < chosen->drawn_count; i++) {
+		const uint32_t held = earth->tree.nodes[chosen->drawn[i]].held;
+		if (held < EARTH_HELD_MAX)
+			earth->held[held].last_frame = frame;
+	}
+	// More tiles than a frame draws: the view asks for less. With room again, it goes back to asking for all.
+	if (chosen->too_many)
+		earth->most_error = fminf(earth->most_error * 1.05f, ERROR_MOST);
+	else if (chosen->drawn_count < EARTH_DRAWN_MAX / 2 && earth->units_taken < earth->units / 2)
+		earth->most_error = fmaxf(earth->most_error * 0.995f, ERROR_BASE);
+	earth->shown = earth->shown || (chosen->whole && chosen->drawn_count > 0);
+
+	static EarthWant wants[EARTH_WANTS_MAX];
+	for (uint32_t i = 0; i < chosen->want_count; i++) {
+		const uint32_t node = chosen->wants[i];
+		wants[i].node = node;
+		wants[i].generation = earth->generation;
+		wants[i].content = earth->tree.nodes[node].content;
+		(void)snprintf(wants[i].uri, sizeof wants[i].uri, "%s", earth_uri(&earth->tree, node));
+	}
+	earth_loader_want(wants, chosen->want_count);
+}
+
+bool earth_draw_shows(const EarthDraw *earth)
+{
+	return earth->ready && earth->shown && earth->chosen.drawn_count > 0;
+}
+
+void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLook *look)
+{
+	earth->tiles_drawn = 0;
+	earth->triangles_drawn = 0;
+	memset(earth->owner_tiles, 0, sizeof earth->owner_tiles);
+	if (!earth_draw_shows(earth))
+		return;
+	const float pixel_constants[EARTH_FRAG_PUSH_REGISTERS * 4] = {
+		sun.x, sun.y, sun.z, 0.0f,
+		camera->eye.x, camera->eye.y, camera->eye.z, 0.0f,
+		look->shadows, look->shadow_height, CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR),
+	};
+	xsdk_gpu_set_blend(&earth->opaque);
+	xsdk_gpu_set_depth_stencil(&earth->depth_on);
+	xsdk_gpu_set_shaders(&earth->vertex, &earth->pixel);
+	xsdk_built_shader_set_literals(&earth_vert);
+	xsdk_built_shader_set_literals(&earth_frag);
+	xsdk_gpu_set_pixel_constants(EARTH_FRAG_PUSH, pixel_constants, EARTH_FRAG_PUSH_REGISTERS);
+	xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_1, look->cover, look->cover_sampler);
+	xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH, camera->ground_projection.m, 4);
+
+	const EarthChosen *const chosen = &earth->chosen;
+	uint32_t finest = 0;
+	for (uint32_t i = 0; i < chosen->drawn_count; i++) {
+		const EarthNode *const node = &earth->tree.nodes[chosen->drawn[i]];
+		if (node->state != EARTH_HELD || node->held >= EARTH_HELD_MAX)
+			continue;
+		const EarthHeld *const held = &earth->held[node->held];
+		if (held->dying || held->node != chosen->drawn[i])
+			continue;
+		// The mesh's middle from the camera, in doubles: close to the ground a float of either is a metre out.
+		const float centre[4] = {
+			(float)(held->origin[0] - camera->eye_exact[0]),
+			(float)(held->origin[1] - camera->eye_exact[1]),
+			(float)(held->origin[2] - camera->eye_exact[2]),
+			0.0f,
+		};
+		xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH + 4, centre, 1);
+		for (uint32_t p = 0; p < held->part_count; p++) {
+			const EarthHeldPart *const part = &held->parts[p];
+			xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_0, &part->picture, &earth->sampler);
+			xsdk_gpu_set_vertices(0, part->vertex_address, part->vertex_bytes);
+			for (uint32_t first = 0; first < part->index_count; first += DRAW_INDICES_MOST) {
+				const uint32_t left = part->index_count - first;
+				xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, part->index_address + first * 2,
+					left < DRAW_INDICES_MOST ? left : DRAW_INDICES_MOST, false);
+			}
+		}
+		earth->tiles_drawn++;
+		earth->triangles_drawn += held->triangles;
+		for (uint32_t owner = 0; owner < earth->owner_count; owner++)
+			earth->owner_tiles[owner] += held->owners >> owner & 1u;
+		finest = node->depth > finest ? node->depth : finest;
+	}
+	xsdk_gpu_set_depth_stencil(&earth->depth_off);
+	earth->frames_drawn++;
+	earth->tiles_most = earth->tiles_drawn > earth->tiles_most ? earth->tiles_drawn : earth->tiles_most;
+	earth->triangles_most =
+		earth->triangles_drawn > earth->triangles_most ? earth->triangles_drawn : earth->triangles_most;
+	earth->finest_most = finest > earth->finest_most ? finest : earth->finest_most;
+}
+
+bool earth_draw_ground(const EarthDraw *earth, const double direction[3], float *height, float *highest)
+{
+	if (!earth->ready)
+		return false;
+	const uint32_t node = earth_find(&earth->tree, direction);
+	if (node == EARTH_NONE || earth->tree.nodes[node].radius > STAND_RADIUS ||
+		earth->tree.nodes[node].held >= EARTH_HELD_MAX)
+		return false;
+	const EarthHeld *const held = &earth->held[earth->tree.nodes[node].held];
+	*height = held->mean_radius - 1.0f;
+	*highest = held->highest - 1.0f;
+	return true;
+}
+
+void earth_draw_owners(const EarthDraw *earth, char *text, size_t room)
+{
+	bool used[EARTH_OWNERS_MAX] = { false };
+	size_t length = 0;
+	if (room > 0)
+		text[0] = '\0';
+	for (;;) {
+		uint32_t most = EARTH_OWNERS_MAX;
+		for (uint32_t i = 0; i < earth->owner_count; i++)
+			if (!used[i] && earth->owner_tiles[i] > 0 &&
+				(most == EARTH_OWNERS_MAX || earth->owner_tiles[i] > earth->owner_tiles[most]))
+				most = i;
+		if (most == EARTH_OWNERS_MAX)
+			break;
+		used[most] = true;
+		const int more = snprintf(text + length, room - length, "%s%s", length ? "; " : "", earth->owners[most]);
+		if (more < 0 || (size_t)more >= room - length) {
+			text[length] = '\0';
+			break;
+		}
+		length += (size_t)more;
+	}
+}
