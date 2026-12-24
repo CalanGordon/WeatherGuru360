@@ -1705,15 +1705,17 @@ typedef struct {
 	const char *does;
 } Hint;
 
-// The buttons' lines for what the app is doing: the first is of the sticks and the pad's four, the second of
-// the rest. How many a line names.
+// The buttons' lines for what the app is doing: the first is of moving, the second of the rest, which is the
+// same whatever the app is doing. How many a line names.
 static uint32_t hints_for(const App *app, uint32_t row, Hint hints[HINTS_MAX])
 {
 	uint32_t count = 0;
 	if (row == 1) {
 		hints[count++] = (Hint){ 0, "LB RB", "Forecast" };
-		hints[count++] = (Hint){ 0, "Start", "Play the hours" };
-		hints[count++] = (Hint){ 0, "D-pad", "Clock (up: now, down: names)" };
+		hints[count++] = (Hint){ 0, "Start", "Play hours" };
+		hints[count++] = (Hint){ 0, "D-pad", "Clock (down: names)" };
+		hints[count++] = (Hint){ PAD_B_ARGB, "B", "Clouds" };
+		hints[count++] = (Hint){ PAD_X_ARGB, "X", "Display" };
 		hints[count++] = (Hint){ PAD_Y_ARGB, "Y", "Photo" };
 		hints[count++] = (Hint){ 0, "Back", "Exit" };
 		return count;
@@ -1731,15 +1733,11 @@ static uint32_t hints_for(const App *app, uint32_t row, Hint hints[HINTS_MAX])
 		if (app->with_street)
 			hints[count++] = (Hint){ 0, "L-click", app->street_on ? "Street view off" : "Street view on" };
 		hints[count++] = (Hint){ PAD_A_ARGB, "A", "Get out" };
-		hints[count++] = (Hint){ PAD_B_ARGB, "B", "Clouds" };
-		hints[count++] = (Hint){ PAD_X_ARGB, "X", "Display" };
 	} else {
 		hints[count++] = (Hint){ 0, "L-stick", "Fly" };
 		hints[count++] = (Hint){ 0, "R-stick", "Look (click: level)" };
 		hints[count++] = (Hint){ 0, "LT RT", "Height" };
 		hints[count++] = (Hint){ PAD_A_ARGB, "A", "Car" };
-		hints[count++] = (Hint){ PAD_B_ARGB, "B", "Clouds" };
-		hints[count++] = (Hint){ PAD_X_ARGB, "X", "Display" };
 	}
 	return count;
 }
@@ -1780,7 +1778,7 @@ static int32_t hud_bottom(const App *app)
 static int32_t hints_top(const App *app)
 {
 	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
-	return hud_bottom(app) - (app->globe.earth_drawn && app->car.placed ? line : 0) - line * 9 / 2;
+	return hud_bottom(app) - (app->globe.earth_drawn && app->car.placed ? line : 0) - line * 9 / 2 - 6;
 }
 
 // Whether a car that is on none of the street's photographs is told where the nearest are, a line over the
@@ -2524,11 +2522,12 @@ static void draw_hud(const App *app, time_t utc)
 		return;
 	}
 	if (app->car.placed)
-		xsdk_text_draw(left, bottom - line * 7, 1, DIM_ARGB, CAR_CREDIT);
+		xsdk_text_draw(left, bottom - line * 7 - 12, 1, DIM_ARGB, CAR_CREDIT);
 	// OpenFreeMap asks for these words wherever its tiles show.
 	if (globe->city.shown > 0.0f)
-		xsdk_text_draw(left, bottom - line * 6, 1, DIM_ARGB,
+		xsdk_text_draw(left, bottom - line * 6 - 12, 1, DIM_ARGB,
 			"Buildings: OpenFreeMap \xC2\xA9 OpenMapTiles Data from OpenStreetMap");
+	if (app->atlas_on)
 		xsdk_text_draw(left, bottom - line * 5 / 2, 1, DIM_ARGB, lines_drawn(app) ?
 			"Borders and names: Natural Earth.   Yellow and blue lines: Mapillary (mapillary.com), CC BY-SA 4.0." :
 			"Borders and names: Natural Earth.");
