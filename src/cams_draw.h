@@ -22,6 +22,10 @@ typedef struct {
 	bool ready;
 	// How many of the table's cameras have their corners on the GPU, and which sphere those are on.
 	uint32_t written;
+	// Of those, the ones of stills, whose marks are the vertices' first, and the ones that stream video, whose
+	// marks are their last, backwards: each kind is drawn in its own colour.
+	uint32_t stills;
+	uint32_t videos;
 	bool squashed;
 	// The picture's two textures, which of them the frame reads, the picture's size, 0 by 0 for none, and the
 	// loader's number of it.

@@ -431,17 +431,25 @@ meshes. Without the token it is as described above, and both ways are kept worki
   its server sends it, every one in its own shape (Queensland's roads and floods, New South Wales's roads
   and waterways, Hong Kong, London, Finland, British Columbia, Iowa, California's twelve districts), read
   into one table of 12,000 at the most, each a place, a name and the address of a still, of a stream, or
-  of both; the marks as corners for `plane.vert`, which draws the aircraft too, with `spot.frag`; which
+  of both; the marks as corners for `plane.vert`, which draws the aircraft too, with `spot.frag`, blue,
+  or red for a camera that streams video; which
   marks are near the frame's middle; and the sums that fit a picture into a box. `src/cams_loader.c` has
   three threads: one fetches the lists, Australia's first; one keeps the picture of the one camera
   watched, its still asked for again as often as its owner makes a new one, and where the camera has a
   stream, that (below); the third decodes. `src/cams_draw.c` holds the marks and the picture as a texture,
-  twice over, written to the one no queued frame reads; `src/globe.c` draws the picture with
+  twice over, written to the one no queued frame reads, the stills' marks from the vertices' first place
+  and the streams' from their last, so each kind is drawn in its colour, the red over the blue;
+  `src/globe.c` draws the picture with
   `feed.frag`. `src/main.c` (`cams_frame`): the cross at the frame's middle resting 0.3 s on a mark opens
-  its picture at the bottom right; A holds it, A again fills the frame with it, B goes back a step; the
+  its picture at the right, over the buttons' lines; A, while the cross is on it, fills the frame with it,
+  and B goes back; a camera with no picture to give leaves A to the car (`feed_opens`); the
   owner is named with the picture, as each asks. Nothing of any camera is kept on disk.
+  **The pictures are asked for under a name of their own** (`PICTURES_NAME`, `http_name`): New South
+  Wales's picture server answers a client whose name has "curl" in it, or isn't of the shape
+  `Mozilla/5.0 (compatible; ...)`, with status 200 and a page that says the picture is unavailable. The
+  name is the app's own in that shape and no browser's.
 - **A camera's live video** is HTTP Live Streaming of H.264, where an owner streams openly: Iowa's and
-  California's cameras and New South Wales's waterways', most of the last down at any time. No open list
+  California's cameras and New South Wales's waterways'. No open list
   of live video of Australia's roads was found, only of stills, so most of Australia's cameras are stills
   that their owners make anew every minute or few. `src/hls.c`, with no xsdk call and no library in it,
   reads the playlists (a stream's variants, then a variant's last few segments) and takes a segment apart,
@@ -458,7 +466,12 @@ meshes. Without the token it is as described above, and both ways are kept worki
   (`tests/video/iowa_*.mp4`) and checks the pictures' sum against the build machine's
   (`VIDEO_SAMPLE_SUM`): read that check's line and `video:` and `cams: video from ...` in the log before
   anything else about video. `tests/video_test.c` runs the same code on GitHub's machine, plain and
-  under the sanitizers, on Iowa's and Caltrans's samples.
+  under the sanitizers, on Iowa's and Caltrans's samples, and on one segment of a waterway camera that
+  the build fetches as it runs, if one is up (`check_live`, `VIDEO_LIVE`). **New South Wales's waterway
+  cameras** are the only live video of Australia here: 23 of them, 21 up when looked at, each a player
+  page of CoastalCOMS's that names a stream of 1920 by 1080, four pictures a second, a key frame every
+  seven, in segments of 9 to 11 s and 2 MB. A picture wider than 1,280 has its blocks' edges left
+  unsmoothed (`video_quick`), a fifth or so of the decoder's work, as it is shown at half its size.
 - `src/traffic.c`: the traffic, with no xsdk call in it: cars, vans, trucks and buses on the roads about
   a place and people beside them, 56 vehicles and 72 people at the most. None of it is anybody's data:
   the roads are the little map's window of OpenStreetMap's (`src/minimap.h`), and what goes along them is
@@ -789,11 +802,18 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   (Map Tiles, Street View Tiles: 512-pixel tiles of a panorama at six levels), which wants a key of a project
   with billing on, which the user's demo key isn't, and has no mesh to it.
 
-- **Nothing of the cameras' video, the traffic or the people has run on the console yet** as this is
-  written: builds from `1f089d6` to the one that added the people were checked on GitHub's machine and in
-  the previews only. How long the console takes over a picture of video in plain C isn't known (GitHub's
-  machine takes 0.5 ms at 480 by 270 and 1 ms at 720p); `fleet.frag` is the first shader here to read two
-  DXT1 pictures at once; and a walker is 2,900 triangles, 72 of them at the most.
+- **Build ae8c236 was the first with cameras, traffic and people to run on the console.** The traffic
+  and the people drew, 18 vehicles and 23 people in a frame at the most, at the 30 frames a second the
+  place had without them; `fleet.frag`, the first shader here to read two DXT1 pictures at once, works.
+  The decoder's check passed: a picture of 480 by 270 takes the console's plain C 16 ms, 56 at the most,
+  and 2.9 ms more to make into colours, which is 32 times GitHub's machine. **No stream has played on
+  the console yet:** the five cameras watched in that run were New South Wales's roads', which have
+  stills only, and every still was refused, for the app's name (above).
+- **A picture that A held kept A from the car.** That build held a camera's picture in its corner with
+  one press of A and filled the frame with the next, and the box lay over the buttons' lines; with a
+  camera that had no picture, the run's A went to a box that said "No picture" and the line that says
+  "A Car" was gone, so no car was placed in 342 s. A is the camera's only while the cross is on one that
+  has, or may yet have, a picture.
 - **There is no satellite picture of another hour.** nowCOAST keeps its last five hourly mosaics, so
   playing the hours moved the sun and the forecast and never the clouds. NOAA's own OPeNDAP server
   (NOMADS) is retired, and PacIOOS's copy of the GFS has no cloud cover; UCAR's THREDDS has it, by step

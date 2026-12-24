@@ -44,6 +44,9 @@ bool http_sleep(uint32_t seconds);
 // A handle for one thread's requests, or NULL.
 CURL *http_open(void);
 void http_close(CURL *curl);
+// Has a handle's requests go under another name than the app's usual one (their User-Agent), for a server
+// that answers only to names of a shape it knows. `name` is kept, not copied: a string that stays.
+void http_name(CURL *curl, const char *name);
 // Fetches url whole into answer, giving up after timeout_seconds. False, with answer's error filled in, unless the
 // server answered 200.
 bool http_fetch(CURL *curl, const char *url, uint32_t timeout_seconds, HttpAnswer *answer);

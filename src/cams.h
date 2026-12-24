@@ -123,8 +123,8 @@ float cams_least_px(float camera_height);
 void cams_vertices(const Cam *cam, bool squashed, float vertices[4 * AIRCRAFT_VERTEX_FLOATS]);
 void cams_vertex_constants(const Camera *camera, float width, float height,
 	float constants[AIRCRAFT_VERTEX_CONSTANTS]);
-// The mark's colours, each times `shown`, 0 to 1.
-void cams_pixel_constants(float shown, float constants[CAMS_PIXEL_CONSTANTS]);
+// The mark's colours, each times `shown`, 0 to 1: blue, or red for a camera that streams video (`live`).
+void cams_pixel_constants(float shown, bool live, float constants[CAMS_PIXEL_CONSTANTS]);
 // The first `count` cameras' marks that are drawn, in the frame, not behind the Earth and within `within`
 // pixels of the frame's middle: the nearest it first, `room` at the most. How many.
 uint32_t cams_spots(const Cams *cams, uint32_t count, const Camera *camera, bool squashed, float width, float height,

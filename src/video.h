@@ -32,6 +32,10 @@ void video_close(Video *video);
 int video_decode(Video *video, const uint8_t *bytes, size_t count, double seconds, VideoPicture *picture);
 // How much the decoder may skip to keep up: 0 nothing, 1 frames nothing refers to, 2 all but key frames.
 void video_skip(Video *video, int level);
+// Has the decoder leave the blocks' edges unsmoothed, which is a fifth or so of its work: for pictures so large
+// that they are shown at half their size, where it doesn't show. The pictures are then not the stream's to
+// the last bit.
+void video_quick(Video *video, bool quick);
 // A picture as 0xAARRGGBB texels, alpha 255, every `step`th sample each way (1, 2 or 4): out_width and out_height
 // are the picture's size divided by step, rounded down. BT.601, limited range, or full range for a picture that
 // says so. Texels past the picture, should more be asked for, are black. Each texel is stored once and as one

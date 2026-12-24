@@ -96,6 +96,8 @@ static pthread_mutex_t watch_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
 	CURL *curl;
 	bool small_buffer;
+	// The name its requests go under, if not the app's usual one (http_name).
+	const char *name;
 	// Of the request it is on now, 0 for none: when it began, when libcurl last had a turn, and whether the
 	// watch has said it is held up.
 	double began_at;
@@ -201,11 +203,21 @@ CURL *http_open(void)
 		if (!handles[i].curl) {
 			handles[i].curl = curl;
 			handles[i].small_buffer = small_buffer;
+			handles[i].name = NULL;
 			break;
 		}
 	}
 	pthread_mutex_unlock(&watch_lock);
 	return curl;
+}
+
+void http_name(CURL *curl, const char *name)
+{
+	pthread_mutex_lock(&watch_lock);
+	for (uint32_t i = 0; i < HANDLES_MAX; i++)
+		if (handles[i].curl == curl)
+			handles[i].name = name;
+	pthread_mutex_unlock(&watch_lock);
 }
 
 void http_close(CURL *curl)
@@ -409,11 +421,14 @@ static bool fetch(CURL *curl, const char *url, uint32_t timeout_seconds, bool qu
 	transfer.began_at = start;
 	transfer.ran_at = start;
 	bool small_buffer = false;
+	const char *name = USER_AGENT;
 	pthread_mutex_lock(&watch_lock);
 	for (uint32_t i = 0; i < HANDLES_MAX; i++) {
 		if (handles[i].curl != curl)
 			continue;
 		small_buffer = handles[i].small_buffer;
+		if (handles[i].name)
+			name = handles[i].name;
 		handles[i].began_at = start;
 		handles[i].ran_at = start;
 		handles[i].held_up = false;
@@ -424,7 +439,7 @@ static bool fetch(CURL *curl, const char *url, uint32_t timeout_seconds, bool qu
 	waited_at = start;
 	pthread_mutex_unlock(&watch_lock);
 	curl_easy_setopt(curl, CURLOPT_URL, url);
-	curl_easy_setopt(curl, CURLOPT_USERAGENT, USER_AGENT);
+	curl_easy_setopt(curl, CURLOPT_USERAGENT, name);
 	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
 	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, on_body);
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &transfer);

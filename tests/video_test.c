@@ -98,12 +98,10 @@ typedef struct {
 	size_t count;
 } File;
 
-// A file of tests/video/, whole; no bytes if it isn't there.
-static File read_file(const char *name)
+// A file, whole; no bytes if it isn't there.
+static File read_path(const char *path)
 {
 	File file = { NULL, 0 };
-	char path[256];
-	(void)snprintf(path, sizeof path, "tests/video/%s", name);
 	FILE *const stream = fopen(path, "rb");
 	if (!stream)
 		return file;
@@ -117,6 +115,14 @@ static File read_file(const char *name)
 	}
 	(void)fclose(stream);
 	return file;
+}
+
+// A file of tests/video/.
+static File read_file(const char *name)
+{
+	char path[256];
+	(void)snprintf(path, sizeof path, "tests/video/%s", name);
+	return read_path(path);
 }
 
 // ---- What the decoder is ---------------------------------------------------------------------------------------
@@ -672,6 +678,9 @@ static void colours_of(const VideoPicture *picture, Decoded *decoded)
 	}
 }
 
+// Whether decode_all has its decoder leave the blocks' edges unsmoothed (video_quick).
+static bool decode_quick;
+
 // Decodes a list of units with a decoder of its own, told to skip so much.
 static Decoded decode_all(const Units *units, int skip, bool colours)
 {
@@ -683,6 +692,7 @@ static Decoded decode_all(const Units *units, int skip, bool colours)
 		return decoded;
 	}
 	video_skip(video, skip);
+	video_quick(video, decode_quick);
 	uint8_t *last = NULL;
 	size_t last_size = 0;
 	VideoPicture picture = { 0 };
@@ -1176,6 +1186,100 @@ static void check_refusals(void)
 	free(junk);
 }
 
+// ---- A camera that is live as this runs ------------------------------------------------------------------------
+
+// The build fetches, if it can, what the app would of one of New South Wales's waterway cameras (build.yml,
+// "Test the video"): where the stream is, its two playlists and a segment, into the folder VIDEO_LIVE names.
+// Those streams are 1920 by 1080 and four pictures a second, which no sample kept here is, and they are the
+// only live video of Australia the app has. Nothing of them is kept. With none fetched there is nothing to
+// check, as a camera may be down; with one fetched, the app's own code has to read it.
+static void check_live(void)
+{
+	static Units live_units;
+	const char *const folder = getenv("VIDEO_LIVE");
+	char path[512];
+	(void)snprintf(path, sizeof path, "%s/address.txt", folder ? folder : "");
+	File address = folder ? read_path(path) : (File){ NULL, 0 };
+	(void)snprintf(path, sizeof path, "%s/master.m3u8", folder ? folder : "");
+	const File master = folder ? read_path(path) : (File){ NULL, 0 };
+	(void)snprintf(path, sizeof path, "%s/chunks.m3u8", folder ? folder : "");
+	const File chunks = folder ? read_path(path) : (File){ NULL, 0 };
+	(void)snprintf(path, sizeof path, "%s/segment.ts", folder ? folder : "");
+	const File segment = folder ? read_path(path) : (File){ NULL, 0 };
+	if (!address.count || !master.count || !chunks.count || !segment.count) {
+		app_log("live: no segment of a live camera was fetched for this run, so none is checked");
+		free(address.bytes);
+		free(master.bytes);
+		free(chunks.bytes);
+		free(segment.bytes);
+		return;
+	}
+	// The address as text, without the line's end.
+	char stream[HLS_URL_MAX] = { 0 };
+	for (size_t at = 0; at < address.count && at + 1 < sizeof stream && address.bytes[at] > ' '; at++)
+		stream[at] = (char)address.bytes[at];
+	const bool is_master = hls_playlist_read((const char *)master.bytes, master.count, stream, &playlist) &&
+		playlist.master && playlist.variant[0] != 0 && !playlist.encrypted;
+	const uint32_t said_width = playlist.variant_width;
+	const uint32_t said_height = playlist.variant_height;
+	char variant[HLS_URL_MAX];
+	memcpy(variant, playlist.variant, sizeof variant);
+	check("live: the stream's first playlist names a variant of it", is_master);
+	const bool is_list = hls_playlist_read((const char *)chunks.bytes, chunks.count, variant, &playlist) &&
+		!playlist.master && playlist.segment_count > 0 && !playlist.encrypted && playlist.init[0] == 0;
+	check("live: the variant's playlist lists segments, a transport stream's, not encrypted", is_list);
+	double listed_seconds = 0.0;
+	for (uint32_t i = 0; i < playlist.segment_count; i++)
+		listed_seconds += playlist.segments[i].seconds;
+	app_log("live: the variant is said to be %ux%u; its list has %u segments of %.1f s on average, %s", said_width,
+		said_height, playlist.segment_count, playlist.segment_count ? listed_seconds / playlist.segment_count : 0.0,
+		playlist.ended ? "and has ended" : "and goes on");
+	HlsDemux *const demux = hls_demux_open();
+	units_clear(&live_units);
+	const int result = demux ? hls_demux_segment(demux, segment.bytes, segment.count, take_unit, &live_units) : -1;
+	int keys = 0;
+	for (int i = 0; i < live_units.count; i++)
+		keys += live_units.units[i].key;
+	const double span = live_units.count > 1 ?
+		live_units.units[live_units.count - 1].seconds - live_units.units[0].seconds : 0.0;
+	app_log("live: a segment of %zu KB has %d units, %d of them key frames, over %.1f s", segment.count >> 10,
+		live_units.count, keys, span);
+	check("live: the segment is taken apart into its units, the first a key frame", result > 0 &&
+		result == live_units.count && live_units.started && live_units.units[0].key);
+	if (result > 0) {
+		const Decoded whole = decode_all(&live_units, 0, true);
+		decode_quick = true;
+		const Decoded quick = decode_all(&live_units, 0, false);
+		decode_quick = false;
+		const Decoded only_keys = decode_all(&live_units, 2, false);
+		app_log("live: %d pictures of %dx%d from %d units, %d late, %d refused; %.2f ms a picture, the slowest %.2f; "
+			"with the blocks' edges left %.2f ms; the decoder holds %zu KB; as colours %.2f ms whole and %.2f at "
+			"half its size; with all but key frames skipped %d pictures, %.2f ms a unit", whole.pictures, whole.width,
+			whole.height, live_units.count, whole.late, whole.refused,
+			whole.pictures ? whole.ms / whole.pictures : 0.0, whole.ms_slowest,
+			quick.pictures ? quick.ms / quick.pictures : 0.0, whole.memory >> 10, whole.ms_colours[0],
+			whole.ms_colours[1], only_keys.pictures, live_units.count ? only_keys.ms / live_units.count : 0.0);
+		// A stream whose pictures come out of order gives the first few late, and keeps the last few.
+		check("live: its units decode to pictures of one size, no larger than the app takes, none refused",
+			whole.refused == 0 && whole.one_size && whole.pictures > 0 &&
+			whole.pictures + whole.late == live_units.count && whole.width > 0 && whole.width <= 1920 &&
+			whole.height > 0 && whole.height <= 1088);
+		// Not held to anything: at night a harbour is next to black.
+		app_log("live: the last picture's luma is %d to %d, %.1f from flat; two in a row differ by %.2f at the most",
+			whole.darkest, whole.lightest, whole.spread, whole.jump);
+		check("live: with the blocks' edges left the same pictures come, and with all but key frames skipped the "
+			"key frames", quick.refused == 0 && quick.pictures == whole.pictures && only_keys.refused == 0 &&
+			only_keys.pictures >= 1 && only_keys.pictures <= whole.pictures);
+	}
+	if (demux)
+		hls_demux_close(demux);
+	units_clear(&live_units);
+	free(address.bytes);
+	free(master.bytes);
+	free(chunks.bytes);
+	free(segment.bytes);
+}
+
 int main(void)
 {
 	check_build();
@@ -1202,6 +1306,7 @@ int main(void)
 		check_spoiled(&CALTRANS, &caltrans_segment, 3 * TS_PACKET);
 		check_lies();
 		check_refusals();
+		check_live();
 	} else {
 		check("video: there are units to decode", false);
 	}

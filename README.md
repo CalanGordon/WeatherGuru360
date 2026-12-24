@@ -74,7 +74,7 @@ and the frame's corners are a little darker than its middle, as a lens leaves th
 | Right stick | tip the view up toward the horizon and turn it; click it to look straight down again, north up |
 | Triggers | right goes down toward the ground, left back out to space |
 | A | put a car on the ground where the camera looks, and get in; A again gets out, and the car stays there |
-| The cross | the small cross is the screen's middle: on an aircraft it says what is known of it, and on a blue mark it opens that camera's picture at the bottom right; A then holds the picture, A again fills the screen with it, and B goes back |
+| The cross | the small cross is the screen's middle: on an aircraft it says what is known of it, and on a camera's mark, blue for stills and red for live video, it opens that camera's picture at the right; A then fills the screen with it, and B goes back. Anywhere else A is the car |
 | In the car | left stick steers, right trigger goes, left trigger brakes and then backs; right stick looks about the car, and a click of it goes through the camera's places: over the car, close behind it, far behind it; a click of the left stick turns street view on, and off again: it is off to start with. On the street photographs: right trigger goes on, the left stick held left or right takes the next turn, left trigger stops and then turns back |
 | B | hide or show the clouds |
 | LB and RB | go through the forecast's fields painted over the globe: temperature, humidity, rain, and none |
@@ -95,15 +95,17 @@ show for no other hour of the timeline. All three sources are volunteers' receiv
 for use that earns nothing: OpenSky's terms and adsb.fi's say so, and adsb.lol's is under the Open
 Database License.
 
-**Public cameras** are on it too, each a blue mark where its owner says it stands: Queensland's and New
+**Public cameras** are on it too, each a mark where its owner says it stands, **blue** for one that
+gives still pictures and **red** for one with **live video**: Queensland's and New
 South Wales's roads, floods and waterways first, then Hong Kong's, London's, Finland's, British
 Columbia's, Iowa's and California's. Put the **cross** at the screen's middle on a mark and the camera's
-picture opens at the bottom right with its name and its owner's; **A** holds it there while the globe
-moves on, **A** again shows it over the whole screen, and **B** goes back a step. Where a camera's owner
-streams it openly, Iowa's, California's and the few of New South Wales's waterways that are up, the
+picture opens at the right, over the buttons' lines, with its name and its owner's; **A** then shows it
+over the whole screen, and **B** goes back. Where a camera's owner
+streams it openly, Iowa's, California's and New South Wales's waterways' along its coast, the
 picture is **live video**: the stream is fetched piece by piece and decoded on the console, by FFmpeg's
 H.264 decoder, and says "Live video" beside it. Everywhere else, which is most of Australia's, the owner
-publishes a still that is made anew every so often, a minute or five, and the app shows each new one as
+publishes a still that is made anew every so often, a quarter of a minute to five, and the app shows
+each new one as
 it comes: no open list of live video of Australia's roads was found, only of stills. A stream that stops,
 or is of a kind the app doesn't take, leaves the camera to its still.
 

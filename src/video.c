@@ -132,6 +132,12 @@ void video_skip(Video *video, int level)
 	video->context->skip_frame = level <= 0 ? AVDISCARD_DEFAULT : level == 1 ? AVDISCARD_NONREF : AVDISCARD_NONKEY;
 }
 
+void video_quick(Video *video, bool quick)
+{
+	if (video)
+		video->context->skip_loop_filter = quick ? AVDISCARD_ALL : AVDISCARD_DEFAULT;
+}
+
 // The picture the decoder has just given, as the app takes one: 1, or -1 for a kind that can't be shown.
 static int picture_of(Video *video, double seconds, VideoPicture *picture)
 {

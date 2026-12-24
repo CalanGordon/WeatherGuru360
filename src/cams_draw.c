@@ -133,24 +133,36 @@ void cams_draw_update(CamsDraw *draw, bool squashed)
 		// Every mark has another place on the other sphere: they are written again from the first.
 		draw->squashed = squashed;
 		draw->written = 0;
+		draw->stills = 0;
+		draw->videos = 0;
 	}
-	const uint32_t count = cams_loader_count();
+	const uint32_t held = cams_loader_count();
+	const uint32_t count = held < CAMS_MAX ? held : CAMS_MAX;
 	const uint32_t first = draw->written;
 	const uint32_t end = count - first < WRITTEN_A_FRAME ? count : first + WRITTEN_A_FRAME;
 	if (end <= first)
 		return;
 	volatile uint32_t *const memory = draw->memory + INDICES_BYTES / 4;
+	const uint32_t stills_before = draw->stills;
+	const uint32_t videos_before = draw->videos;
 	for (uint32_t i = first; i < end; i++) {
 		float vertices[4 * AIRCRAFT_VERTEX_FLOATS];
 		cams_vertices(&cams->list[i], squashed, vertices);
-		volatile uint32_t *const to = memory + i * (MARK_BYTES / 4);
+		// A camera of stills takes the next place from the front, one with video the next from the back.
+		const uint32_t slot = cams->list[i].video != 0 ? CAMS_MAX - 1 - draw->videos++ : draw->stills++;
+		volatile uint32_t *const to = memory + slot * (MARK_BYTES / 4);
 		for (uint32_t word = 0; word < MARK_BYTES / 4; word++) {
 			uint32_t bits;
 			memcpy(&bits, &vertices[word], sizeof bits);
 			to[word] = bits;
 		}
 	}
-	xsdk_gpu_invalidate(draw->vertices_address + first * MARK_BYTES, (end - first) * MARK_BYTES);
+	if (draw->stills > stills_before)
+		xsdk_gpu_invalidate(draw->vertices_address + stills_before * MARK_BYTES,
+			(draw->stills - stills_before) * MARK_BYTES);
+	if (draw->videos > videos_before)
+		xsdk_gpu_invalidate(draw->vertices_address + (CAMS_MAX - draw->videos) * MARK_BYTES,
+			(draw->videos - videos_before) * MARK_BYTES);
 	draw->written = end;
 }
 
@@ -161,18 +173,25 @@ void cams_draw_marks(CamsDraw *draw, const Camera *camera, float width, float he
 	float vertex_constants[AIRCRAFT_VERTEX_CONSTANTS];
 	float pixel_constants[CAMS_PIXEL_CONSTANTS];
 	cams_vertex_constants(camera, width, height, vertex_constants);
-	cams_pixel_constants(shown, pixel_constants);
 	xsdk_gpu_set_depth_stencil(&draw->depth_off);
 	xsdk_gpu_set_blend(&draw->blend);
 	xsdk_gpu_set_shaders(&draw->vertex, &draw->pixel);
 	xsdk_built_shader_set_literals(&plane_vert);
 	xsdk_built_shader_set_literals(&spot_frag);
 	xsdk_gpu_set_vertex_constants(PLANE_VERT_PUSH, vertex_constants, PLANE_VERT_PUSH_REGISTERS);
-	xsdk_gpu_set_pixel_constants(SPOT_FRAG_PUSH, pixel_constants, SPOT_FRAG_PUSH_REGISTERS);
-	for (uint32_t first = 0; first < draw->written; first += DRAWN_AT_ONCE) {
-		const uint32_t count = draw->written - first < DRAWN_AT_ONCE ? draw->written - first : DRAWN_AT_ONCE;
-		xsdk_gpu_set_vertices(0, draw->vertices_address + first * MARK_BYTES, count * MARK_BYTES);
-		xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, draw->indices_address, count * 6, false);
+	// The stills' marks, then those with video over them, as they are the fewer and the ones looked for.
+	for (uint32_t live = 0; live < 2; live++) {
+		const uint32_t from = live ? CAMS_MAX - draw->videos : 0;
+		const uint32_t marks = live ? draw->videos : draw->stills;
+		if (marks == 0)
+			continue;
+		cams_pixel_constants(shown, live != 0, pixel_constants);
+		xsdk_gpu_set_pixel_constants(SPOT_FRAG_PUSH, pixel_constants, SPOT_FRAG_PUSH_REGISTERS);
+		for (uint32_t first = 0; first < marks; first += DRAWN_AT_ONCE) {
+			const uint32_t count = marks - first < DRAWN_AT_ONCE ? marks - first : DRAWN_AT_ONCE;
+			xsdk_gpu_set_vertices(0, draw->vertices_address + (from + first) * MARK_BYTES, count * MARK_BYTES);
+			xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, draw->indices_address, count * 6, false);
+		}
 	}
 	draw->frames++;
 }

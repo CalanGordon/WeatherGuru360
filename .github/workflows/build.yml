@@ -389,6 +389,35 @@ jobs:
           # compiler's checks of every address read, for what is cut off or isn't video at all.
           set -euo pipefail
           ffmpeg="$XSDK_HOME/cache/video-host"
+          # One segment of a live camera, if one is up, for the test to read as the app would. New South
+          # Wales's waterway cameras are the only live video of Australia the app has, 1920 by 1080, and no
+          # sample of them is kept: the list, a camera's player page, its stream's two playlists, a segment.
+          live="$RUNNER_TEMP/live"
+          mkdir -p "$live"
+          fetch() { curl -fsS -m 40 -A 'Mozilla/5.0 (compatible; stream-check/1)' -o "$2" "$1"; }
+          list='https://opendata.transport.nsw.gov.au/data/dataset/8a7bf1ca-6c3c-447f-94eb-4205069a81db'
+          list="$list/resource/0a414134-8f38-4c12-854c-f5b02f67b25f/download/maritime_web_camera.geojson"
+          if fetch "$list" "$live/list.json"; then
+            for page in $(grep -o 'https://widget[^"]*' "$live/list.json" | head -8); do
+              fetch "$page" "$live/page.html" || continue
+              stream=$(grep -Eo "https?:[^\"' <>]*\.m3u8" "$live/page.html" | head -1 || true)
+              [ -n "$stream" ] || continue
+              fetch "$stream" "$live/master.m3u8" || continue
+              variant=$(grep -v '^#' "$live/master.m3u8" | tr -d '\r' | head -1 || true)
+              [ -n "$variant" ] || continue
+              case "$variant" in http*) ;; *) variant="${stream%/*}/$variant" ;; esac
+              fetch "$variant" "$live/chunks.m3u8" || continue
+              segment=$(grep -v '^#' "$live/chunks.m3u8" | tr -d '\r' | head -1 || true)
+              [ -n "$segment" ] || continue
+              case "$segment" in http*) ;; *) segment="${variant%/*}/$segment" ;; esac
+              fetch "$segment" "$live/segment.ts" || continue
+              echo "$stream" > "$live/address.txt"
+              echo "A live segment was fetched: $(wc -c < "$live/segment.ts") bytes."
+              break
+            done
+          fi
+          [ -f "$live/address.txt" ] || echo "No live camera's segment could be fetched: the test goes without."
+          export VIDEO_LIVE="$live"
           for checks in "" "-g -fsanitize=address,undefined -fno-sanitize-recover=all"; do
             echo "video_test${checks:+, built with $checks}:"
             # shellcheck disable=SC2086

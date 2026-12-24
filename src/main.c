@@ -342,9 +342,9 @@ static const CheckPlace check_places[] = {
 };
 enum { CHECK_PLACES = sizeof check_places / sizeof check_places[0] };
 
-// The picture of a camera (src/cams.h): none; that of the camera under the cross, in a box at the bottom
-// right; one that A has held there, lit, whatever the cross is on now; and one that A has had fill the frame.
-typedef enum { FEED_NONE, FEED_PEEK, FEED_HELD, FEED_FULL } FeedMode;
+// The picture of a camera (src/cams.h): none; that of the camera under the cross, in a box at the right over
+// the buttons' lines; and one that A has had fill the frame.
+typedef enum { FEED_NONE, FEED_PEEK, FEED_FULL } FeedMode;
 
 // The lines at the frame's bottom left of whose what is shown is, from the top one down. Some stay when X hides
 // the app's text: Google's and Mapillary's terms ask for theirs wherever their pictures show. Those are the last.
@@ -544,7 +544,7 @@ typedef struct {
 	uint32_t cam_frames;
 	uint32_t feed_frames;
 	uint32_t feed_full_frames;
-	uint32_t feed_held_times;
+	uint32_t feed_full_times;
 	GlobePanel panels[GLOBE_PANELS_MAX];
 	uint32_t panel_count;
 	// Whether the borders and the names of places show, which D-pad down changes; the frames the borders were
@@ -1717,6 +1717,14 @@ static void follow_cast(App *app, time_t utc, uint32_t frame, float seconds)
 		app->globe.has_cast && share >= CAST_CLOUDY_LEAST && share <= CAST_CLOUDY_MOST);
 }
 
+// Whether A is the camera's: the cross is on one whose picture is in the corner or on its way there. A camera
+// with no picture to give leaves A to the car, as does a picture the cross has left.
+static bool feed_opens(const App *app)
+{
+	const bool none = app->feed.index == app->feed_cam && app->feed.failed && app->feed.width == 0;
+	return app->feed_mode == FEED_PEEK && app->feed_cam >= 0 && app->feed_under == app->feed_cam && !none;
+}
+
 static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float seconds)
 {
 	const uint16_t pressed = buttons & (uint16_t)~app->buttons_before;
@@ -1724,29 +1732,23 @@ static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float se
 	// A picture that fills the frame has the pad to itself: B puts it back in its corner.
 	if (app->feed_mode == FEED_FULL) {
 		if (pressed & INPUT_GAMEPAD_B)
-			app->feed_mode = FEED_HELD;
+			app->feed_mode = FEED_PEEK;
 		follow_clouds(app, seconds);
 		return;
 	}
 	if (pressed & INPUT_GAMEPAD_A) {
-		// With a camera's picture in the corner A holds it there, and A again has it fill the frame.
-		if (app->feed_mode == FEED_PEEK) {
-			app->feed_mode = FEED_HELD;
-			app->feed_held_times++;
-		} else if (app->feed_mode == FEED_HELD) {
+		// With the cross on a camera whose picture is in the corner, A has it fill the frame. Anywhere else A is
+		// the car's: build ae8c236 held a picture with one press and filled the frame with the next, and a camera
+		// that had no picture to give kept A, and so the car, for the rest of a run.
+		if (feed_opens(app)) {
 			app->feed_mode = FEED_FULL;
+			app->feed_full_times++;
 		} else {
 			toggle_car(app);
 		}
 	}
-	if ((pressed & INPUT_GAMEPAD_B) && app->feed_mode == FEED_HELD) {
-		// Let go: it is the picture of whatever the cross is on again, or none.
-		app->feed_mode = FEED_NONE;
-		app->feed_cam = -1;
-		app->feed_under = -1;
-	} else if (pressed & INPUT_GAMEPAD_B) {
+	if (pressed & INPUT_GAMEPAD_B)
 		app->clouds_on = !app->clouds_on;
-	}
 	const float clouds_step = seconds / FIELD_FADE_SECONDS;
 	app->clouds_amount = app->clouds_on ? fminf(app->clouds_amount + clouds_step, 1.0f)
 		: fmaxf(app->clouds_amount - clouds_step, 0.0f);
@@ -1868,7 +1870,7 @@ static uint32_t hints_for(const App *app, uint32_t row, Hint hints[HINTS_MAX])
 		hints[count++] = (Hint){ 0, "LB RB", "Forecast" };
 		hints[count++] = (Hint){ 0, "Start", "Play hours" };
 		hints[count++] = (Hint){ 0, "D-pad", "Clock (down: layers)" };
-		hints[count++] = (Hint){ PAD_B_ARGB, "B", app->feed_mode == FEED_HELD ? "Let the camera go" : "Clouds" };
+		hints[count++] = (Hint){ PAD_B_ARGB, "B", "Clouds" };
 		hints[count++] = (Hint){ PAD_X_ARGB, "X", "Display" };
 		hints[count++] = (Hint){ PAD_Y_ARGB, "Y", "Photo" };
 		hints[count++] = (Hint){ 0, "Back", "Exit" };
@@ -1891,8 +1893,12 @@ static uint32_t hints_for(const App *app, uint32_t row, Hint hints[HINTS_MAX])
 		hints[count++] = (Hint){ 0, "L-stick", "Fly" };
 		hints[count++] = (Hint){ 0, "R-stick", "Look (click: level)" };
 		hints[count++] = (Hint){ 0, "LT RT", "Height" };
-		hints[count++] = (Hint){ PAD_A_ARGB, "A", app->feed_mode == FEED_HELD ? "Camera full screen" :
-			app->feed_mode == FEED_PEEK ? "Hold the camera's picture" : "Car" };
+		hints[count++] = (Hint){ PAD_A_ARGB, "A", feed_opens(app) ? "Camera full screen" : "Car" };
+		// What the marks' two colours are, while they show.
+		if (app->markers_on) {
+			hints[count++] = (Hint){ CAM_ARGB, "Still", "camera" };
+			hints[count++] = (Hint){ LIVE_ARGB, "Live", "video" };
+		}
 	}
 	return count;
 }
@@ -2082,7 +2088,9 @@ static void feed_place(const App *app, FeedPlace *place)
 	const float panel_width = box_width + pad * 2.0f;
 	const float panel_height = box_height + pad * 2.0f + line * (float)FEED_LINES + 4.0f;
 	const float right = width - floorf(width / 20.0f);
-	const float bottom = height - floorf(height / 18.0f);
+	// Over the buttons' lines, or over the lines of whose things are when the app's text is hidden: at the
+	// frame's bottom, where build ae8c236 had it, it lay over both.
+	const float bottom = (float)(app->hud ? hints_top(app) - HUD_PAD : credits_top(app)) - 10.0f;
 	place->full = full;
 	place->panel[0] = right - panel_width;
 	place->panel[1] = bottom - panel_height;
@@ -2111,12 +2119,12 @@ static bool feed_covers(const App *app, float x, float y)
 		return false;
 	FeedPlace place;
 	feed_place(app, &place);
-	return x > place.panel[0] - 240.0f && y > place.panel[1] - 16.0f;
+	return x > place.panel[0] - 240.0f && y > place.panel[1] - 16.0f && y < place.panel[1] + place.panel[3] + 16.0f;
 }
 
 // The cameras' part of a frame: has their marks written to the GPU, finds the marks nearest the frame's
-// middle, and keeps the state of the picture: none, the one of the camera under the cross, one that is held
-// though the cross has moved on, or one that fills the frame.
+// middle, and keeps the state of the picture: none, the one of the camera under the cross, or one that fills
+// the frame.
 static void cams_frame(App *app, GlobeFrame *frame, float seconds, bool checking)
 {
 	if (!app->video_checked) {
@@ -2180,6 +2188,9 @@ static void cams_frame(App *app, GlobeFrame *frame, float seconds, bool checking
 	cams_loader_watch(app->feed_cam);
 	cams_loader_large(app->feed_mode == FEED_FULL);
 	cams_loader_feed(&app->feed);
+	// A picture that fills the frame and is no more to be had goes back to its corner, which says so.
+	if (app->feed_mode == FEED_FULL && app->feed.index == app->feed_cam && app->feed.failed && app->feed.width == 0)
+		app->feed_mode = FEED_PEEK;
 	const float fade = seconds / FEED_FADE_S;
 	app->feed_shown = app->feed_cam >= 0 ? fminf(app->feed_shown + fade, 1.0f) : fmaxf(app->feed_shown - fade, 0.0f);
 	const float grow = seconds / FEED_GROW_S;
@@ -2221,7 +2232,9 @@ static void text_cut(const char *text, int32_t most, char cut[TEXT_LINE_MAX])
 static bool cam_card(const App *app, char text[TEXT_LINE_MAX], int32_t *x, int32_t *y, int32_t *width)
 {
 	const Cams *const cams = cams_loader_table();
-	if (!app->cam_picked || !cams || app->feed_full > 0.0f)
+	// None beside the mark while its picture shows, which has the name under it.
+	if (!app->cam_picked || !cams || app->feed_full > 0.0f ||
+		(app->feed_shown > 0.0f && app->feed_cam == (int32_t)app->cam_spots[0].index))
 		return false;
 	text_cut(cams_name(cams, &cams->list[app->cam_spots[0].index]), CAM_NAME_LETTERS, text);
 	*width = text_letters(text) * (int32_t)XSDK_TEXT_CELL_WIDTH;
@@ -2262,7 +2275,7 @@ static void draw_cams_text(const App *app)
 		const int32_t at_x = (int32_t)spot->x + 14;
 		const int32_t at_y = (int32_t)spot->y - (int32_t)XSDK_TEXT_CELL_HEIGHT / 2;
 		xsdk_text_draw(at_x + 1, at_y + 1, 1, NAME_SHADOW_ARGB, text);
-		xsdk_text_draw(at_x, at_y, 1, CAM_ARGB, text);
+		xsdk_text_draw(at_x, at_y, 1, cams->list[spot->index].video != 0 ? LIVE_ARGB : CAM_ARGB, text);
 	}
 }
 
@@ -2331,7 +2344,7 @@ static uint32_t faded(uint32_t argb, float share)
 }
 
 // The panels of the cameras: a ring about the mark under the cross and a panel under its name; the picture's
-// own panel in the corner, lit while the picture is held; and, as the picture goes to fill the frame, the dark
+// own panel in the corner, lit while A would have it fill the frame; and, as it goes to fill it, the dark
 // behind it and a panel under its words.
 static uint32_t feed_panels(const App *app, GlobePanel *panels, uint32_t count)
 {
@@ -2340,20 +2353,24 @@ static uint32_t feed_panels(const App *app, GlobePanel *panels, uint32_t count)
 	int32_t card_x = 0;
 	int32_t card_y = 0;
 	int32_t card_width = 0;
-	if (app->hud && cam_card(app, text, &card_x, &card_y, &card_width) && count + 2 <= GLOBE_PANELS_MAX) {
+	const bool ringed = app->hud && app->cam_picked && app->feed_full <= 0.0f && cams_loader_table() != NULL;
+	if (ringed && count + 2 <= GLOBE_PANELS_MAX) {
 		const float ring = (float)CAM_RING_PX;
 		panels[count++] = (GlobePanel){ .x = app->cam_spots[0].x - ring, .y = app->cam_spots[0].y - ring,
-			.width = ring * 2.0f, .height = ring * 2.0f, .radius = ring, .edge = 2.0f, .edge_argb = CAM_ARGB };
-		panels[count++] = (GlobePanel){ .x = (float)card_x - 8.0f, .y = (float)card_y - 5.0f,
-			.width = (float)card_width + 16.0f, .height = line + 10.0f, .radius = 6.0f, .edge = 1.0f,
-			.fill_argb = PANEL_ARGB, .edge_argb = PANEL_EDGE_ARGB };
+			.width = ring * 2.0f, .height = ring * 2.0f, .radius = ring, .edge = 2.0f,
+			.edge_argb = cams_loader_table()->list[app->cam_spots[0].index].video != 0 ? LIVE_ARGB : CAM_ARGB };
+		if (cam_card(app, text, &card_x, &card_y, &card_width))
+			panels[count++] = (GlobePanel){ .x = (float)card_x - 8.0f, .y = (float)card_y - 5.0f,
+				.width = (float)card_width + 16.0f, .height = line + 10.0f, .radius = 6.0f, .edge = 1.0f,
+				.fill_argb = PANEL_ARGB, .edge_argb = PANEL_EDGE_ARGB };
 	}
 	if (app->feed_shown <= 0.0f || count + 3 > GLOBE_PANELS_MAX)
 		return count;
 	FeedPlace place;
 	feed_place(app, &place);
 	if (place.full < 1.0f) {
-		const bool held = app->feed_mode == FEED_HELD || app->feed_mode == FEED_FULL;
+		// Lit while A would have it fill the frame.
+		const bool held = feed_opens(app) || app->feed_mode == FEED_FULL;
 		const float share = (1.0f - place.full) * app->feed_shown;
 		panels[count++] = (GlobePanel){ .x = place.panel[0], .y = place.panel[1], .width = place.panel[2],
 			.height = place.panel[3], .radius = 10.0f, .edge = held ? 2.0f : 1.0f,
@@ -3904,8 +3921,7 @@ static void run(App *app)
 					(unsigned)app->cam_spot_count, (unsigned)cams.watched, (unsigned)cams.pictures,
 					(unsigned)cams.pictures_failed, (unsigned)cams.frames, (unsigned)cams.segments,
 					(unsigned)cams.streams_failed, app->feed_mode == FEED_FULL ? "over the whole frame" :
-					app->feed_mode == FEED_HELD ? "held in its corner" : app->feed_mode == FEED_PEEK ?
-					"in its corner" : "not shown");
+					app->feed_mode == FEED_PEEK ? "in its corner" : "not shown");
 		}
 		if (now - status_at >= STATUS_SECONDS && app->driving)
 			app_log("app: the car is %.0f m on at %.0f km/h, its ground %.0f m up; something stopped it %u times and "
@@ -4367,11 +4383,11 @@ int main(void)
 	app_log("app: of the cameras, %u held, %u with video, from %u lists of %u, %u not had; their marks were drawn "
 		"in %u frames, %u of them written, and one was near the frame's middle in %u; %u were watched, %u pictures "
 		"arrived and %u requests for one failed; a picture was drawn in %u frames, over the whole frame in %u, and "
-		"held %u times", (unsigned)cams.cameras, (unsigned)cams.with_video, (unsigned)cams.lists,
+		"made to fill it %u times", (unsigned)cams.cameras, (unsigned)cams.with_video, (unsigned)cams.lists,
 		(unsigned)cams.lists_all, (unsigned)cams.lists_failed, (unsigned)app.globe.cams.frames,
 		(unsigned)app.globe.cams.written, (unsigned)app.cam_frames, (unsigned)cams.watched, (unsigned)cams.pictures,
 		(unsigned)cams.pictures_failed, (unsigned)app.feed_frames, (unsigned)app.feed_full_frames,
-		(unsigned)app.feed_held_times);
+		(unsigned)app.feed_full_times);
 	app_check("cams: the marks' shaders and memory and the picture's textures were made",
 		app.globe.cams.ready && app.globe.cams.pictures_ready);
 	if (cams.lists > 0)

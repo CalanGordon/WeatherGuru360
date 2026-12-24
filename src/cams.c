@@ -29,7 +29,7 @@ static const CamsSourceInfo SOURCES[CAMS_SOURCES] = {
 		30 },
 	[CAMS_QLD_FLOOD] = { "Queensland's flood cameras",
 		"© State of Queensland (Department of Transport and Main Roads) and its councils, CC BY 4.0", 1, 120 },
-	[CAMS_NSW] = { "New South Wales", "Transport for NSW, CC BY 4.0", 1, 30 },
+	[CAMS_NSW] = { "New South Wales", "Transport for NSW, CC BY 4.0", 1, 15 },
 	[CAMS_NSW_MARITIME] = { "New South Wales's waterways", "Transport for NSW (Maritime), CC BY 4.0", 1, 60 },
 	[CAMS_HONG_KONG] = { "Hong Kong", "Transport Department, Hong Kong (DATA.GOV.HK)", 1, 60 },
 	[CAMS_LONDON] = { "London", "Powered by TfL Open Data", 1, 120 },
@@ -655,9 +655,12 @@ void cams_vertex_constants(const Camera *camera, float width, float height,
 	rest[12] = MARK_REACH;
 }
 
-void cams_pixel_constants(float shown, float constants[CAMS_PIXEL_CONSTANTS])
+void cams_pixel_constants(float shown, bool live, float constants[CAMS_PIXEL_CONSTANTS])
 {
-	const float body[4] = { 0.05f, 0.62f, 0.92f, 1.0f };
+	// Blue for a camera of stills, red for one that streams video.
+	const float still[4] = { 0.05f, 0.62f, 0.92f, 1.0f };
+	const float video[4] = { 0.96f, 0.26f, 0.20f, 1.0f };
+	const float *const body = live ? video : still;
 	const float lens[4] = { 0.97f, 0.99f, 1.0f, 1.0f };
 	const float edge[4] = { 0.02f * 0.85f, 0.04f * 0.85f, 0.08f * 0.85f, 0.85f };
 	for (uint32_t i = 0; i < 4; i++) {

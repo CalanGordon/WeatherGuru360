@@ -47,7 +47,17 @@ enum {
 	VIDEO_HEIGHT_MAX = 1088,
 	// In its corner a picture is shown no wider than this, so a larger one is made into colours at half its size.
 	VIDEO_CORNER_WIDTH = 640,
+	// A picture wider than this has its blocks' edges left unsmoothed (video_quick): New South Wales's waterway
+	// cameras are 1920 by 1080, four pictures a second, and by the 16 ms the console took over one of 480 by
+	// 270 one of theirs is a quarter of a second's work, which is all the time there is.
+	VIDEO_QUICK_OVER = 1280,
 };
+
+// The name a camera's pictures and streams are asked for under. New South Wales's picture server answers a
+// client whose name has "curl" in it, or isn't of the shape "Mozilla/5.0 (compatible; ...)", with a page that
+// says the picture is unavailable, status 200: every one of its cameras had no picture so. This is the app's
+// own name in that shape, and names no browser.
+static const char PICTURES_NAME[] = "Mozilla/5.0 (compatible; WeatherGuru360/0.6; Xbox 360 homebrew)";
 
 // Everything below is under the lock, which is never destroyed (xsdk:docs/PITFALLS.md, "A mutex locked after it's
 // freed"), but for the table's cameras under `published`, which never change again.
@@ -336,6 +346,15 @@ static bool queue_push(uint8_t *bytes, size_t size_bytes, bool init, uint32_t wa
 	return taken;
 }
 
+// A handle whose requests go under the pictures' name.
+static CURL *open_named(void)
+{
+	CURL *const curl = http_open();
+	if (curl)
+		http_name(curl, PICTURES_NAME);
+	return curl;
+}
+
 // One step along a camera's stream: finds its list of segments, or asks that list what is new and fetches the
 // first segment not yet had, with the init file before it if it has one. A stream is joined a few segments
 // before its newest, so that the next one is there by the time one has been shown.
@@ -482,7 +501,7 @@ static void *feed_work(void *context)
 			failures = 0;
 			memset(&stream, 0, sizeof stream);
 		}
-		if (watching < 0 || !http_online() || (!curl && !(curl = http_open()))) {
+		if (watching < 0 || !http_online() || (!curl && !(curl = open_named()))) {
 			idle();
 			continue;
 		}
@@ -533,6 +552,7 @@ typedef struct {
 	double shown_at;
 	// The console can't keep up with the stream: only its key frames are decoded.
 	bool keys_only;
+	bool quick;
 	uint32_t units;
 	uint32_t pictures;
 	uint32_t shown;
@@ -613,6 +633,12 @@ static bool player_unit(void *context, const HlsUnit *unit)
 	player->pictures++;
 	player->width = got.width;
 	player->height = got.height;
+	if (!player->quick && player->showing && got.width > VIDEO_QUICK_OVER) {
+		player->quick = true;
+		video_quick(player->video, true);
+		app_log("cams: a video of %dx%d has its blocks' edges left unsmoothed from here, to be decoded in time",
+			got.width, got.height);
+	}
 	// As large as fits the picture the app takes, and in its corner no larger than it is shown there.
 	pthread_mutex_lock(&lock);
 	const bool large = video_large;

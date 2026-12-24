@@ -6762,7 +6762,7 @@ static void check_cams(void)
 	uint32_t lists = 0;
 	for (uint32_t source = 0; source < CAMS_SOURCES; source++) {
 		const CamsSourceInfo *const info = cams_source((CamsSource)source);
-		addresses = addresses && info && info->name[0] && info->credit[0] && info->every_s >= 30;
+		addresses = addresses && info && info->name[0] && info->credit[0] && info->every_s >= 15;
 		for (uint32_t list = 0; info && list < info->lists; list++, lists++)
 			addresses = addresses && cams_list_address((CamsSource)source, list, address, sizeof address) &&
 				strncmp(address, "https://", 8) == 0;
@@ -6861,8 +6861,11 @@ static void check_cams(void)
 		constants[16 + 10] == cams_least_px(camera.height) && constants[16 + 11] == 0.0f && constants[16 + 12] > 1.2f &&
 		constants[16 + 8] == width / 2.0f);
 	float colours[CAMS_PIXEL_CONSTANTS];
-	cams_pixel_constants(0.5f, colours);
-	check("cams: a mark's colours are times how much of it shows", near(colours[3], 0.5f, 1e-6f) &&
+	float live[CAMS_PIXEL_CONSTANTS];
+	cams_pixel_constants(0.5f, false, colours);
+	cams_pixel_constants(0.5f, true, live);
+	check("cams: a mark's colours are times how much of it shows, blue for stills and red for video",
+		near(colours[3], 0.5f, 1e-6f) && live[0] > live[2] * 2.0f && near(live[3], 0.5f, 1e-6f) &&
 		near(colours[7], 0.5f, 1e-6f) && colours[11] < 0.5f && colours[2] > colours[0] && colours[4] > 0.4f);
 
 	// A picture in its box.
