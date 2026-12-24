@@ -332,6 +332,22 @@ jobs:
             "$RUNNER_TEMP/stb_impl.o" -lm -pthread -o "$RUNNER_TEMP/host_test"
           "$RUNNER_TEMP/host_test"
 
+      - name: Test the video
+        run: |
+          # The traffic cameras' video is plain C over FFmpeg's decoder, so this machine checks it too, on two
+          # real segments (tests/video_test.c): once as it is, for how long a picture takes, and once with the
+          # compiler's checks of every address read, for what is cut off or isn't video at all.
+          set -euo pipefail
+          ffmpeg="$XSDK_HOME/cache/video-host"
+          for checks in "" "-g -fsanitize=address,undefined -fno-sanitize-recover=all"; do
+            echo "video_test${checks:+, built with $checks}:"
+            # shellcheck disable=SC2086
+            cc -std=gnu17 -O2 -Wall -Wextra -Werror $checks -isystem "$ffmpeg/include" tests/video_test.c \
+              src/app_log.c src/hls.c src/video.c "$ffmpeg/lib/libavcodec.a" "$ffmpeg/lib/libavutil.a" \
+              -lm -pthread -o "$RUNNER_TEMP/video_test"
+            "$RUNNER_TEMP/video_test"
+          done
+
       - name: Look for the heights of the land the previews show
         uses: actions/cache@v6
         with:
