@@ -197,7 +197,22 @@ meshes. Without the token it is as described above, and both ways are kept worki
   meshes; whatever else is low and within a road's width goes down with the cars, a bin or a low wall;
   and it is only near the car, as only there are the roads known. Build 1ca471f's run showed the cars
   parked along a main street as lumps of a metre or so, which is what this is for, and beside the trees
-  grey shards as high as they are, most likely lamp posts as Google's meshes have them, which stay.
+  grey shards as high as they are, most likely lamp posts as Google's meshes have them.
+  **What hangs in the air and touches nothing isn't drawn.** Google's meshes have small pieces that no
+  triangle joins to anything, what was left of a wire, a lamp's arm or a sign when the photographs were
+  made into a mesh: from a car, grey shards over the street. As a mesh of a street or a few arrives,
+  before its grid, its trees and its lumps are made of it, `earth_adrift` takes them out of its
+  triangles: a piece is all the triangles that share corners, a vertex the mesh has twice (it has one
+  again wherever its picture has a seam) counted as one; one goes that is 14 m long, wide and high at
+  the most, isn't the mesh's greatest, comes nowhere within 30 cm of a piece that is kept (the ground, a
+  wall, or another that itself touches one), is 2 m or more in from the edge of what the mesh covers,
+  as the next mesh may have what it hangs from, and isn't green, as a crown with no trunk under it is
+  still a tree. A mesh that would lose more than a tenth of its triangles so is left whole. It goes
+  by which triangles share corners and not by what anything is, and nothing is
+  listed or kept. **What it can't do:** a shard that stands on the ground, or comes within 30 cm of a
+  wall or a tree, stays, as does one at a mesh's edge. The log says how many went and how many were
+  kept for which reason (`earth: ... pieces that hung in the air ...`): read that before changing the
+  numbers.
   A mesh that reaches under 500 m from its middle also has its heights kept as a grid of 48 by 48 cells
   (`EarthGrid` in `src/earth.h`), each the highest of the mesh over the cell, made on the loader's thread and
   kept with the mesh: the mesh itself is on the GPU and too many triangles to ask, and the car and its

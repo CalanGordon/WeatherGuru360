@@ -691,6 +691,23 @@ static Placing place_mesh(EarthDraw *earth, uint32_t node, uint32_t *units_wante
 	memcpy(held->grey, loaded->lumps.grey, sizeof held->grey);
 	held->roadway_known = false;
 	held->roadway.count = 0;
+	if (loaded->adrift_looked) {
+		earth->adrift_looked++;
+		earth->adrift_s += loaded->adrift_s;
+		earth->adrift_pieces += loaded->adrift.adrift;
+		earth->adrift_triangles += loaded->adrift.triangles;
+		earth->adrift_touching += loaded->adrift.touching;
+		earth->adrift_at_edge += loaded->adrift.at_edge;
+		earth->adrift_green += loaded->adrift.green;
+		earth->adrift_spared += loaded->adrift.spared;
+		if (loaded->adrift.adrift > 0 && earth->adrift_meshes++ == 0)
+			app_log("earth: the first mesh with a piece that hangs in the air: of its %u pieces %u are small; %u "
+				"touch nothing and are left out, %u triangles of its %u; %u are kept as they touch something, %u "
+				"at its edge and %u green; the looking took %.1f ms", (unsigned)loaded->adrift.pieces,
+				(unsigned)loaded->adrift.small, (unsigned)loaded->adrift.adrift, (unsigned)loaded->adrift.triangles,
+				(unsigned)(loaded->triangles + loaded->adrift.triangles), (unsigned)loaded->adrift.touching,
+				(unsigned)loaded->adrift.at_edge, (unsigned)loaded->adrift.green, (double)loaded->adrift_s * 1000.0);
+	}
 	if (loaded->lumps.vertices > 0) {
 		earth->lump_vertices += loaded->lumps.vertices;
 		if (earth->lump_meshes++ == 0)

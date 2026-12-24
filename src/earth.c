@@ -1662,3 +1662,585 @@ bool earth_crown_make(const float *vertices, uint32_t vertex_count, const uint16
 	free(places);
 	return true;
 }
+
+// Pieces adrift (earth.h).
+// A piece no longer, wider or higher than this may be adrift, metres: a shard, and not a bridge.
+static const float ADRIFT_MOST_M = 14.0f;
+// A piece touches what comes this near it, metres.
+static const float ADRIFT_TOUCH_M = 0.3f;
+// Vertices in one cell of this many to a metre are one vertex.
+static const float ADRIFT_WELDS_PER_M = 200.0f;
+// A piece this near the edge of what the mesh covers may go on in the next mesh, metres.
+static const float ADRIFT_EDGE_M = 2.0f;
+// A piece with this share of its vertices green is a tree's.
+static const float ADRIFT_GREEN_SHARE = 0.35f;
+static const uint8_t ADRIFT_LEAFY = 48;
+enum {
+	// A mesh with more vertices is left as it is.
+	ADRIFT_VERTICES_MOST = 200000,
+	// How many small pieces of a mesh are asked after, the rest kept, and the points each is known by.
+	ADRIFT_ASKED_MOST = 256,
+	ADRIFT_WORDS = ADRIFT_ASKED_MOST / 64,
+	ADRIFT_POINTS = 160,
+	// The cells across what the mesh covers, and across the bins the pieces asked after are found by.
+	ADRIFT_COVER = 64,
+	ADRIFT_BINS = 16,
+	// A piece is kept by what it touches, that by what it touches, and so on this many times at the most.
+	ADRIFT_ROUNDS = 6,
+	// A mesh loses no more than one triangle in this many.
+	ADRIFT_SHARE_MOST = 10,
+};
+// A piece with no triangle; one that is kept and that others are still to be held against; one that they
+// have been held against; one found to touch in this round; and one asked after, adrift if it stays so.
+enum { ADRIFT_EMPTY, ADRIFT_HOLDS, ADRIFT_HELD, ADRIFT_FRESH, ADRIFT_ASKED };
+
+typedef struct {
+	// Its box, metres east, north and up of the mesh's middle, and its triangles' area.
+	float low[3];
+	float high[3];
+	float area;
+	// How near counts as touching for it, metres: more where its points are further apart.
+	float reach;
+	float carry;
+	uint32_t triangles;
+	uint32_t vertices;
+	uint32_t green;
+	// Which of the pieces asked after it is, and how many points it has.
+	uint32_t asked;
+	uint32_t points;
+	uint8_t state;
+	bool small;
+} AdriftPiece;
+
+typedef struct {
+	// Each vertex in metres east, north and up of the mesh's middle; the vertex it is one with, and that
+	// one's, up to the piece's first; and its piece.
+	float *at;
+	uint32_t *parent;
+	uint32_t *piece_of;
+	// The vertices by their cells, each a vertex's number and one, or 0.
+	uint32_t *table;
+	uint32_t slots;
+	AdriftPiece *pieces;
+	float *points;
+	// Which cells of what the mesh spans have any of its greater pieces over them.
+	uint8_t cover[ADRIFT_COVER * ADRIFT_COVER];
+	// The pieces asked after that reach into each bin, a bit each, and which piece each is.
+	uint64_t bins[ADRIFT_BINS * ADRIFT_BINS][ADRIFT_WORDS];
+	uint32_t asked_piece[ADRIFT_ASKED_MOST];
+} AdriftWork;
+
+static uint32_t adrift_first(uint32_t *parent, uint32_t i)
+{
+	while (parent[i] != i) {
+		parent[i] = parent[parent[i]];
+		i = parent[i];
+	}
+	return i;
+}
+
+static void adrift_join(uint32_t *parent, uint32_t a, uint32_t b)
+{
+	a = adrift_first(parent, a);
+	b = adrift_first(parent, b);
+	if (a < b)
+		parent[b] = a;
+	else if (b < a)
+		parent[a] = b;
+}
+
+static float adrift_along(const float *vertex, const double axis[3])
+{
+	return (float)(((double)vertex[0] * axis[0] + (double)vertex[1] * axis[1] + (double)vertex[2] * axis[2]) *
+		EARTH_RADIUS_M);
+}
+
+static void adrift_cell(const float *at, int32_t cell[3])
+{
+	for (uint32_t k = 0; k < 3; k++)
+		cell[k] = (int32_t)lroundf(at[k] * ADRIFT_WELDS_PER_M);
+}
+
+// A triangle's corners, by where its first index is in its part. False for one that names a vertex the part
+// hasn't.
+static bool adrift_corners(const EarthAdriftPart *part, uint32_t first, uint32_t i, const float *at,
+	const float *corners[3])
+{
+	for (uint32_t k = 0; k < 3; k++) {
+		if (part->indices[i + k] >= part->vertex_count)
+			return false;
+		corners[k] = at + (size_t)(first + part->indices[i + k]) * 3;
+	}
+	return true;
+}
+
+static float adrift_dot(const float a[3], const float b[3])
+{
+	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+static float adrift_area(const float *a, const float *b, const float *c)
+{
+	const float ab[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+	const float ac[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+	const float across[3] = { ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2],
+		ab[0] * ac[1] - ab[1] * ac[0] };
+	return 0.5f * sqrtf(adrift_dot(across, across));
+}
+
+// How far a point is from the nearest of a triangle, squared.
+static float adrift_away_squared(const float *p, const float *a, const float *b, const float *c)
+{
+	float ab[3];
+	float ac[3];
+	float ap[3];
+	float bp[3];
+	float cp[3];
+	for (uint32_t k = 0; k < 3; k++) {
+		ab[k] = b[k] - a[k];
+		ac[k] = c[k] - a[k];
+		ap[k] = p[k] - a[k];
+		bp[k] = p[k] - b[k];
+		cp[k] = p[k] - c[k];
+	}
+	const float d1 = adrift_dot(ab, ap);
+	const float d2 = adrift_dot(ac, ap);
+	const float d3 = adrift_dot(ab, bp);
+	const float d4 = adrift_dot(ac, bp);
+	const float d5 = adrift_dot(ab, cp);
+	const float d6 = adrift_dot(ac, cp);
+	// Nearest a corner.
+	if (d1 <= 0.0f && d2 <= 0.0f)
+		return adrift_dot(ap, ap);
+	if (d3 >= 0.0f && d4 <= d3)
+		return adrift_dot(bp, bp);
+	if (d6 >= 0.0f && d5 <= d6)
+		return adrift_dot(cp, cp);
+	// Else nearest a side or the face: how far along ab and along ac the nearest of it is.
+	const float vc = d1 * d4 - d3 * d2;
+	const float vb = d5 * d2 - d1 * d6;
+	const float va = d3 * d6 - d5 * d4;
+	float along_ab = 0.0f;
+	float along_ac = 0.0f;
+	if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
+		along_ab = d1 - d3 > 0.0f ? d1 / (d1 - d3) : 0.0f;
+	} else if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
+		along_ac = d2 - d6 > 0.0f ? d2 / (d2 - d6) : 0.0f;
+	} else if (va <= 0.0f && d4 - d3 >= 0.0f && d5 - d6 >= 0.0f) {
+		along_ac = (d4 - d3) + (d5 - d6) > 0.0f ? (d4 - d3) / ((d4 - d3) + (d5 - d6)) : 0.0f;
+		along_ab = 1.0f - along_ac;
+	} else {
+		const float sum = va + vb + vc;
+		// A triangle with no area is its first corner.
+		if (sum <= 0.0f)
+			return adrift_dot(ap, ap);
+		along_ab = vb / sum;
+		along_ac = vc / sum;
+	}
+	float away = 0.0f;
+	for (uint32_t k = 0; k < 3; k++) {
+		const float off = ap[k] - ab[k] * along_ab - ac[k] * along_ac;
+		away += off * off;
+	}
+	return away;
+}
+
+// Marks the cells of the cover that a triangle is over, its corners given in cells: those its corners are
+// in, and those whose middles it holds.
+static void adrift_cover(uint8_t *cover, const float x[3], const float y[3])
+{
+	float least[2] = { 1e30f, 1e30f };
+	float most[2] = { -1e30f, -1e30f };
+	for (uint32_t corner = 0; corner < 3; corner++) {
+		least[0] = x[corner] < least[0] ? x[corner] : least[0];
+		least[1] = y[corner] < least[1] ? y[corner] : least[1];
+		most[0] = x[corner] > most[0] ? x[corner] : most[0];
+		most[1] = y[corner] > most[1] ? y[corner] : most[1];
+		int32_t cell_x = (int32_t)x[corner];
+		int32_t cell_y = (int32_t)y[corner];
+		cell_x = cell_x < 0 ? 0 : cell_x >= ADRIFT_COVER ? ADRIFT_COVER - 1 : cell_x;
+		cell_y = cell_y < 0 ? 0 : cell_y >= ADRIFT_COVER ? ADRIFT_COVER - 1 : cell_y;
+		cover[cell_y * ADRIFT_COVER + cell_x] = 1;
+	}
+	const float area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+	if (fabsf(area) < 1e-6f)
+		return;
+	int32_t first_x = (int32_t)ceilf(least[0] - 0.5f);
+	int32_t first_y = (int32_t)ceilf(least[1] - 0.5f);
+	int32_t last_x = (int32_t)floorf(most[0] - 0.5f);
+	int32_t last_y = (int32_t)floorf(most[1] - 0.5f);
+	first_x = first_x < 0 ? 0 : first_x;
+	first_y = first_y < 0 ? 0 : first_y;
+	last_x = last_x >= ADRIFT_COVER ? ADRIFT_COVER - 1 : last_x;
+	last_y = last_y >= ADRIFT_COVER ? ADRIFT_COVER - 1 : last_y;
+	for (int32_t cell_y = first_y; cell_y <= last_y; cell_y++) {
+		for (int32_t cell_x = first_x; cell_x <= last_x; cell_x++) {
+			const float px = (float)cell_x + 0.5f;
+			const float py = (float)cell_y + 0.5f;
+			const float w0 = ((x[1] - px) * (y[2] - py) - (x[2] - px) * (y[1] - py)) / area;
+			const float w1 = ((x[2] - px) * (y[0] - py) - (x[0] - px) * (y[2] - py)) / area;
+			if (w0 >= -1e-4f && w1 >= -1e-4f && 1.0f - w0 - w1 >= -1e-4f)
+				cover[cell_y * ADRIFT_COVER + cell_x] = 1;
+		}
+	}
+}
+
+static int32_t adrift_bin(float metres, float low, float per)
+{
+	const int32_t bin = (int32_t)floorf((metres - low) * per);
+	return bin < 0 ? 0 : bin >= ADRIFT_BINS ? ADRIFT_BINS - 1 : bin;
+}
+
+// The whole of earth_adrift but for the memory, which `work` has, its `pieces` and `points` as they are
+// taken here.
+static bool adrift_look(AdriftWork *work, const double origin[3], double radius, EarthAdriftPart *parts,
+	uint32_t part_count, const uint32_t first[EARTH_PARTS_MAX], uint32_t vertex_count, EarthAdrift *found)
+{
+	// The mesh's own east, north and up, as its grid has them.
+	const double up[3] = { origin[0] / radius, origin[1] / radius, origin[2] / radius };
+	const double level = sqrt(up[0] * up[0] + up[2] * up[2]);
+	const double east[3] = { level > 1e-9 ? up[2] / level : 1.0, 0.0, level > 1e-9 ? -up[0] / level : 0.0 };
+	const double north[3] = { up[1] * east[2] - up[2] * east[1], up[2] * east[0] - up[0] * east[2],
+		up[0] * east[1] - up[1] * east[0] };
+	float *const at = work->at;
+	uint32_t *const parent = work->parent;
+	uint32_t *const piece_of = work->piece_of;
+
+	// Each vertex's place, and the vertices of one place made one.
+	float low[2] = { 1e30f, 1e30f };
+	float high[2] = { -1e30f, -1e30f };
+	for (uint32_t p = 0; p < part_count; p++) {
+		for (uint32_t i = 0; i < parts[p].vertex_count; i++) {
+			const float *const vertex = parts[p].vertices + (size_t)i * EARTH_VERTEX_FLOATS;
+			const uint32_t v = first[p] + i;
+			float *const here = at + (size_t)v * 3;
+			here[0] = adrift_along(vertex, east);
+			here[1] = adrift_along(vertex, north);
+			here[2] = adrift_along(vertex, up);
+			for (uint32_t axis = 0; axis < 2; axis++) {
+				low[axis] = here[axis] < low[axis] ? here[axis] : low[axis];
+				high[axis] = here[axis] > high[axis] ? here[axis] : high[axis];
+			}
+			parent[v] = v;
+			int32_t cell[3];
+			adrift_cell(here, cell);
+			uint32_t slot = ((uint32_t)cell[0] * 73856093u ^ (uint32_t)cell[1] * 19349663u ^
+				(uint32_t)cell[2] * 83492791u) & (work->slots - 1);
+			for (;;) {
+				if (work->table[slot] == 0) {
+					work->table[slot] = v + 1;
+					break;
+				}
+				int32_t other[3];
+				adrift_cell(at + (size_t)(work->table[slot] - 1) * 3, other);
+				if (other[0] == cell[0] && other[1] == cell[1] && other[2] == cell[2]) {
+					adrift_join(parent, v, work->table[slot] - 1);
+					break;
+				}
+				slot = (slot + 1) & (work->slots - 1);
+			}
+		}
+	}
+	if (high[0] - low[0] < 1.0f || high[1] - low[1] < 1.0f)
+		return false;
+	// The corners of a triangle are of one piece.
+	for (uint32_t p = 0; p < part_count; p++) {
+		const EarthAdriftPart *const part = &parts[p];
+		for (uint32_t i = 0; i + 2 < part->index_count; i += 3) {
+			if (part->indices[i] >= part->vertex_count || part->indices[i + 1] >= part->vertex_count ||
+				part->indices[i + 2] >= part->vertex_count)
+				continue;
+			adrift_join(parent, first[p] + part->indices[i], first[p] + part->indices[i + 1]);
+			adrift_join(parent, first[p] + part->indices[i], first[p] + part->indices[i + 2]);
+		}
+	}
+	uint32_t piece_count = 0;
+	for (uint32_t v = 0; v < vertex_count; v++) {
+		if (adrift_first(parent, v) == v)
+			piece_of[v] = piece_count++;
+	}
+	for (uint32_t v = 0; v < vertex_count; v++)
+		piece_of[v] = piece_of[adrift_first(parent, v)];
+
+	// Each piece's box, its triangles and how green it is.
+	AdriftPiece *const pieces = calloc(piece_count, sizeof pieces[0]);
+	work->pieces = pieces;
+	if (!pieces)
+		return false;
+	for (uint32_t i = 0; i < piece_count; i++) {
+		for (uint32_t k = 0; k < 3; k++) {
+			pieces[i].low[k] = 1e30f;
+			pieces[i].high[k] = -1e30f;
+		}
+	}
+	for (uint32_t p = 0; p < part_count; p++) {
+		for (uint32_t i = 0; i < parts[p].vertex_count; i++) {
+			const float *const here = at + (size_t)(first[p] + i) * 3;
+			AdriftPiece *const piece = &pieces[piece_of[first[p] + i]];
+			for (uint32_t k = 0; k < 3; k++) {
+				piece->low[k] = here[k] < piece->low[k] ? here[k] : piece->low[k];
+				piece->high[k] = here[k] > piece->high[k] ? here[k] : piece->high[k];
+			}
+			piece->vertices++;
+			piece->green += parts[p].leafy && parts[p].leafy[i] >= ADRIFT_LEAFY;
+		}
+	}
+	for (uint32_t p = 0; p < part_count; p++) {
+		for (uint32_t i = 0; i + 2 < parts[p].index_count; i += 3) {
+			const float *corners[3];
+			if (!adrift_corners(&parts[p], first[p], i, at, corners))
+				continue;
+			AdriftPiece *const piece = &pieces[piece_of[first[p] + parts[p].indices[i]]];
+			piece->triangles++;
+			piece->area += adrift_area(corners[0], corners[1], corners[2]);
+		}
+	}
+	uint32_t greatest = 0;
+	for (uint32_t i = 1; i < piece_count; i++)
+		greatest = pieces[i].triangles > pieces[greatest].triangles ? i : greatest;
+	for (uint32_t i = 0; i < piece_count; i++) {
+		AdriftPiece *const piece = &pieces[i];
+		if (piece->triangles == 0)
+			continue;
+		float longest = 0.0f;
+		for (uint32_t k = 0; k < 3; k++)
+			longest = fmaxf(longest, piece->high[k] - piece->low[k]);
+		piece->state = ADRIFT_HOLDS;
+		piece->small = i != greatest && longest <= ADRIFT_MOST_M;
+		found->pieces++;
+		found->small += piece->small;
+	}
+	if (found->small == 0)
+		return true;
+
+	// What the greater pieces cover, seen from above.
+	const float cells_per[2] = { (float)ADRIFT_COVER / (high[0] - low[0]), (float)ADRIFT_COVER / (high[1] - low[1]) };
+	for (uint32_t p = 0; p < part_count; p++) {
+		for (uint32_t i = 0; i + 2 < parts[p].index_count; i += 3) {
+			const float *corners[3];
+			if (!adrift_corners(&parts[p], first[p], i, at, corners) ||
+				pieces[piece_of[first[p] + parts[p].indices[i]]].small)
+				continue;
+			float x[3];
+			float y[3];
+			for (uint32_t k = 0; k < 3; k++) {
+				x[k] = (corners[k][0] - low[0]) * cells_per[0];
+				y[k] = (corners[k][1] - low[1]) * cells_per[1];
+			}
+			adrift_cover(work->cover, x, y);
+		}
+	}
+	// Which of the small pieces are asked after: not one at the edge of that, nor a green one.
+	uint32_t asked = 0;
+	for (uint32_t i = 0; i < piece_count; i++) {
+		AdriftPiece *const piece = &pieces[i];
+		if (!piece->small)
+			continue;
+		const int32_t first_x = (int32_t)floorf((piece->low[0] - ADRIFT_EDGE_M - low[0]) * cells_per[0]);
+		const int32_t first_y = (int32_t)floorf((piece->low[1] - ADRIFT_EDGE_M - low[1]) * cells_per[1]);
+		const int32_t last_x = (int32_t)floorf((piece->high[0] + ADRIFT_EDGE_M - low[0]) * cells_per[0]);
+		const int32_t last_y = (int32_t)floorf((piece->high[1] + ADRIFT_EDGE_M - low[1]) * cells_per[1]);
+		bool at_edge = first_x < 0 || first_y < 0 || last_x >= ADRIFT_COVER || last_y >= ADRIFT_COVER;
+		for (int32_t cell_y = first_y; cell_y <= last_y && !at_edge; cell_y++) {
+			for (int32_t cell_x = first_x; cell_x <= last_x && !at_edge; cell_x++)
+				at_edge = work->cover[cell_y * ADRIFT_COVER + cell_x] == 0;
+		}
+		if (at_edge) {
+			found->at_edge++;
+		} else if ((float)piece->green >= ADRIFT_GREEN_SHARE * (float)piece->vertices) {
+			found->green++;
+		} else if (asked < ADRIFT_ASKED_MOST) {
+			piece->state = ADRIFT_ASKED;
+			piece->asked = asked;
+			// A piece of greater area has its points further apart, and is taken to touch from further off.
+			piece->reach = fmaxf(ADRIFT_TOUCH_M, 0.8f * sqrtf(piece->area / (float)ADRIFT_POINTS));
+			piece->carry = 0.999f;
+			work->asked_piece[asked++] = i;
+		}
+	}
+	if (asked == 0)
+		return true;
+
+	// Each of those is known by points spread over its triangles, a triangle of more area having more.
+	float *const points = malloc((size_t)asked * ADRIFT_POINTS * 3 * sizeof points[0]);
+	work->points = points;
+	if (!points)
+		return false;
+	for (uint32_t p = 0; p < part_count; p++) {
+		for (uint32_t i = 0; i + 2 < parts[p].index_count; i += 3) {
+			const float *corners[3];
+			if (!adrift_corners(&parts[p], first[p], i, at, corners))
+				continue;
+			AdriftPiece *const piece = &pieces[piece_of[first[p] + parts[p].indices[i]]];
+			if (piece->state != ADRIFT_ASKED)
+				continue;
+			piece->carry += piece->area > 0.0f ?
+				adrift_area(corners[0], corners[1], corners[2]) / piece->area * (float)ADRIFT_POINTS : 1.0f;
+			for (; piece->carry >= 1.0f && piece->points < ADRIFT_POINTS; piece->carry -= 1.0f, piece->points++) {
+				// A point after another lands far from it on the triangle, by two numbers with no common measure.
+				float s = (float)piece->points * 0.7548777f;
+				float t = (float)piece->points * 0.5698403f;
+				s -= floorf(s);
+				t -= floorf(t);
+				if (s + t > 1.0f) {
+					s = 1.0f - s;
+					t = 1.0f - t;
+				}
+				float *const point = points + ((size_t)piece->asked * ADRIFT_POINTS + piece->points) * 3;
+				for (uint32_t k = 0; k < 3; k++)
+					point[k] = corners[0][k] + (corners[1][k] - corners[0][k]) * s + (corners[2][k] - corners[0][k]) * t;
+			}
+		}
+	}
+	// And is found by the bins its box reaches into, with how near it touches.
+	const float bins_per[2] = { (float)ADRIFT_BINS / (high[0] - low[0]), (float)ADRIFT_BINS / (high[1] - low[1]) };
+	for (uint32_t n = 0; n < asked; n++) {
+		const AdriftPiece *const piece = &pieces[work->asked_piece[n]];
+		const int32_t last_x = adrift_bin(piece->high[0] + piece->reach, low[0], bins_per[0]);
+		const int32_t last_y = adrift_bin(piece->high[1] + piece->reach, low[1], bins_per[1]);
+		for (int32_t y = adrift_bin(piece->low[1] - piece->reach, low[1], bins_per[1]); y <= last_y; y++) {
+			for (int32_t x = adrift_bin(piece->low[0] - piece->reach, low[0], bins_per[0]); x <= last_x; x++)
+				work->bins[y * ADRIFT_BINS + x][n / 64] |= (uint64_t)1 << (n % 64);
+		}
+	}
+
+	// A piece that comes near a triangle of what is kept is kept, and the next round's pieces are held
+	// against it in turn.
+	uint32_t left = asked;
+	for (uint32_t turn = 0; turn < ADRIFT_ROUNDS && left > 0; turn++) {
+		bool any = false;
+		for (uint32_t p = 0; p < part_count; p++) {
+			for (uint32_t i = 0; i + 2 < parts[p].index_count && left > 0; i += 3) {
+				const float *corners[3];
+				if (!adrift_corners(&parts[p], first[p], i, at, corners) ||
+					pieces[piece_of[first[p] + parts[p].indices[i]]].state != ADRIFT_HOLDS)
+					continue;
+				float least[3];
+				float most[3];
+				for (uint32_t k = 0; k < 3; k++) {
+					least[k] = fminf(fminf(corners[0][k], corners[1][k]), corners[2][k]);
+					most[k] = fmaxf(fmaxf(corners[0][k], corners[1][k]), corners[2][k]);
+				}
+				uint64_t near[ADRIFT_WORDS] = { 0 };
+				const int32_t last_x = adrift_bin(most[0], low[0], bins_per[0]);
+				const int32_t last_y = adrift_bin(most[1], low[1], bins_per[1]);
+				for (int32_t y = adrift_bin(least[1], low[1], bins_per[1]); y <= last_y; y++) {
+					for (int32_t x = adrift_bin(least[0], low[0], bins_per[0]); x <= last_x; x++) {
+						for (uint32_t word = 0; word < ADRIFT_WORDS; word++)
+							near[word] |= work->bins[y * ADRIFT_BINS + x][word];
+					}
+				}
+				for (uint32_t n = 0; n < asked; n++) {
+					// Most triangles have no piece near them, and are done with at a glance.
+					if (near[n / 64] == 0) {
+						n |= 63;
+						continue;
+					}
+					AdriftPiece *const piece = &pieces[work->asked_piece[n]];
+					if ((near[n / 64] & ((uint64_t)1 << (n % 64))) == 0 || piece->state != ADRIFT_ASKED)
+						continue;
+					bool apart = false;
+					for (uint32_t k = 0; k < 3; k++)
+						apart = apart || least[k] > piece->high[k] + piece->reach ||
+							most[k] < piece->low[k] - piece->reach;
+					if (apart)
+						continue;
+					const float *point = points + (size_t)piece->asked * ADRIFT_POINTS * 3;
+					for (uint32_t m = 0; m < piece->points; m++, point += 3) {
+						if (adrift_away_squared(point, corners[0], corners[1], corners[2]) > piece->reach * piece->reach)
+							continue;
+						piece->state = ADRIFT_FRESH;
+						found->touching++;
+						left--;
+						any = true;
+						break;
+					}
+				}
+			}
+		}
+		for (uint32_t i = 0; i < piece_count; i++)
+			pieces[i].state = pieces[i].state == ADRIFT_HOLDS ? ADRIFT_HELD
+				: pieces[i].state == ADRIFT_FRESH ? ADRIFT_HOLDS : pieces[i].state;
+		if (!any)
+			break;
+	}
+
+	// What is still asked after is adrift, and its triangles go, but for a part's that would have none left.
+	uint32_t gone[EARTH_PARTS_MAX] = { 0 };
+	uint32_t gone_all = 0;
+	uint32_t triangles = 0;
+	for (uint32_t i = 0; i < piece_count; i++)
+		found->adrift += pieces[i].state == ADRIFT_ASKED;
+	for (uint32_t p = 0; p < part_count && found->adrift > 0; p++) {
+		const EarthAdriftPart *const part = &parts[p];
+		for (uint32_t i = 0; i + 2 < part->index_count; i += 3)
+			gone[p] += part->indices[i] < part->vertex_count &&
+				pieces[piece_of[first[p] + part->indices[i]]].state == ADRIFT_ASKED;
+		gone[p] = gone[p] == part->index_count / 3 ? 0 : gone[p];
+		gone_all += gone[p];
+		triangles += part->index_count / 3;
+	}
+	// A mesh that would lose more than this share of itself isn't what this takes a mesh for, ground in
+	// one piece with a few loose ends, and is left whole.
+	if (gone_all * ADRIFT_SHARE_MOST > triangles) {
+		found->spared = true;
+		found->adrift = 0;
+		return true;
+	}
+	for (uint32_t p = 0; p < part_count; p++) {
+		EarthAdriftPart *const part = &parts[p];
+		if (gone[p] == 0)
+			continue;
+		uint32_t kept = 0;
+		for (uint32_t i = 0; i + 2 < part->index_count; i += 3) {
+			if (part->indices[i] < part->vertex_count &&
+				pieces[piece_of[first[p] + part->indices[i]]].state == ADRIFT_ASKED)
+				continue;
+			part->indices[kept] = part->indices[i];
+			part->indices[kept + 1] = part->indices[i + 1];
+			part->indices[kept + 2] = part->indices[i + 2];
+			kept += 3;
+		}
+		part->index_count = kept;
+		found->triangles += gone[p];
+	}
+	return true;
+}
+
+bool earth_adrift(const double origin[3], EarthAdriftPart *parts, uint32_t part_count, EarthAdrift *found)
+{
+	memset(found, 0, sizeof *found);
+	const double radius = sqrt(origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2]);
+	if (part_count == 0 || part_count > EARTH_PARTS_MAX || radius <= 0.0)
+		return false;
+	uint32_t first[EARTH_PARTS_MAX] = { 0 };
+	uint32_t vertex_count = 0;
+	uint32_t index_count = 0;
+	for (uint32_t p = 0; p < part_count; p++) {
+		first[p] = vertex_count;
+		vertex_count += parts[p].vertex_count;
+		index_count += parts[p].index_count;
+	}
+	if (vertex_count == 0 || vertex_count > ADRIFT_VERTICES_MOST || index_count < 6)
+		return false;
+	AdriftWork *const work = calloc(1, sizeof *work);
+	if (!work)
+		return false;
+	work->slots = 64;
+	while (work->slots < vertex_count * 2)
+		work->slots *= 2;
+	work->at = malloc((size_t)vertex_count * 3 * sizeof work->at[0]);
+	work->parent = malloc((size_t)vertex_count * sizeof work->parent[0]);
+	work->piece_of = malloc((size_t)vertex_count * sizeof work->piece_of[0]);
+	work->table = calloc(work->slots, sizeof work->table[0]);
+	const bool looked = work->at && work->parent && work->piece_of && work->table &&
+		adrift_look(work, origin, radius, parts, part_count, first, vertex_count, found);
+	free(work->points);
+	free(work->pieces);
+	free(work->table);
+	free(work->piece_of);
+	free(work->parent);
+	free(work->at);
+	free(work);
+	return looked;
+}

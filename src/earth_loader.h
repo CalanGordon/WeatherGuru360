@@ -78,6 +78,11 @@ typedef struct {
 	uint32_t leaves;
 	// What of it stands on the ground as a low lump, and the ground's grey (earth_lumps).
 	EarthLumps lumps;
+	// What of it hung in the air and was left out, whether it was looked at for that, and how long the
+	// looking took, seconds (earth_adrift).
+	EarthAdrift adrift;
+	bool adrift_looked;
+	float adrift_s;
 	// How many triangles its crowns have, which the leaves are drawn of.
 	uint32_t crown_triangles;
 	// Whose the mesh says its pictures are.

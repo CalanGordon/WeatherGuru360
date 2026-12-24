@@ -1775,6 +1775,14 @@ static void map_update(App *app, float seconds, bool checking)
 				"vertices; the roads were known to %u meshes a frame at the most, in %u frames, with %u vertices "
 				"that may go down onto a road", (unsigned)earth->lump_meshes, (unsigned)earth->lump_vertices,
 				(unsigned)earth->road_meshes_most, (unsigned)earth->road_frames, (unsigned)earth->road_lumps_most);
+			app_log("earth: %u pieces that hung in the air touching nothing, %u triangles, were left out of %u of the "
+				"%u meshes looked at; %u small pieces were kept as they touch something, %u at a mesh's edge and "
+				"%u green; %u meshes would have lost over a tenth of themselves and were left whole; the looking "
+				"took %.1f ms a mesh", (unsigned)earth->adrift_pieces,
+				(unsigned)earth->adrift_triangles, (unsigned)earth->adrift_meshes, (unsigned)earth->adrift_looked,
+				(unsigned)earth->adrift_touching, (unsigned)earth->adrift_at_edge, (unsigned)earth->adrift_green,
+				(unsigned)earth->adrift_spared,
+				earth->adrift_looked > 0 ? (double)earth->adrift_s * 1000.0 / (double)earth->adrift_looked : 0.0);
 			app_check("earth: the meshes about the car were drawn with its roads known (a place with no road has "
 				"none)", earth->road_frames > 0);
 		}

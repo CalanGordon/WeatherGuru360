@@ -40,6 +40,10 @@ plain tarmac is smoothed and its lines and kerbs made sharper. Where the roads a
 OpenStreetMap, and the mesh stays Google's, every vertex of it. A car that is only a flat picture on the
 road stays, and so does one under a tree or against a wall.
 
+Small pieces of the mesh that **hang in the air** and touch nothing, what was left of a wire or a
+lamp's arm when the photographs were made into a mesh, aren't drawn. One that stands on the ground or
+touches a wall stays, and so does anything green, as a tree's crown is.
+
 **Leaves** lie on the roads about the car, more of them along the kerbs. They rise as the car goes over
 and past them, are carried along in its wake, flutter down and settle again where they land.
 

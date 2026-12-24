@@ -436,6 +436,20 @@ static bool make_parts(const uint8_t *bytes, size_t size_bytes, EarthLoaded *loa
 	loaded->reach = span.reach;
 	loaded->mean_radius = (float)(span.radius_sum / span.count);
 	loaded->highest = span.highest;
+	// What of a mesh of a street or a few hangs in the air and touches nothing is left out, before anything
+	// is made of the mesh.
+	if (loaded->reach < GRID_REACH_MOST) {
+		EarthAdriftPart adrift[EARTH_PARTS_MAX];
+		for (uint32_t i = 0; i < loaded->part_count; i++)
+			adrift[i] = (EarthAdriftPart){ loaded->parts[i].vertices, loaded->parts[i].vertex_count,
+				loaded->parts[i].indices, loaded->parts[i].index_count, leafy[i] };
+		const double start = seconds_now();
+		loaded->adrift_looked = earth_adrift(loaded->origin, adrift, loaded->part_count, &loaded->adrift);
+		loaded->adrift_s = (float)(seconds_now() - start);
+		for (uint32_t i = 0; i < loaded->part_count && loaded->adrift_looked; i++)
+			loaded->parts[i].index_count = adrift[i].index_count;
+		loaded->triangles -= loaded->adrift_looked ? loaded->adrift.triangles : 0;
+	}
 	// A mesh of a street or a few has its heights kept as a grid, for the camera and the car to stand on.
 	if (loaded->reach < GRID_REACH_MOST) {
 		EarthGridPart parts[EARTH_PARTS_MAX];

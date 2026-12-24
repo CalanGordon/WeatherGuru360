@@ -293,7 +293,7 @@ bool earth_grid_height(const EarthGrid *grid, const double direction[3], float *
 
 // Trees. Google's meshes have their trees in them as lumps with a photograph of leaves on them. The app
 // leaves them where and as they are, and only draws them more as trees: what of a mesh stands over the
-// ground about it and is green sways a little in earth.vert and has a leaf's dapple in earth.frag. Nothing
+// ground about it and is green sways a little in earth.vert and has a leaf's dapple in earth.frag. No tree
 // is taken out of the tiles, kept or put in their place: Google's terms allow no object of one's own made
 // from the tiles. How much a vertex is of a crown is a level, 0 to EARTH_LEAF_LEVELS, kept in the whole
 // twos of its first picture coordinate, which earth.vert takes off again.
@@ -368,6 +368,47 @@ typedef struct {
 // first. With no grid, or one whose cells are over 2.6 m, every level is 0.
 void earth_lumps(const EarthGrid *grid, const double origin[3], const EarthFoliagePart *parts,
 	uint32_t part_count, EarthLumps *lumps);
+
+// Pieces adrift. A photographed mesh has, beside the ground and what stands on it, small pieces that hang
+// in the air and touch nothing: what was left of a wire, a lamp's arm or a sign when the photographs were
+// made into a mesh, and from a car they are grey shards over the street. Such a piece isn't drawn. It is a
+// matter of which of the mesh's triangles share corners, not of what anything is: nothing is told apart to
+// be listed, kept or used, and what is drawn is Google's mesh as it came, less its loose ends.
+typedef struct {
+	// The part as the GPU takes it: vertices of EARTH_VERTEX_FLOATS floats, from the mesh's middle.
+	const float *vertices;
+	uint32_t vertex_count;
+	// Its triangles, and how many indices: fewer once earth_adrift is done, those kept in the order they had.
+	uint16_t *indices;
+	uint32_t index_count;
+	// How leafy the part's picture is at each vertex, 0 to 255 (earth_leafy), or NULL.
+	const uint8_t *leafy;
+} EarthAdriftPart;
+typedef struct {
+	// The mesh's pieces, each the triangles that share corners one with another, and those of them that
+	// are small.
+	uint32_t pieces;
+	uint32_t small;
+	// Of the small: those kept as they are at the edge of what the mesh covers, as they are green, and as
+	// they touch something that is kept; and those left out, with how many triangles they were.
+	uint32_t at_edge;
+	uint32_t green;
+	uint32_t touching;
+	uint32_t adrift;
+	uint32_t triangles;
+	// More of the mesh would have gone than a mesh has loose ends, so none of it did.
+	bool spared;
+} EarthAdrift;
+// Takes the pieces that are adrift out of a mesh's triangles. A piece is all the triangles that share
+// corners, a vertex the mesh has twice counted as one, as it has one again wherever its picture has a seam.
+// One is adrift that is no more than 14 m long, wide or high and isn't the mesh's greatest; comes nowhere
+// within 30 cm of a piece that is kept, the ground, a wall, or another that itself touches one; is over
+// nothing but the mesh, 2 m in from the edge of what it covers, as the next mesh may have what it hangs
+// from; and isn't green, as a tree's crown with no trunk under it is still a tree. A part that would have
+// no triangle left keeps them all, and a mesh that would lose more than a tenth of its triangles keeps
+// them all too, as it then isn't ground in one piece with a few loose ends. False if nothing was looked
+// at, for want of memory or of a mesh.
+bool earth_adrift(const double origin[3], EarthAdriftPart *parts, uint32_t part_count, EarthAdrift *found);
 
 // The latitude a map means, from the one the app's sphere has a place at: the stretch along the poles' axis moves
 // each place by up to a tenth of a degree.

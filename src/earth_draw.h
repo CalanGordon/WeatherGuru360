@@ -179,6 +179,18 @@ typedef struct {
 	// The meshes taken that have a lump on their ground, and the vertices of those; and of the meshes
 	// drawn with the road known (earth_road.vert): how many the last frame drew, the most a frame has,
 	// the frames that drew any, and the most vertices that went down onto a road in a frame's meshes.
+	// The meshes looked at for pieces that hang in the air (earth_adrift), those with any, the pieces and
+	// triangles left out, the small pieces kept as they touch something, are at a mesh's edge or are green,
+	// and how long all the looking took, seconds.
+	uint32_t adrift_looked;
+	uint32_t adrift_meshes;
+	uint32_t adrift_pieces;
+	uint32_t adrift_triangles;
+	uint32_t adrift_touching;
+	uint32_t adrift_at_edge;
+	uint32_t adrift_green;
+	uint32_t adrift_spared;
+	float adrift_s;
 	uint32_t lump_meshes;
 	uint32_t lump_vertices;
 	uint32_t road_meshes;

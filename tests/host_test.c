@@ -2545,6 +2545,190 @@ static void check_earth_lumps(void)
 	free(vertices);
 }
 
+// A mesh for the check of what hangs in the air: level ground 40 m a side in two parts that meet down its
+// middle, in vertices a tenth of a millimetre apart, and over it pieces that share no corner with it or with
+// one another: a shard 6 m up and one that touches only that; a post that stands 5 cm over the ground, in
+// two triangles, and a sign that touches only the post; an arm within a metre of the mesh's edge; a green
+// crown with no trunk; a sheet 16 m long; a shard half a metre over the ground and one 20 cm over it; and
+// in a part of its own, a shard 7 m up.
+enum { ADRIFT_SIDE = 21, ADRIFT_HALF = 11, ADRIFT_GROUND_INDICES = (ADRIFT_SIDE - 1) * (ADRIFT_HALF - 1) * 6 };
+typedef struct {
+	float vertices[3][300 * EARTH_VERTEX_FLOATS];
+	uint16_t indices[3][1300];
+	uint8_t leafy[3][300];
+	uint32_t counts[3];
+	uint32_t index_counts[3];
+	uint16_t wire;
+	uint16_t second;
+	uint16_t post;
+	uint16_t sign;
+	uint16_t arm;
+	uint16_t crown;
+	uint16_t sheet;
+	uint16_t low;
+	uint16_t lower;
+} AdriftMesh;
+
+static uint16_t adrift_vertex(AdriftMesh *mesh, uint32_t part, float east, float north, float up)
+{
+	float *const vertex = mesh->vertices[part] + (size_t)mesh->counts[part] * EARTH_VERTEX_FLOATS;
+	vertex[0] = (float)(east / EARTH_RADIUS_M);
+	vertex[1] = (float)(north / EARTH_RADIUS_M);
+	vertex[2] = (float)(up / EARTH_RADIUS_M);
+	vertex[3] = 0.5f;
+	vertex[4] = 0.5f;
+	return (uint16_t)mesh->counts[part]++;
+}
+
+// A triangle of its own, by its corners' metres east, north and up: its first vertex.
+static uint16_t adrift_shard(AdriftMesh *mesh, uint32_t part, const float corners[9])
+{
+	const uint16_t first = (uint16_t)mesh->counts[part];
+	for (uint32_t k = 0; k < 3; k++)
+		mesh->indices[part][mesh->index_counts[part]++] =
+			adrift_vertex(mesh, part, corners[k * 3], corners[k * 3 + 1], corners[k * 3 + 2]);
+	return first;
+}
+
+static void adrift_ground(AdriftMesh *mesh, uint32_t part, uint32_t first_column, float shift_m)
+{
+	for (uint32_t row = 0; row < ADRIFT_SIDE; row++) {
+		for (uint32_t column = 0; column < ADRIFT_HALF; column++)
+			(void)adrift_vertex(mesh, part, -20.0f + 2.0f * (float)(first_column + column) +
+				(column == 0 ? shift_m : 0.0f), -20.0f + 2.0f * (float)row, 0.0f);
+	}
+	for (uint32_t row = 0; row + 1 < ADRIFT_SIDE; row++) {
+		for (uint32_t column = 0; column + 1 < ADRIFT_HALF; column++) {
+			const uint32_t corner = row * ADRIFT_HALF + column;
+			uint16_t *const six = mesh->indices[part] + mesh->index_counts[part];
+			six[0] = (uint16_t)corner;
+			six[1] = (uint16_t)(corner + 1);
+			six[2] = (uint16_t)(corner + ADRIFT_HALF);
+			six[3] = (uint16_t)(corner + 1);
+			six[4] = (uint16_t)(corner + ADRIFT_HALF + 1);
+			six[5] = (uint16_t)(corner + ADRIFT_HALF);
+			mesh->index_counts[part] += 6;
+		}
+	}
+}
+
+static void adrift_mesh(AdriftMesh *mesh)
+{
+	static const float wire[9] = { 5.0f, 0.0f, 6.0f, 6.5f, 0.0f, 6.2f, 5.5f, 1.0f, 7.5f };
+	static const float second[9] = { 6.6f, 0.0f, 6.2f, 8.0f, 0.2f, 6.5f, 7.0f, 1.0f, 7.0f };
+	static const float post[9] = { -8.0f, 5.0f, 0.05f, -7.6f, 5.0f, 0.05f, -7.8f, 5.0f, 5.0f };
+	static const float sign[9] = { -7.8f, 5.1f, 4.8f, -6.0f, 5.1f, 4.5f, -7.0f, 5.1f, 3.6f };
+	static const float arm[9] = { 19.2f, -10.0f, 6.0f, 19.9f, -10.0f, 6.0f, 19.5f, -9.0f, 6.5f };
+	static const float crown[9] = { 10.0f, 10.0f, 5.0f, 12.0f, 10.0f, 5.0f, 11.0f, 12.0f, 6.5f };
+	static const float sheet[9] = { -18.0f, -15.0f, 9.0f, -2.0f, -15.0f, 9.0f, -10.0f, -13.0f, 9.5f };
+	static const float low[9] = { 0.0f, -8.0f, 0.5f, 1.0f, -8.0f, 0.5f, 0.5f, -7.0f, 1.5f };
+	static const float lower[9] = { 4.0f, -8.0f, 0.2f, 5.0f, -8.0f, 0.2f, 4.5f, -7.0f, 1.2f };
+	static const float alone[9] = { -5.0f, -5.0f, 7.0f, -4.0f, -5.0f, 7.0f, -4.5f, -4.0f, 7.8f };
+	memset(mesh, 0, sizeof *mesh);
+	adrift_ground(mesh, 0, 0, 0.0f);
+	adrift_ground(mesh, 1, ADRIFT_HALF - 1, 0.0001f);
+	mesh->wire = adrift_shard(mesh, 1, wire);
+	mesh->second = adrift_shard(mesh, 1, second);
+	mesh->post = adrift_shard(mesh, 1, post);
+	const uint16_t post_top = adrift_vertex(mesh, 1, -7.4f, 5.0f, 5.0f);
+	mesh->indices[1][mesh->index_counts[1]++] = (uint16_t)(mesh->post + 1);
+	mesh->indices[1][mesh->index_counts[1]++] = post_top;
+	mesh->indices[1][mesh->index_counts[1]++] = (uint16_t)(mesh->post + 2);
+	mesh->sign = adrift_shard(mesh, 1, sign);
+	mesh->arm = adrift_shard(mesh, 1, arm);
+	mesh->crown = adrift_shard(mesh, 1, crown);
+	for (uint32_t k = 0; k < 3; k++)
+		mesh->leafy[1][mesh->crown + k] = 200;
+	mesh->sheet = adrift_shard(mesh, 1, sheet);
+	mesh->low = adrift_shard(mesh, 1, low);
+	mesh->lower = adrift_shard(mesh, 1, lower);
+	(void)adrift_shard(mesh, 2, alone);
+}
+
+static uint32_t adrift_uses(const EarthAdriftPart *part, uint16_t vertex)
+{
+	uint32_t uses = 0;
+	for (uint32_t i = 0; i < part->index_count; i++)
+		uses += part->indices[i] == vertex;
+	return uses;
+}
+
+static void check_earth_adrift(void)
+{
+	const double origin[3] = { 0.0, 0.0, 1.0 };
+	AdriftMesh *const mesh = malloc(sizeof *mesh);
+	if (!mesh) {
+		check("earth: there is memory for a mesh with pieces adrift", false);
+		return;
+	}
+	adrift_mesh(mesh);
+	EarthAdriftPart parts[3];
+	for (uint32_t p = 0; p < 3; p++)
+		parts[p] = (EarthAdriftPart){ mesh->vertices[p], mesh->counts[p], mesh->indices[p], mesh->index_counts[p],
+			mesh->leafy[p] };
+	EarthAdrift found;
+	const bool looked = earth_adrift(origin, parts, 3, &found);
+	app_log("earth: the check of what is adrift: %u pieces, %u of them small; %u kept at the edge, %u green, %u "
+		"as they touch; %u adrift, %u triangles of them gone; the parts have %u, %u and %u indices left of %u, "
+		"%u and %u", (unsigned)found.pieces, (unsigned)found.small, (unsigned)found.at_edge, (unsigned)found.green,
+		(unsigned)found.touching, (unsigned)found.adrift, (unsigned)found.triangles, (unsigned)parts[0].index_count,
+		(unsigned)parts[1].index_count, (unsigned)parts[2].index_count, (unsigned)mesh->index_counts[0],
+		(unsigned)mesh->index_counts[1], (unsigned)mesh->index_counts[2]);
+	check("earth: a mesh's pieces are counted, two halves of its ground one piece where they meet in vertices a "
+		"hair apart", looked && found.pieces == 11 && found.small == 9);
+	check("earth: a shard that hangs over the road is left out, and one that touches only it, and one half a "
+		"metre over the ground", found.adrift == 4 && found.triangles == 3 &&
+		parts[1].index_count == mesh->index_counts[1] - 9 && adrift_uses(&parts[1], mesh->wire) == 0 &&
+		adrift_uses(&parts[1], mesh->second) == 0 && adrift_uses(&parts[1], mesh->low) == 0);
+	check("earth: a post that stands on the ground is kept, though no corner of it is the ground's, and the sign "
+		"that only it holds up, and a shard 20 cm over the ground", found.touching == 3 &&
+		adrift_uses(&parts[1], mesh->post) == 1 && adrift_uses(&parts[1], (uint16_t)(mesh->post + 1)) == 2 &&
+		adrift_uses(&parts[1], mesh->sign) == 1 && adrift_uses(&parts[1], mesh->lower) == 1);
+	check("earth: a piece at the mesh's edge is kept, as the next mesh may hold it up, and a green one, which is "
+		"a tree's, and a sheet 16 m long, which is no shard", found.at_edge == 1 && found.green == 1 &&
+		adrift_uses(&parts[1], mesh->arm) == 1 && adrift_uses(&parts[1], mesh->crown) == 1 &&
+		adrift_uses(&parts[1], mesh->sheet) == 1);
+	check("earth: the triangles that are kept are in the order they had, the ground's untouched",
+		parts[0].index_count == ADRIFT_GROUND_INDICES && parts[1].indices[ADRIFT_GROUND_INDICES - 1] ==
+		(ADRIFT_SIDE - 2) * ADRIFT_HALF + ADRIFT_HALF - 2 + ADRIFT_HALF &&
+		parts[1].indices[ADRIFT_GROUND_INDICES] == mesh->post &&
+		parts[1].indices[ADRIFT_GROUND_INDICES + 6] == mesh->sign &&
+		parts[1].indices[parts[1].index_count - 3] == mesh->lower);
+	check("earth: a part that is nothing but a piece adrift keeps it, as a part with no triangle is none",
+		parts[2].index_count == 3);
+
+	// With no word of what is green, the crown is a shard as the others are.
+	adrift_mesh(mesh);
+	for (uint32_t p = 0; p < 3; p++)
+		parts[p] = (EarthAdriftPart){ mesh->vertices[p], mesh->counts[p], mesh->indices[p], mesh->index_counts[p],
+			NULL };
+	const bool plain = earth_adrift(origin, parts, 3, &found);
+	check("earth: with nothing known of its picture, a crown that hangs in the air goes as a shard does",
+		plain && found.green == 0 && found.adrift == 5 && found.triangles == 4 &&
+		adrift_uses(&parts[1], mesh->crown) == 0);
+	// And ground with nothing over it is left as it came.
+	adrift_mesh(mesh);
+	parts[0] = (EarthAdriftPart){ mesh->vertices[0], mesh->counts[0], mesh->indices[0], mesh->index_counts[0], NULL };
+	const bool whole = earth_adrift(origin, parts, 1, &found);
+	check("earth: a mesh that is all one piece has nothing taken out of it", whole && found.pieces == 1 &&
+		found.small == 0 && found.adrift == 0 && parts[0].index_count == ADRIFT_GROUND_INDICES);
+	// A mesh a third of which hangs in the air isn't one this knows what to make of.
+	static float few[7 * EARTH_VERTEX_FLOATS];
+	static const float few_at[7][3] = { { -10.0f, -10.0f, 0.0f }, { 10.0f, -10.0f, 0.0f }, { 10.0f, 10.0f, 0.0f },
+		{ -10.0f, 10.0f, 0.0f }, { 0.0f, 0.0f, 5.0f }, { 1.0f, 0.0f, 5.0f }, { 0.0f, 1.0f, 5.5f } };
+	uint16_t few_indices[9] = { 0, 1, 2, 0, 2, 3, 4, 5, 6 };
+	for (uint32_t i = 0; i < 7; i++) {
+		for (uint32_t k = 0; k < 3; k++)
+			few[(size_t)i * EARTH_VERTEX_FLOATS + k] = (float)(few_at[i][k] / EARTH_RADIUS_M);
+	}
+	parts[0] = (EarthAdriftPart){ few, 7, few_indices, 9, NULL };
+	const bool spared = earth_adrift(origin, parts, 1, &found);
+	check("earth: a mesh that would lose more than a tenth of its triangles keeps them all", spared && found.spared &&
+		found.pieces == 2 && found.small == 1 && found.adrift == 0 && found.triangles == 0 &&
+		parts[0].index_count == 9 && few_indices[6] == 4);
+	free(mesh);
+}
+
 // The tiles the little map's ground is drawn of, from straight above.
 static void check_earth_map(void)
 {
@@ -5259,6 +5443,7 @@ int main(void)
 	check_earth_map();
 	check_earth_foliage();
 	check_earth_lumps();
+	check_earth_adrift();
 	check_earth_prune();
 	check_earth_mesh();
 	check_dxt();
