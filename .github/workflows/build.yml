@@ -40,6 +40,16 @@ env:
   # The car the app has built in, which tools/car.c makes of Khronos's sample model "Car Concept": one commit
   # of github.com/KhronosGroup/glTF-Sample-Assets.
   CAR_MODEL_SHA: 7d4ba189827916452eeadc82d4b712dbc6280a6f
+  # FFmpeg's H.264 decoder, for the traffic cameras' video: one release of github.com/FFmpeg/FFmpeg, by its tag
+  # and the commit the tag names, which is what is fetched. deps/ffmpeg.sh builds it, for the console and for
+  # this machine, which tests it.
+  FFMPEG_TAG: n9.1
+  FFMPEG_SHA: 74e4393595cf2b5857f0da925c4e0dd74ea306e5
+  # Whether the console's FFmpeg has its AltiVec code, enable or disable. It builds, and nobody has decoded a
+  # picture with it on the console yet: it holds instructions libxenon's compiler has as ones the console's
+  # CPU lacks, in the functions the step "Say how FFmpeg was built" lists, which decoding a picture comes to.
+  # disable builds the decoder as plain C.
+  FFMPEG_ALTIVEC: enable
 
 jobs:
   build:
@@ -107,12 +117,16 @@ jobs:
         env:
           XSDK_SHA: ${{ steps.toolchain.outputs.xsdk }}
           DEPS_HASH: ${{ hashFiles('deps/CMakeLists.txt') }}
+          VIDEO_HASH: ${{ hashFiles('deps/ffmpeg.sh') }}
         run: |
           set -euo pipefail
           # glslang runs here, so its copy is good only for this runner image; the libraries are for the console, and
           # good only for the xsdk they were built against.
           echo "glslang=glslang-$GLSLANG_SHA-${ImageOS:-linux}-$(uname -m)" >> "$GITHUB_OUTPUT"
           echo "deps=deps-$MBEDTLS_SHA-$CURL_SHA-xsdk-$XSDK_SHA-$DEPS_HASH" >> "$GITHUB_OUTPUT"
+          # FFmpeg twice over, for the console and for this machine: good for one way of configuring it.
+          echo "video=video-$FFMPEG_SHA-$FFMPEG_ALTIVEC-xsdk-$XSDK_SHA-${ImageOS:-linux}-$(uname -m)-$VIDEO_HASH" \
+            >> "$GITHUB_OUTPUT"
 
       - name: Look for glslang in the cache
         id: glslang
@@ -197,6 +211,53 @@ jobs:
         with:
           path: /opt/xsdk/cache/deps
           key: ${{ steps.caches.outputs.deps }}
+
+      - name: Look for FFmpeg in the cache
+        id: video
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            /opt/xsdk/cache/video
+            /opt/xsdk/cache/video-host
+          key: ${{ steps.caches.outputs.video }}
+
+      - name: Build FFmpeg
+        if: steps.video.outputs.cache-hit != 'true'
+        run: |
+          # FFmpeg's H.264 decoder and nothing else of it, as static libraries under the LGPL (deps/ffmpeg.sh):
+          # for the console, which the app links, and for this machine, which tests/video_test.c runs on.
+          set -euo pipefail
+          src="$RUNNER_TEMP/ffmpeg"
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/FFmpeg/FFmpeg.git "$FFMPEG_SHA"
+          git -C "$src" checkout -q FETCH_HEAD
+          sh deps/ffmpeg.sh host "$src" "$RUNNER_TEMP/ffmpeg-host" "$XSDK_HOME/cache/video-host"
+          sh deps/ffmpeg.sh console "$src" "$RUNNER_TEMP/ffmpeg-console" "$XSDK_HOME/cache/video" "$FFMPEG_ALTIVEC"
+
+      - name: Keep FFmpeg in the cache
+        if: steps.video.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            /opt/xsdk/cache/video
+            /opt/xsdk/cache/video-host
+          key: ${{ steps.caches.outputs.video }}
+
+      - name: Say how FFmpeg was built
+        run: |
+          # From the cache or fresh, what the console's decoder is: how it was configured, what configure found,
+          # its largest stack frames, and the instructions in it that xsdk's scan of a title names.
+          set -euo pipefail
+          video="$XSDK_HOME/cache/video"
+          echo "FFmpeg $FFMPEG_TAG, commit $FFMPEG_SHA, AltiVec: $FFMPEG_ALTIVEC"
+          head -n 1 "$video/configure.txt"
+          head -n 1 "$XSDK_HOME/cache/video-host/configure.txt"
+          ls -l "$video/lib" "$XSDK_HOME/cache/video-host/lib"
+          grep -E '^#define (HAVE_ALTIVEC|HAVE_BIGENDIAN|HAVE_THREADS|CONFIG_ERROR_RESILIENCE) ' "$video/config.h"
+          echo "The largest stack frames of FFmpeg's code, in bytes:"
+          cat "$video/stack.txt"
+          echo "Instructions xsdk's tools/xenia_scan.py names, and the functions that hold them:"
+          cat "$video/vmx.txt"
 
       - name: Look for Natural Earth's files in the cache
         uses: actions/cache@v6
