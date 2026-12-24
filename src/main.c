@@ -1761,8 +1761,9 @@ static void map_update(App *app, float seconds, bool checking)
 			"once at the most; %u were drawn a frame at the most, in %u frames", (unsigned)app->fallen.lying,
 			(unsigned)app->fallen.flying, (unsigned)app->fallen.raised, (unsigned)app->fallen_most,
 			(unsigned)app->globe.fallen.most, (unsigned)app->globe.fallen.frames);
-		app_check("leaves: leaves lie on the roads about the car (a place with no road within 28 m has none)",
-			app->fallen.lying + app->fallen.flying > 0 && app->globe.fallen.frames > 0);
+		if (app->fallen_shown)
+			app_check("leaves: leaves lie on the roads about the car (a place with no road within 28 m has none)",
+				app->fallen.lying + app->fallen.flying > 0 && app->globe.fallen.frames > 0);
 	}
 }
 

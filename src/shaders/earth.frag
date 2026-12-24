@@ -77,10 +77,10 @@ void main()
 	float soft_light = dot(soft, vec3(0.30, 0.50, 0.20));
 	float paint = max(max(soft.r, soft.g), soft.b) - min(min(soft.r, soft.g), soft.b);
 	float warm = clamp((soft.g - soft.b) * 8.0, 0.0, 1.0);
-	float patch = clamp(max(v_road.y * 12.0, (paint - 0.25) * 6.0 * (1.0 - warm)), 0.0, 1.0) * road;
+	float repaint = clamp(max(v_road.y * 12.0, (paint - 0.25) * 6.0 * (1.0 - warm)), 0.0, 1.0) * road;
 	vec3 tarmac = pc.road.rgb * (clamp(soft_light / max(dot(pc.road.rgb, vec3(0.30, 0.50, 0.20)), 0.02),
 		0.8, 1.12) * (1.0 + fine * 0.5));
-	photo = mix(photo, tarmac, patch);
+	photo = mix(photo, tarmac, repaint);
 	float leafy = clamp((photo.g - max(photo.r, photo.b)) * 6.0, 0.0, 1.0);
 	// A tree's crown, which is green and stands over the ground, has more of the grain and is darker, as the
 	// inside of a tree is: its leaves are drawn about it, lighter (leaf.frag).

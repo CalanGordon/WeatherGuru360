@@ -13,8 +13,8 @@ layout(push_constant) uniform Push {
 
 void main()
 {
-	float half = (1.0 - v_leaf.x * v_leaf.x) * (1.0 - 0.3 * v_leaf.x);
-	float inside = half - abs(v_leaf.y);
+	float across = (1.0 - v_leaf.x * v_leaf.x) * (1.0 - 0.3 * v_leaf.x);
+	float inside = across - abs(v_leaf.y);
 	if (inside < 0.0)
 		discard;
 	vec3 shade = mix(vec3(0.56, 0.44, 0.12), vec3(0.36, 0.17, 0.06), clamp(v_leaf.z * 0.25, 0.0, 1.0));
