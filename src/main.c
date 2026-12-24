@@ -2484,9 +2484,9 @@ static void run(App *app)
 			.roads = app->lines_shown,
 			.car = app->car.placed && !checking ? &app->car : NULL,
 			.leaves = app->fallen_shown ? &app->fallen : NULL,
-			.roads = app->car.placed && !app->street_view && !checking && app->map_window.known ?
+			.road_map = app->car.placed && !app->street_view && !checking && app->map_window.known ?
 				&app->map_window : NULL,
-			.roads_number = app->map_number,
+			.road_map_number = app->map_number,
 			.map = app->map_shown ? &app->map_frame : NULL,
 		};
 		if (app->hud && !checking)

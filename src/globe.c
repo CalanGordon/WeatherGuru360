@@ -1434,8 +1434,8 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 			.shadow_height = clouds_shadow_height(&layer),
 			.seconds = frame->seconds,
 			.pixel = 2.0f * camera->tan_half_fov_y / fmaxf(frame->height, 1.0f),
-			.roads = frame->car && frame->car->placed ? frame->roads : NULL,
-			.roads_number = frame->roads_number,
+			.roads = frame->car && frame->car->placed ? frame->road_map : NULL,
+			.roads_number = frame->road_map_number,
 			.roads_within = (float)(EARTH_ROADS_WITHIN_M / EARTH_RADIUS_M),
 		};
 		if (look.roads) {

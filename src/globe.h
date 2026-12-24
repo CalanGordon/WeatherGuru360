@@ -217,8 +217,8 @@ typedef struct {
 	const Leaves *leaves;
 	// The roads about the car, or NULL for none, and the window's number: Google's meshes near the car are
 	// drawn with them known (earth_draw.h, EarthLook).
-	const MinimapWindow *roads;
-	uint32_t roads_number;
+	const MinimapWindow *road_map;
+	uint32_t road_map_number;
 	// Whether the street's photographs are drawn in place of the ground and what stands on it.
 	bool street;
 	// The view Google's tiles are chosen and asked for by, if not the frame's own: on the street's photographs
