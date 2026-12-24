@@ -2283,12 +2283,14 @@ static void draw_cams_text(const App *app)
 static void feed_says(const App *app, char text[TEXT_LINE_MAX])
 {
 	const CamsFeed *const feed = &app->feed;
+	const Cams *const cams = cams_loader_table();
 	if (feed->index != app->feed_cam || (feed->width == 0 && !feed->failed))
-		(void)snprintf(text, TEXT_LINE_MAX, "Asking for its picture...");
+		(void)snprintf(text, TEXT_LINE_MAX, "%s", cams && app->feed_cam >= 0 && cams->list[app->feed_cam].video != 0 ?
+			"Fetching its live video..." : "Asking for its picture...");
 	else if (feed->width == 0)
 		(void)snprintf(text, TEXT_LINE_MAX, "No picture from this camera now");
 	else if (feed->video)
-		(void)snprintf(text, TEXT_LINE_MAX, "Live video");
+		(void)snprintf(text, TEXT_LINE_MAX, "%s", feed->sparse ? "Live video, a picture a second or so" : "Live video");
 	else if (feed->age < 90.0f)
 		(void)snprintf(text, TEXT_LINE_MAX, "Still picture, fetched %.0f s ago", (double)feed->age);
 	else

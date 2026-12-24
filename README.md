@@ -101,7 +101,8 @@ South Wales's roads, floods and waterways first, then Hong Kong's, London's, Fin
 Columbia's, Iowa's and California's. Put the **cross** at the screen's middle on a mark and the camera's
 picture opens at the right, over the buttons' lines, with its name and its owner's; **A** then shows it
 over the whole screen, and **B** goes back. Where a camera's owner
-streams it openly, Iowa's, California's and New South Wales's waterways' along its coast, the
+streams it openly, Iowa's, California's and New South Wales's waterways' along its coast (those at a
+picture a second or so, as their video is 1080p, more than the console decodes in time), the
 picture is **live video**: the stream is fetched piece by piece and decoded on the console, by FFmpeg's
 H.264 decoder, and says "Live video" beside it. Everywhere else, which is most of Australia's, the owner
 publishes a still that is made anew every so often, a quarter of a minute to five, and the app shows

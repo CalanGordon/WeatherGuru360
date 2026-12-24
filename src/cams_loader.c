@@ -47,9 +47,10 @@ enum {
 	VIDEO_HEIGHT_MAX = 1088,
 	// In its corner a picture is shown no wider than this, so a larger one is made into colours at half its size.
 	VIDEO_CORNER_WIDTH = 640,
-	// A picture wider than this has its blocks' edges left unsmoothed (video_quick): New South Wales's waterway
-	// cameras are 1920 by 1080, four pictures a second, and by the 16 ms the console took over one of 480 by
-	// 270 one of theirs is a quarter of a second's work, which is all the time there is.
+	// A video wider than this has only its key frames decoded, their blocks' edges left unsmoothed (video_quick):
+	// New South Wales's waterway cameras are 1920 by 1080, four to eight pictures a second, and by the 16 ms
+	// the console took over a picture of 480 by 270, 32 times GitHub's machine, one of theirs is a third of a
+	// second's work at the least. A key frame comes every second or two.
 	VIDEO_QUICK_OVER = 1280,
 };
 
@@ -221,7 +222,7 @@ static void feed_set(int32_t index, bool waiting, bool failed)
 
 // Publishes a picture of the camera watched, unless the app has turned to another meanwhile. A still isn't laid
 // over a stream that is showing.
-static void feed_picture(int32_t index, const Image *image, bool video)
+static void feed_picture(int32_t index, const Image *image, bool video, bool sparse)
 {
 	pthread_mutex_lock(&lock);
 	const double now = run_seconds();
@@ -237,6 +238,7 @@ static void feed_picture(int32_t index, const Image *image, bool video)
 		feed.waiting = false;
 		feed.failed = false;
 		feed.video = video;
+		feed.sparse = video && sparse;
 		feed.serial++;
 		feed_at = now;
 		if (video) {
@@ -269,7 +271,7 @@ static bool fetch_still(CURL *curl, int32_t index)
 		image = half;
 	}
 	if (had)
-		feed_picture(index, &image, false);
+		feed_picture(index, &image, false, false);
 	else if (failures_logged++ < FAILURES_LOGGED)
 		app_log("cams: a picture wasn't had from %s: status %ld, %u bytes, %s", info->name, answer.http_status,
 			(unsigned)answer.size_bytes, !fetched ? answer.error : is_picture ? "a picture that can't be read" :
@@ -635,9 +637,11 @@ static bool player_unit(void *context, const HlsUnit *unit)
 	player->height = got.height;
 	if (!player->quick && player->showing && got.width > VIDEO_QUICK_OVER) {
 		player->quick = true;
+		player->keys_only = true;
 		video_quick(player->video, true);
-		app_log("cams: a video of %dx%d has its blocks' edges left unsmoothed from here, to be decoded in time",
-			got.width, got.height);
+		video_skip(player->video, 2);
+		app_log("cams: a video of %dx%d is more than the console decodes in time: only its key frames from here, "
+			"their blocks' edges left unsmoothed", got.width, got.height);
 	}
 	// As large as fits the picture the app takes, and in its corner no larger than it is shown there.
 	pthread_mutex_lock(&lock);
@@ -699,7 +703,7 @@ static bool player_unit(void *context, const HlsUnit *unit)
 			"asked for, decoded in %.1f ms", cams_source((CamsSource)table.list[player->index].source)->name,
 			got.width, got.height, (unsigned)image.width, (unsigned)image.height, run_seconds() - asked_at,
 			took * 1000.0);
-	feed_picture(player->index, &image, true);
+	feed_picture(player->index, &image, true, player->keys_only);
 	player->shown++;
 	player->shown_at = run_seconds();
 	return true;

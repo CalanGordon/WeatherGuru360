@@ -469,9 +469,12 @@ meshes. Without the token it is as described above, and both ways are kept worki
   under the sanitizers, on Iowa's and Caltrans's samples, and on one segment of a waterway camera that
   the build fetches as it runs, if one is up (`check_live`, `VIDEO_LIVE`). **New South Wales's waterway
   cameras** are the only live video of Australia here: 23 of them, 21 up when looked at, each a player
-  page of CoastalCOMS's that names a stream of 1920 by 1080, four pictures a second, a key frame every
-  seven, in segments of 9 to 11 s and 2 MB. A picture wider than 1,280 has its blocks' edges left
-  unsmoothed (`video_quick`), a fifth or so of the decoder's work, as it is shown at half its size.
+  page of CoastalCOMS's that names a stream of 1920 by 1080, four to eight pictures a second, a key frame
+  every seven or eight, in segments of 10 s or so and 2 to 6 MB. GitHub's machine takes 15.6 ms over one
+  of their pictures and 11.2 with the blocks' edges left unsmoothed (`video_quick`); the console, 32
+  times slower by its own check, would take a third of a second and more, so of a video wider than
+  1,280 only the key frames are decoded, from the first picture on, and the screen says "a picture a
+  second or so" (`CamsFeed.sparse`). A segment has to arrive whole before its first picture shows.
 - `src/traffic.c`: the traffic, with no xsdk call in it: cars, vans, trucks and buses on the roads about
   a place and people beside them, 56 vehicles and 72 people at the most. None of it is anybody's data:
   the roads are the little map's window of OpenStreetMap's (`src/minimap.h`), and what goes along them is

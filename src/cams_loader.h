@@ -44,6 +44,8 @@ typedef struct {
 	bool failed;
 	// The picture moves: it is of a stream.
 	bool video;
+	// Of that stream only the key frames are shown, one a second or so: it is more than the console decodes in time.
+	bool sparse;
 	// How long ago the picture arrived, seconds.
 	float age;
 } CamsFeed;
