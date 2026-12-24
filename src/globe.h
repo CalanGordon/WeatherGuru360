@@ -75,6 +75,7 @@ typedef struct {
 	XsdkShader cloud_pixel;
 	XsdkShader over_pixel;
 	XsdkShader vignette_pixel;
+	XsdkShader timeline_pixel;
 	XsdkShader line_vertex;
 	XsdkShader line_pixel;
 	XsdkShader road_vertex;
@@ -211,6 +212,12 @@ typedef struct {
 	// Where the field's colours are drawn as a bar, in pixels from the frame's top left: x, y, width and height.
 	// No bar with no width.
 	float legend[4];
+	// Where the timeline's bar is drawn, as the legend's is, none with no width; the hours it spans and the
+	// hours between its marks; and where along it now is, 0 to 1, where the moment shown is, how far either
+	// side of now the clouds are the satellites' picture, and 1 if the model's are held for the other hours.
+	float timeline[4];
+	float timeline_hours[2];
+	float timeline_marks[4];
 	// The car to draw where it stands, or NULL for none.
 	const Car *car;
 	// The leaves that lie on the road about the car, or NULL for none (leaves.h).

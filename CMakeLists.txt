@@ -106,6 +106,7 @@ xsdk_add_shaders(app
 	src/shaders/car.vert
 	src/shaders/street.frag
 	src/shaders/street.vert
+	src/shaders/timeline.frag
 	src/shaders/city.frag
 	src/shaders/city.vert
 	src/shaders/cloud.frag

@@ -100,7 +100,8 @@ double forecast_window_start(double now)
 
 void forecast_url(ForecastField field, double start, char url[FORECAST_URL_MAX])
 {
-	(void)snprintf(url, FORECAST_URL_MAX, URL_FORMAT, fields[field].variable, start, start + FORECAST_SPAN_SECONDS);
+	(void)snprintf(url, FORECAST_URL_MAX, URL_FORMAT, fields[field].variable, start - FORECAST_PAST_SECONDS,
+		start + FORECAST_SPAN_SECONDS + FORECAST_STEP_SECONDS);
 }
 
 // The answer's numbers are big-endian, as the console is and the build machine isn't: each is put together from its

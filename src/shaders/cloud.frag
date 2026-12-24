@@ -28,7 +28,8 @@ layout(push_constant) uniform Push {
 	// take away. z: how far toward the sun a step looks, in the layer's thicknesses. w: how fast cloud fades into
 	// the air between it and the camera, by the way to where the ray meets the layer, in Earth radii.
 	vec4 noise;
-	// xyz: from a place to where it looks toward the sun, in the noise's repeats.
+	// xyz: from a place to where it looks toward the sun, in the noise's repeats. w: how far about the camera
+	// no cloud is drawn, in Earth radii.
 	vec4 shade;
 	// How cloud is made of the map's value, where a step is short enough to show billows and where it is too long
 	// to. x: the value under which there is none. y: how much more of it each layer's height of cloud takes.
@@ -71,7 +72,8 @@ void main()
 	float under = step(from_centre, pc.shell.x);
 	float falling = step(toward, 0.0);
 	float lands = step(miss, pc.shell.x) * falling * (1.0 - under);
-	float first = mix(max(-toward - top, 0.0), base - toward, under);
+	// A camera in the layer has none of it within a way of itself (pc.shade.w), so the ground under it shows.
+	float first = max(mix(max(-toward - top, 0.0), base - toward, under), pc.shade.w);
 	float span = max(mix(top - toward, -toward - base, lands) - first, 0.0) * (1.0 - under * step(miss, 1.0) * falling);
 
 	// Where the ray first meets the layer, the sun's height in the sky says how light the clouds are: they catch

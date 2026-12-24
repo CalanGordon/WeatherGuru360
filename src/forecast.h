@@ -12,10 +12,13 @@
 
 enum {
 	FORECAST_FIELDS = 3,
-	// The model's steps are three hours apart, and the app asks for those from the one now is in to 48 hours on.
+	// The model's steps are three hours apart. The clock shows from 12 hours before now to 48 hours after it,
+	// and now is somewhere in the three hours the app asks from, so it asks for a step more than those hours
+	// hold: from 12 hours before the step now is in, which the server still has, to 51 hours after it.
 	FORECAST_STEP_SECONDS = 3 * 3600,
+	FORECAST_PAST_SECONDS = 12 * 3600,
 	FORECAST_SPAN_SECONDS = 48 * 3600,
-	FORECAST_STEPS = FORECAST_SPAN_SECONDS / FORECAST_STEP_SECONDS + 1,
+	FORECAST_STEPS = (FORECAST_PAST_SECONDS + FORECAST_SPAN_SECONDS) / FORECAST_STEP_SECONDS + 2,
 	// A step's map on the globe: the whole Earth, longitude 180 west at its left edge and the north pole at its top,
 	// a byte a pixel, and with its smaller copies a texture's levels down to one pixel.
 	FORECAST_MAP_WIDTH = 512,
@@ -60,7 +63,7 @@ const char *forecast_variable(ForecastField field);
 
 // The start of the three hours `now` is in, seconds since 1970 both: the first step asked for.
 double forecast_window_start(double now);
-// The request for a field's steps from `start` to 48 hours on, a degree apart each way.
+// The request for a field's steps from 12 hours before `start` to 51 hours after it, a degree apart each way.
 void forecast_url(ForecastField field, double start, char url[FORECAST_URL_MAX]);
 
 // Reads a DAP2 answer (.dods) holding one grid: the values, then its times, latitudes and longitudes. False, with

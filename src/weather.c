@@ -251,10 +251,12 @@ static void load_cached(ForecastField field)
 	pthread_mutex_lock(&lock);
 	counts.from_cache++;
 	pthread_mutex_unlock(&lock);
-	adopt(field, &grid, grid.times[0]);
+	// Its first step is 12 hours before the three hours it was asked for.
+	adopt(field, &grid, grid.times[0] + FORECAST_PAST_SECONDS);
 }
 
-// Fetches a field's steps from `window` to 48 hours on, keeps the answer in the cache and takes the field.
+// Fetches a field's steps from 12 hours before `window` to 51 hours after it, keeps the answer in the cache and
+// takes the field.
 static bool fetch_field(CURL *curl, ForecastField field, double window)
 {
 	char url[FORECAST_URL_MAX];
@@ -277,7 +279,7 @@ static bool fetch_field(CURL *curl, ForecastField field, double window)
 			answer.error, why);
 	if (!network_checked) {
 		network_checked = true;
-		app_check("forecast: PacIOOS answers over HTTPS with a field of the whole Earth, 48 hours of it",
+		app_check("forecast: PacIOOS answers over HTTPS with a field of the whole Earth, 12 hours back and 51 on",
 			parsed && grid.steps == FORECAST_STEPS && grid.around);
 	}
 	pthread_mutex_lock(&lock);
@@ -324,13 +326,13 @@ static void *run(void *context)
 				all = false;
 				break;
 			}
-			set_status("Forecast: fetching 48 hours from PacIOOS: %s (%u of %u)", forecast_name((ForecastField)field),
+			set_status("Forecast: fetching 63 hours from PacIOOS: %s (%u of %u)", forecast_name((ForecastField)field),
 				(unsigned)field + 1, (unsigned)FORECAST_FIELDS);
 			all = fetch_field(curl, (ForecastField)field, window) && all;
 		}
 		uint32_t sleep_s = RETRY_S;
 		if (all) {
-			const time_t last = (time_t)(window + FORECAST_SPAN_SECONDS);
+			const time_t last = (time_t)(window + FORECAST_SPAN_SECONDS + FORECAST_STEP_SECONDS);
 			struct tm tm;
 			gmtime_r(&last, &tm);
 			char until[32];

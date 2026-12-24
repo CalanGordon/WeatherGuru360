@@ -203,8 +203,16 @@ static const float EARTH_NEAR_CHECKED_SECONDS = 20.0f;
 static const float SHOT_AFTER_CLOUDS_SECONDS = 5.0f;
 // And once a field of the forecast has shown in full this long, once for each field.
 static const float SHOT_AFTER_FIELD_SECONDS = 1.5f;
-// Start plays the forecast's hours: three of them a second, so its 48 take 16 seconds.
+// Start plays the timeline's hours: three of them a second, so its 60 take 20 seconds.
 static const float PLAY_RATE = 3.0f * 3600.0f;
+// The clouds are the satellites' picture while the clock stands within this of now, in seconds, as the picture
+// is of the last hour; for any other hour, and while the clock runs, they are the forecast model's, or none.
+static const double CLOUDS_SEEN_SECONDS = 1.5 * 3600.0;
+// The timeline's bar, in pixels: its width at the most, a whole number of pixels to each of its hours, and
+// its height.
+enum { TIMELINE_WIDTH_MOST = 480, TIMELINE_HEIGHT = 18 };
+// A picture of the timeline is taken once the clock has run this long.
+static const float SHOT_AFTER_PLAY_SECONDS = 2.5f;
 // A field of the forecast fades in and out over this long, and so do the clouds when B turns them off and on.
 static const float FIELD_FADE_SECONDS = 0.3f;
 static const float FRAME_SECONDS_MAX = 0.1f;
@@ -409,9 +417,17 @@ typedef struct {
 	int32_t field_drawn;
 	float field_amount;
 	float field_full_seconds;
-	// The clock is running through the forecast's hours, to this many seconds from now, then from now again.
+	// The clock is running through the timeline's hours, from 12 before now to this many seconds after it, then
+	// from the first again; how long it has run; and whether the picture of that has been taken.
 	bool playing;
 	double play_seconds;
+	float played_seconds;
+	bool shot_played;
+	// Whose the clouds drawn are, the forecast model's or the satellites'; how much of them shows while one
+	// gives way to the other, 0 to 1; and whether the model's are held for the moment shown.
+	bool clouds_model;
+	float clouds_source_amount;
+	bool clouds_model_held;
 	// Every field of the forecast has been on the globe as textures.
 	bool forecast_whole;
 	// Of the ground's tiles: the frames in which every patch showed its own tile, the finest level shown, and the
@@ -500,8 +516,8 @@ static float stick(int16_t value)
 }
 
 // The buttons that choose the forecast's field and play its hours, over `seconds`: the shoulder buttons go through
-// the fields and none, and Start runs the clock from now to the forecast's end, again and again, till it or the D-pad
-// stops it.
+// the fields and none, and Start runs the clock through the timeline's hours, from 12 before now to 48 after it,
+// again and again, till it or the D-pad stops it.
 static void steer_forecast(App *app, uint16_t pressed, uint16_t buttons, float seconds)
 {
 	if (pressed & INPUT_GAMEPAD_RIGHT_SHOULDER)
@@ -510,16 +526,17 @@ static void steer_forecast(App *app, uint16_t pressed, uint16_t buttons, float s
 		app->field = app->field >= 0 ? app->field - 1 : FORECAST_FIELDS - 1;
 	if (pressed & INPUT_GAMEPAD_START) {
 		app->playing = !app->playing;
-		// From now, unless the clock is already somewhere in the hours to come.
-		if (app->playing && (app->clock_offset < 0.0 || app->clock_offset >= app->play_seconds))
-			app->clock_offset = 0.0;
+		// From where the clock stands, or from the first hour once it has come to the last.
+		if (app->playing && app->clock_offset >= app->play_seconds - 60.0)
+			app->clock_offset = -(double)FORECAST_PAST_SECONDS;
 	}
 	if (buttons & (INPUT_GAMEPAD_DPAD_LEFT | INPUT_GAMEPAD_DPAD_RIGHT | INPUT_GAMEPAD_DPAD_UP))
 		app->playing = false;
 	if (app->playing) {
 		app->clock_offset += (double)PLAY_RATE * seconds;
 		if (app->clock_offset >= app->play_seconds)
-			app->clock_offset = 0.0;
+			app->clock_offset = -(double)FORECAST_PAST_SECONDS;
+		app->played_seconds += seconds;
 	}
 
 	// The field drawn fades out before the one chosen fades in, once all its steps are on the globe.
@@ -1445,6 +1462,29 @@ static void fly(App *app, const INPUT_GAMEPAD *pad, uint16_t pressed, float seco
 }
 
 // Moves the camera and the clock by what the pad says, over `seconds`.
+// Whether the clouds of the moment shown are the forecast model's to draw: any hour the satellites' picture
+// isn't of, and every hour while the clock runs, as a second of their picture among the model's would be a
+// flash.
+static bool clouds_want_model(const App *app)
+{
+	return app->playing || fabs(app->clock_offset) > CLOUDS_SEEN_SECONDS;
+}
+
+// Each frame, of the clouds: whose are drawn. Those that show fade out before the others fade in, and none
+// show for an hour nobody has clouds of.
+static void follow_clouds(App *app, float seconds)
+{
+	const bool model = clouds_want_model(app);
+	const float change = seconds / FIELD_FADE_SECONDS;
+	if (app->clouds_model != model || (model && !app->clouds_model_held)) {
+		app->clouds_source_amount = fmaxf(app->clouds_source_amount - change, 0.0f);
+		if (app->clouds_source_amount == 0.0f)
+			app->clouds_model = model;
+	} else {
+		app->clouds_source_amount = fminf(app->clouds_source_amount + change, 1.0f);
+	}
+}
+
 static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float seconds)
 {
 	const uint16_t pressed = buttons & (uint16_t)~app->buttons_before;
@@ -1478,6 +1518,9 @@ static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float se
 	}
 	if (pressed & INPUT_GAMEPAD_DPAD_UP)
 		app->clock_offset = 0.0;
+	// The clock keeps to the timeline's hours.
+	app->clock_offset = fmin(fmax(app->clock_offset, -(double)FORECAST_PAST_SECONDS), app->play_seconds);
+	follow_clouds(app, seconds);
 }
 
 // The moment the globe shows: the console's clock, put right by the network's if that has been heard, and moved by the
@@ -1501,6 +1544,84 @@ static void legend_place(const App *app, float place[4])
 	place[1] = (float)(app->height / 18 + XSDK_TEXT_CELL_HEIGHT * big + XSDK_TEXT_CELL_HEIGHT * LEGEND_LINE_HALVES / 2);
 	place[2] = (float)LEGEND_WIDTH;
 	place[3] = (float)LEGEND_HEIGHT;
+}
+
+// Where the timeline's bar is, in pixels from the frame's top left: x, y, width and height, in the middle over
+// the help at the bottom. False where there is none: with the app's text hidden, and from the car while the
+// clock stands at now, where the road is what is looked at.
+static bool timeline_place(const App *app, float place[4])
+{
+	if (!app->hud || (app->driving && !app->playing && fabs(app->clock_offset) < 60.0))
+		return false;
+	const float line = (float)XSDK_TEXT_CELL_HEIGHT;
+	const float bottom = (float)app->height - floorf((float)app->height / 18.0f) - line;
+	const float hours = (float)(FORECAST_PAST_SECONDS + FORECAST_SPAN_SECONDS) / 3600.0f;
+	const float width =
+		floorf(fminf((float)TIMELINE_WIDTH_MOST, (float)app->width * 0.375f) / hours) * hours;
+	place[0] = floorf(((float)app->width - width) / 2.0f);
+	// Over the lines of help, the line the street's photographs have over those, and the bar's own two lines.
+	place[1] = bottom - line * 8.5f - (float)TIMELINE_HEIGHT - 7.0f;
+	place[2] = width;
+	place[3] = (float)TIMELINE_HEIGHT;
+	return true;
+}
+
+// How far along the timeline's bar a moment is, 0 to 1, by its seconds from now.
+static float timeline_along(double offset)
+{
+	const double along = (offset + FORECAST_PAST_SECONDS) / (double)(FORECAST_PAST_SECONDS + FORECAST_SPAN_SECONDS);
+	return (float)fmin(fmax(along, 0.0), 1.0);
+}
+
+// The frame's timeline, for the globe to draw the bar of.
+static void timeline_frame(const App *app, GlobeFrame *frame)
+{
+	if (!timeline_place(app, frame->timeline))
+		return;
+	frame->timeline_hours[0] = (float)(FORECAST_PAST_SECONDS + FORECAST_SPAN_SECONDS) / 3600.0f;
+	frame->timeline_hours[1] = (float)FORECAST_STEP_SECONDS / 3600.0f;
+	frame->timeline_marks[0] = timeline_along(0.0);
+	frame->timeline_marks[1] = timeline_along(app->clock_offset);
+	frame->timeline_marks[2] = timeline_along(CLOUDS_SEEN_SECONDS) - timeline_along(0.0);
+	frame->timeline_marks[3] = app->clouds_model_held ? 1.0f : 0.0f;
+}
+
+// The words about the timeline's bar: the hours under its longer marks, over the moment's line how far from
+// now it is, and under them all whose the clouds drawn are.
+static void draw_timeline_text(const App *app)
+{
+	float place[4];
+	if (!timeline_place(app, place))
+		return;
+	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
+	const int32_t under = (int32_t)(place[1] + place[3]) + 3;
+	char text[TEXT_LINE_MAX];
+	uint32_t text_width = 0;
+	uint32_t text_height = 0;
+	for (int32_t hours = -(FORECAST_PAST_SECONDS / 3600); hours <= FORECAST_SPAN_SECONDS / 3600; hours += 12) {
+		if (hours == 0)
+			(void)snprintf(text, sizeof text, "now");
+		else
+			(void)snprintf(text, sizeof text, "%+d h", (int)hours);
+		xsdk_text_measure(text, 1, &text_width, &text_height);
+		const float x = place[0] + timeline_along((double)hours * 3600.0) * place[2];
+		xsdk_text_draw((int32_t)x - (int32_t)text_width / 2, under, 1, hours == 0 ? TEXT_ARGB : DIM_ARGB, text);
+	}
+	const double hours = app->clock_offset / 3600.0;
+	if (app->playing || fabs(hours) >= 0.05) {
+		(void)snprintf(text, sizeof text, "%s%+.1f h", app->playing ? "\xE2\x96\xB6 " : "", hours);
+		xsdk_text_measure(text, 1, &text_width, &text_height);
+		const float x = place[0] + timeline_along(app->clock_offset) * place[2];
+		xsdk_text_draw((int32_t)x - (int32_t)text_width / 2, (int32_t)place[1] - line - 2, 1, YELLOW_ARGB, text);
+	}
+	const char *whose = "Clouds: the satellites' picture of the last hour";
+	if (!app->clouds_on)
+		whose = "Clouds: off";
+	else if (clouds_want_model(app))
+		whose = app->clouds_model_held ? "Clouds: the forecast model's (NOAA GFS, from UCAR Unidata)"
+			: "No clouds for this hour: the satellites' picture is of now";
+	xsdk_text_measure(whose, 1, &text_width, &text_height);
+	xsdk_text_draw((int32_t)(place[0] + place[2] / 2.0f) - (int32_t)text_width / 2, under + line, 1, DIM_ARGB, whose);
 }
 
 // The forecast's lines of the text at the top left, from `y` down: how it stands, what it says for the place the
@@ -1908,7 +2029,7 @@ static void draw_names(App *app)
 		{ 0.0f, height - top - line * (3.5f + lines_more), width, height },
 	};
 	// The little map and what is written beside it are the app's text too.
-	AtlasBox taken[4];
+	AtlasBox taken[5];
 	uint32_t taken_count = 0;
 	if (app->hud) {
 		memcpy(taken, text_taken, sizeof text_taken);
@@ -1917,6 +2038,10 @@ static void draw_names(App *app)
 		memcpy(taken, owners_taken, sizeof owners_taken);
 		taken_count = 2;
 	}
+	float bar[4];
+	if (timeline_place(app, bar))
+		taken[taken_count++] = (AtlasBox){ bar[0] - 30.0f, bar[1] - line - 4.0f, bar[0] + bar[2] + 30.0f,
+			bar[1] + bar[3] + line * 2.0f + 4.0f };
 	if (app->map_shown)
 		taken[taken_count++] = (AtlasBox){ 0.0f, app->map_frame.y - line, app->map_frame.x + app->map_frame.side +
 			NAMES_CLEAR_RIGHT, app->map_frame.y + app->map_frame.side + line };
@@ -2034,6 +2159,7 @@ static void draw_hud(const App *app, time_t utc)
 	}
 	xsdk_text_draw(left, top + big_line + line * 5, 1, DIM_ARGB, text);
 	draw_forecast_hud(app, utc, left, top + big_line + line * 13 / 2);
+	draw_timeline_text(app);
 
 	uint32_t text_width = 0;
 	uint32_t text_height = 0;
@@ -2088,7 +2214,7 @@ static void draw_hud(const App *app, time_t utc)
 		"Left stick: steer   Triggers: go and brake   Right stick: look (click: view)   A: get out   B: clouds   X: text") :
 		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: car   B: clouds   X: text");
 	xsdk_text_draw(left, help - line * 7 / 2, 1, DIM_ARGB,
-		"LB/RB: forecast   Start: play 48 hours   D-pad: clock (up: now, down: names)   Y: screenshot   Back: exit");
+		"LB/RB: forecast   Start: play the hours   D-pad: clock (up: now, down: names)   Y: screenshot   Back: exit");
 	if (globe->street_drawn) {
 		draw_street_owners(app, left, bottom);
 		return;
@@ -2225,7 +2351,7 @@ static void check_clouds(App *app, const CloudsCube *clouds)
 // of it has reached the globe.
 static void follow_forecast(App *app)
 {
-	app->play_seconds = FORECAST_SPAN_SECONDS - FORECAST_STEP_SECONDS;
+	app->play_seconds = FORECAST_SPAN_SECONDS;
 	bool whole = true;
 	for (uint32_t field = 0; field < FORECAST_FIELDS; field++) {
 		if (!globe_field_ready(&app->globe, (ForecastField)field)) {
@@ -2236,7 +2362,9 @@ static void follow_forecast(App *app)
 		double last = 0.0;
 		globe_field_span(&app->globe, (ForecastField)field, &first, &last);
 		const double left = last - ((double)time(NULL) + net_clock_correction());
-		app->play_seconds = left > FORECAST_STEP_SECONDS ? left : FORECAST_STEP_SECONDS;
+		// No further than the field that ends the soonest.
+		if (left < app->play_seconds)
+			app->play_seconds = left > FORECAST_STEP_SECONDS ? left : FORECAST_STEP_SECONDS;
 	}
 	app->forecast_whole = app->forecast_whole || whole;
 }
@@ -2508,7 +2636,7 @@ static void run(App *app)
 			.height = (float)app->height,
 			.field = checking ? -1 : app->field_drawn,
 			.field_amount = app->field_amount,
-			.clouds = app->clouds_amount,
+			.clouds = app->clouds_amount * app->clouds_source_amount,
 			.borders = app->atlas_on && !checking ? 1.0f : 0.0f,
 			.roads = app->lines_shown,
 			.car = app->car.placed && !checking ? &app->car : NULL,
@@ -2520,6 +2648,8 @@ static void run(App *app)
 		};
 		if (app->hud && !checking)
 			legend_place(app, globe_frame.legend);
+		if (!checking)
+			timeline_frame(app, &globe_frame);
 		guard_mark(GUARD_PREPARE);
 		globe_prepare(&app->globe, &app->camera, &globe_frame);
 		const EarthDraw *const earth = &app->globe.earth;
@@ -2717,6 +2847,9 @@ static void run(App *app)
 		} else if (app->street_view && !app->shot_street && app->street_seconds >= SHOT_AFTER_STREET_SECONDS) {
 			app->shot_street = true;
 			why = "the street's photographs first shown";
+		} else if (app->playing && !app->shot_played && app->played_seconds >= SHOT_AFTER_PLAY_SECONDS && !checking) {
+			app->shot_played = true;
+			why = "the clock first run through its hours";
 		} else if (app->driving && !app->shot_car && app->car_seconds >= SHOT_AFTER_CAR_SECONDS) {
 			app->shot_car = true;
 			why = "the car first driven";
@@ -2860,6 +2993,7 @@ int main(void)
 	app.clouds_at = -1.0;
 	app.clouds_on = true;
 	app.clouds_amount = 1.0f;
+	app.clouds_source_amount = 1.0f;
 	app.field = -1;
 	app.field_drawn = -1;
 	app.frame_seconds = 1.0f / 60.0f;

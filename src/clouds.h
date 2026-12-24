@@ -28,7 +28,7 @@ enum {
 // is the higher, stands the higher here too.
 #define CLOUDS_CLEAR 0.04f
 #define CLOUDS_FULL 0.94f
-// How much of the sunlight full cloud keeps from the ground under it.
+// How much of the sunlight full cloud keeps from the ground under it, seen from far out (clouds_shadow).
 #define CLOUDS_SHADOW 0.55f
 
 // The map on a cube: levels[i] holds level i's six faces one after another, +x, -x, +y, -y, +z then -z, each
@@ -73,6 +73,9 @@ typedef struct {
 	float amount;
 	// How far toward the sun the layer is looked through for a cloud's shade on itself.
 	float light_reach;
+	// How far about the camera no cloud is drawn: none of it from under the base, the way down through the
+	// layer and more from inside it, so that the ground shows, and none again from high over it.
+	float clear;
 	// How cloud is made of the map's value where a step is short enough to show billows, and where it is too long
 	// to, as from far out: the value under which there is none; how much more of it each layer's height of cloud
 	// takes; how soon past that the cloud is at its thickest; and the optical depth of a ray straight down through
@@ -83,6 +86,13 @@ typedef struct {
 } CloudsLayer;
 
 void clouds_layer(float camera_height, CloudsLayer *layer);
+// The layer for a camera: that of its height, stood on the land under it where the camera is near that land,
+// as cloud stands over a plateau as it does over the sea; and with the room about a camera inside it as much
+// longer as the way the camera looks down through it is.
+void clouds_layer_for(const Camera *camera, CloudsLayer *layer);
+// How much of the sunlight full cloud keeps from the ground under it, for a camera at a height: CLOUDS_SHADOW
+// from far out, and about half that from near the ground.
+float clouds_shadow(float camera_height);
 // How high above the ground the clouds are taken to be for the shadows they throw on it.
 float clouds_shadow_height(const CloudsLayer *layer);
 // How much of the air's glow the clouds hide where they cover the frame, for a camera at a height: all of it from

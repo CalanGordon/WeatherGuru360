@@ -869,13 +869,14 @@ static void check_forecast(void)
 	check("forecast: the three hours a moment is in start on the hour, at 12:00 for 13:23",
 		forecast_window_start((double)utc_time(2026, 12, 22, 13) + 1380.0) == (double)utc_time(2026, 12, 22, 12) &&
 			forecast_window_start((double)utc_time(2026, 12, 22, 12)) == (double)utc_time(2026, 12, 22, 12));
-	// The request PacIOOS answered on 22 December 2026 with 17 times, 181 latitudes and 360 longitudes.
+	// The request PacIOOS answered on 22 December 2026 with 17 times, 181 latitudes and 360 longitudes, begun
+	// 12 hours sooner, which the server has too: its hours go back for years.
 	char url[FORECAST_URL_MAX];
 	forecast_url(FORECAST_TEMPERATURE, 1797940800.0, url);
 	check("forecast: the request is the one the server was seen to answer",
 		strcmp(url, "https://pae-paha.pacioos.hawaii.edu/erddap/griddap/ncep_global.dods"
-			"?tmp2m[(1797940800):1:(1798113600)][(90):2:(-90)][(0):2:(359.5)]") == 0);
-	check("forecast: 48 hours in steps of three is 17 steps", FORECAST_STEPS == 17);
+			"?tmp2m[(1797897600):1:(1798124400)][(90):2:(-90)][(0):2:(359.5)]") == 0);
+	check("forecast: 12 hours back and 51 on in steps of three is 22 steps", FORECAST_STEPS == 22);
 
 	check("forecast: kelvin shows as Celsius, and a kilogram a square metre a second as millimetres an hour",
 		near(forecast_shown(FORECAST_TEMPERATURE, 273.15f), 0.0f, 1e-4f) &&
@@ -1142,8 +1143,8 @@ static void check_clouds(void)
 		rising = rising && layer.top >= before && layer.base > 0.0f && layer.top > layer.base * 2.0f;
 		before = layer.top;
 	}
-	check("clouds: from near the ground the layer is 1 to 13 km up",
-		near(low.base * 6371.0f, 1.3f, 0.2f) && near(low.top * 6371.0f, 12.7f, 0.5f));
+	check("clouds: from near the ground the layer is 2 to 13 km up",
+		near(low.base * 6371.0f, 1.9f, 0.2f) && near(low.top * 6371.0f, 12.7f, 0.5f));
 	check("clouds: from far out the layer is drawn several times higher, and never lower from higher up",
 		rising && far.top > low.top * 3.0f && far.top < low.top * 5.0f);
 	check("clouds: crisp cloud is thicker than soft, stops shorter, and needs more of the map's value",
@@ -1154,6 +1155,57 @@ static void check_clouds(void)
 			clouds_hide_air(&low, low.top * 1.5f) < 0.6f && clouds_hide_air(&far, 3.0f) == 0.0f);
 	check("clouds: their shadows fall from inside the layer",
 		clouds_shadow_height(&far) > far.base && clouds_shadow_height(&far) < far.top);
+	// A camera in the layer has no cloud about it, so that the ground it looks at shows; and from near the
+	// ground the shadows are half what they are from far out.
+	CloudsLayer street;
+	CloudsLayer inside;
+	clouds_layer(0.00001f, &street);
+	clouds_layer(0.0010f, &inside);
+	check("clouds: a camera inside the layer has none of it for further about it than the base is under it, and "
+		"one under the base, or high over the top, has all of it", street.clear == 0.0f &&
+		inside.clear > 0.0010f - inside.base && inside.clear < 2.0f * (0.0010f - inside.base) && low.clear == 0.0f &&
+		far.clear == 0.0f);
+	// A car on a plateau 2 km high is under the clouds, not in them; from far over the plateau the layer is
+	// where it is over the sea; and a camera in the layer that looks along the ground has more room than
+	// one that looks straight down.
+	Camera plateau = { .lat = 0.3, .lon = 0.2, .altitude = 0.00001f, .tilt = 60.0f * APP_DEGREES,
+		.ground = 0.000314f, .under = 0.000314f };
+	camera_update(&plateau, 16.0f / 9.0f);
+	CloudsLayer over_plateau;
+	clouds_layer_for(&plateau, &over_plateau);
+	Camera high = plateau;
+	high.altitude = 0.01f;
+	high.tilt = 0.0f;
+	camera_update(&high, 16.0f / 9.0f);
+	CloudsLayer from_high;
+	CloudsLayer from_high_level;
+	clouds_layer_for(&high, &from_high);
+	clouds_layer(high.height, &from_high_level);
+	check("clouds: over a plateau the layer stands on the land for a camera near it, and from far over it where "
+		"it is over the sea", plateau.height > street.base && plateau.height < over_plateau.base &&
+		near(over_plateau.base - street.base, 0.000314f, 1e-5f) && over_plateau.clear == 0.0f &&
+		near(from_high.base, from_high_level.base, 1e-7f));
+	Camera down_in = { .lat = 0.3, .lon = 0.2, .altitude = 0.0010f };
+	camera_update(&down_in, 16.0f / 9.0f);
+	Camera along_in = down_in;
+	along_in.tilt = 60.0f * APP_DEGREES;
+	along_in.altitude = 0.0020f;
+	camera_update(&along_in, 16.0f / 9.0f);
+	CloudsLayer room_down;
+	CloudsLayer room_along;
+	clouds_layer_for(&down_in, &room_down);
+	clouds_layer_for(&along_in, &room_along);
+	app_log("clouds: a camera %.1f km up that looks straight down has %.1f km about it clear of cloud, and one "
+		"%.1f km up that looks 60 degrees from straight down %.1f km", (double)(down_in.height * 6371.0f),
+		(double)(room_down.clear * 6371.0f), (double)(along_in.height * 6371.0f),
+		(double)(room_along.clear * 6371.0f));
+	// The way down through the layer, along the middle of each view.
+	check("clouds: a camera in the layer has the way it looks down through it clear, straight or slanted",
+		room_down.clear > down_in.height - room_down.base &&
+		room_along.clear > (along_in.height - room_along.base) / cosf(60.0f * APP_DEGREES));
+	check("clouds: their shadows are about half as dark from the street as from far out",
+		clouds_shadow(0.00001f) > 0.4f * CLOUDS_SHADOW && clouds_shadow(0.00001f) < 0.7f * CLOUDS_SHADOW &&
+		clouds_shadow(1.0f) == CLOUDS_SHADOW);
 
 	// The part of the frame the layer shows in: all of it from inside the layer, and from outside no more than the
 	// layer's top covers, with nothing of the top left out.
@@ -1222,6 +1274,7 @@ static void check_clouds(void)
 			near(constants[12], CLOUDS_CLEAR, 1e-6f) && near(constants[15], 1.318f, 0.01f) &&
 			near(constants[16], layer.frequency, 1e-6f) && near(constants[7], 0.0f, 1e-6f) &&
 			near(constants[21], 0.6f * layer.light_reach * layer.frequency, 1e-6f) &&
+			constants[23] == layer.clear &&
 			near(constants[24], layer.crisp[0], 1e-6f) && near(constants[27], layer.crisp[3], 1e-6f) &&
 			near(constants[31], layer.soft[3], 1e-6f));
 	// Their constant for the air between: from the ground, cloud 80 km off is mostly lost in it and cloud 2 km

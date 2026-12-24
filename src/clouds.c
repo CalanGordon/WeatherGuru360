@@ -4,13 +4,33 @@
 #include <stdlib.h>
 #include <string.h>
 
-// The clouds' true base and top, about 1.3 and 12.7 km, in Earth radii.
-static const float TRUE_BASE = 0.00020f;
+// The clouds' true base and top, about 1.9 and 12.7 km, in Earth radii.
+static const float TRUE_BASE = 0.00030f;
 static const float TRUE_TOP = 0.00200f;
 // The layer is drawn at its true heights from under this height, and from above it as many times higher as the
 // camera is, to no more than this many times.
 static const float TRUE_UNDER = 0.06f;
 static const float TALLEST = 4.0f;
+// A camera in the layer would see nothing but the cloud about it, and what is looked at from there is the
+// ground: so no cloud is drawn within this many times the camera's height over the base, which is the way
+// straight down through the layer and some to spare. From over this height that falls away, to nothing
+// from this high, where the clouds are whole again.
+static const float CLEAR_TIMES = 1.4f;
+static const float CLEAR_WHOLE_UNDER = 0.0020f;
+static const float CLEAR_NONE_OVER = 0.0063f;
+// The room is for a camera that looks straight down; one that looks along the ground has as much more of it as
+// its way down through the layer is longer, to no more than 1 over this.
+static const float CLEAR_SLANT_LEAST = 0.3f;
+// Cloud stands over the land as it does over the sea, so for a camera within this of the land under it the
+// layer is that land's height higher, and from this far over it not at all: a city on a plateau is under
+// the clouds, not in them.
+static const float LIFT_WHOLE_UNDER = 0.00094f;
+static const float LIFT_NONE_OVER = 0.0025f;
+// From this near the ground the clouds' shadows are this much of what they are from far out, which is from
+// this high: a street in the whole of a shadow is hard to see, and the shape of the weather is seen from far.
+static const float SHADOW_NEAR = 0.0005f;
+static const float SHADOW_FAR = 0.0050f;
+static const float SHADOW_NEAR_SHARE = 0.55f;
 // The noise repeats every 100 km, and its billows are 25, 12 and 6 km across: what the satellites' map, 10 km to a
 // texel, is too coarse to hold. They add or take away this much of the map's value.
 static const float NOISE_FREQUENCY = 64.0f;
@@ -351,13 +371,35 @@ void clouds_layer(float camera_height, CloudsLayer *layer)
 	layer->frequency = NOISE_FREQUENCY;
 	layer->amount = NOISE_AMOUNT;
 	layer->light_reach = (layer->top - layer->base) * 0.30f;
+	const float falls = fminf(fmaxf((camera_height - CLEAR_WHOLE_UNDER) / (CLEAR_NONE_OVER - CLEAR_WHOLE_UNDER),
+		0.0f), 1.0f);
+	layer->clear = CLEAR_TIMES * fmaxf(camera_height - layer->base, 0.0f) *
+		(1.0f - falls * falls * (3.0f - 2.0f * falls));
 	memcpy(layer->crisp, CRISP, sizeof layer->crisp);
 	memcpy(layer->soft, SOFT, sizeof layer->soft);
+}
+
+void clouds_layer_for(const Camera *camera, CloudsLayer *layer)
+{
+	const float far =
+		fminf(fmaxf((camera->clear - LIFT_WHOLE_UNDER) / (LIFT_NONE_OVER - LIFT_WHOLE_UNDER), 0.0f), 1.0f);
+	const float lift = fmaxf(camera->under, 0.0f) * (1.0f - far * far * (3.0f - 2.0f * far));
+	clouds_layer(camera->height - lift, layer);
+	layer->base += lift;
+	layer->top += lift;
+	const Vec3 up = vec3_normalize(camera->eye);
+	layer->clear /= fminf(fmaxf(-vec3_dot(camera->forward, up), CLEAR_SLANT_LEAST), 1.0f);
 }
 
 float clouds_hide_air(const CloudsLayer *layer, float camera_height)
 {
 	return fminf(fmaxf(2.0f - camera_height / layer->top, 0.0f), 1.0f);
+}
+
+float clouds_shadow(float camera_height)
+{
+	const float far = fminf(fmaxf((camera_height - SHADOW_NEAR) / (SHADOW_FAR - SHADOW_NEAR), 0.0f), 1.0f);
+	return CLOUDS_SHADOW * (SHADOW_NEAR_SHARE + (1.0f - SHADOW_NEAR_SHARE) * far * far * (3.0f - 2.0f * far));
 }
 
 float clouds_shadow_height(const CloudsLayer *layer)
@@ -470,7 +512,7 @@ void clouds_constants(const CloudsLayer *layer, const Camera *camera, Vec3 sun, 
 		base * base, top * top, base, 1.0f / (layer->top - layer->base),
 		CLOUDS_CLEAR, 1.0f / (CLOUDS_FULL - CLOUDS_CLEAR), layer->light_reach, texels,
 		layer->frequency, layer->amount, layer->light_reach / (layer->top - layer->base), haze,
-		sun.x * reach, sun.y * reach, sun.z * reach, 0.0f,
+		sun.x * reach, sun.y * reach, sun.z * reach, layer->clear,
 		layer->crisp[0], layer->crisp[1], layer->crisp[2], layer->crisp[3],
 		layer->soft[0], layer->soft[1], layer->soft[2], layer->soft[3],
 	};

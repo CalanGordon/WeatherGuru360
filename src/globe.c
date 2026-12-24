@@ -79,6 +79,7 @@ _Static_assert(ATMO_VERT_PUSH_REGISTERS == 3, "atmo.vert's push constants are th
 _Static_assert(ATMO_FRAG_PUSH_REGISTERS == 3, "atmo.frag's push constants are three vec4");
 _Static_assert(STAR_VERT_PUSH_REGISTERS == 4, "star.vert's push constants are one mat4");
 _Static_assert(BAR_VERT_PUSH_REGISTERS == 1 && BAR_FRAG_PUSH_REGISTERS == 1, "the bar's shaders take a vec4 each");
+_Static_assert(TIMELINE_FRAG_PUSH_REGISTERS == 2, "the timeline's shader takes two vec4");
 _Static_assert(CLOUD_FRAG_PUSH_REGISTERS * 4 == CLOUDS_CONSTANTS, "cloud.frag's push constants are clouds.h's");
 _Static_assert(OVER_FRAG_PUSH_REGISTERS == 1, "over.frag's push constants are one vec4");
 _Static_assert(TILE_MESH_BYTES % 4 == 0 && TILE_INDICES_OFFSET_BYTES % 4 == 0,
@@ -198,6 +199,7 @@ static bool make_shaders(Globe *globe)
 		load_shader(&globe->cloud_pixel, &cloud_frag, "cloud.frag") &&
 		load_shader(&globe->over_pixel, &over_frag, "over.frag") &&
 		load_shader(&globe->vignette_pixel, &vignette_frag, "vignette.frag") &&
+		load_shader(&globe->timeline_pixel, &timeline_frag, "timeline.frag") &&
 		load_shader(&globe->line_vertex, &line_vert, "line.vert") &&
 		load_shader(&globe->line_pixel, &line_frag, "line.frag") &&
 		load_shader(&globe->road_vertex, &road_vert, "road.vert") &&
@@ -798,7 +800,7 @@ static void pass_done(Globe *globe, const GlobeFrame *frame, uint32_t pass)
 static void draw_clouds_frame(Globe *globe, const Camera *camera, Vec3 sun, float amount)
 {
 	CloudsLayer layer;
-	clouds_layer(camera->height, &layer);
+	clouds_layer_for(camera, &layer);
 	// Only the part of the frame the layer can show in is drawn: from far out, the Earth's disc and not the space
 	// about it.
 	uint32_t part[4] = { 0 };
@@ -889,8 +891,8 @@ static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, cons
 	}
 	// The clouds' shadows fall from where the layer drawn for this height has its clouds.
 	CloudsLayer layer;
-	clouds_layer(camera->height, &layer);
-	const float shadows = CLOUDS_SHADOW * clouds_shown(globe, frame);
+	clouds_layer_for(camera, &layer);
+	const float shadows = clouds_shadow(camera->height) * clouds_shown(globe, frame);
 	const float low = camera_low(camera);
 	const float pixel_constants[GLOBE_FRAG_PUSH_REGISTERS * 4] = {
 		sun.x, sun.y, sun.z, frame->plain ? 1.0f : 0.0f,
@@ -955,7 +957,7 @@ static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun, const G
 {
 	// Where the clouds cover the frame, they hide the air behind them: their frame says where, if it was drawn.
 	CloudsLayer layer;
-	clouds_layer(camera->height, &layer);
+	clouds_layer_for(camera, &layer);
 	const bool clouds = clouds_shown(globe, frame) > 0.0f && globe->clouds_in_frame;
 	const float pixel_constants[ATMO_FRAG_PUSH_REGISTERS * 4] = {
 		camera->eye.x, camera->eye.y, camera->eye.z, camera->height * (2.0f + camera->height),
@@ -1098,6 +1100,33 @@ static void draw_legend(const Globe *globe, const GlobeFrame *frame)
 	xsdk_gpu_set_vertex_constants(BAR_VERT_PUSH, vertex_constants, BAR_VERT_PUSH_REGISTERS);
 	xsdk_gpu_set_pixel_constants(BAR_FRAG_PUSH, pixel_constants, BAR_FRAG_PUSH_REGISTERS);
 	xsdk_gpu_set_texture(BAR_FRAG_SAMPLER_0_0, &globe->ramp, &globe->ramp_sampler);
+	xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->quad_vertices), QUAD_VERTICES_BYTES);
+	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
+}
+
+// The hours the clock can show as a bar, where the frame says, for the text about it to put words to.
+static void draw_timeline(const Globe *globe, const GlobeFrame *frame)
+{
+	if (frame->timeline[2] <= 0.0f || frame->timeline_hours[0] <= 0.0f || frame->timeline_hours[1] <= 0.0f)
+		return;
+	const float half_width = frame->timeline[2] / frame->width;
+	const float half_height = frame->timeline[3] / frame->height;
+	const float vertex_constants[BAR_VERT_PUSH_REGISTERS * 4] = {
+		frame->timeline[0] / frame->width * 2.0f - 1.0f + half_width,
+		1.0f - frame->timeline[1] / frame->height * 2.0f - half_height,
+		half_width,
+		half_height,
+	};
+	const float pixel_constants[TIMELINE_FRAG_PUSH_REGISTERS * 4] = {
+		frame->timeline[2], frame->timeline[3], frame->timeline_hours[0], frame->timeline_hours[1],
+		frame->timeline_marks[0], frame->timeline_marks[1], frame->timeline_marks[2], frame->timeline_marks[3],
+	};
+	xsdk_gpu_set_blend(&globe->blend_cover);
+	xsdk_gpu_set_shaders(&globe->bar_vertex, &globe->timeline_pixel);
+	xsdk_built_shader_set_literals(&bar_vert);
+	xsdk_built_shader_set_literals(&timeline_frag);
+	xsdk_gpu_set_vertex_constants(BAR_VERT_PUSH, vertex_constants, BAR_VERT_PUSH_REGISTERS);
+	xsdk_gpu_set_pixel_constants(TIMELINE_FRAG_PUSH, pixel_constants, TIMELINE_FRAG_PUSH_REGISTERS);
 	xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->quad_vertices), QUAD_VERTICES_BYTES);
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
 }
@@ -1402,7 +1431,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 	if (!frame->plain)
 		draw_stars(globe, camera, frame->utc);
 	CloudsLayer layer;
-	clouds_layer(camera->height, &layer);
+	clouds_layer_for(camera, &layer);
 	const bool under_clouds = camera->height < layer.base;
 	// From the street, the photographs of it are the ground and all that stands on it, under the air's own sky
 	// where they show none. None of Google's tiles are drawn then, nor their logos, nor the clouds, which a
@@ -1418,6 +1447,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		draw_car(globe, camera, sun, frame);
 		pass_done(globe, frame, GLOBE_PASS_GROUND);
 		draw_vignette(globe);
+		draw_timeline(globe, frame);
 		draw_map(globe, frame, NULL);
 		pass_done(globe, frame, GLOBE_PASS_MAP);
 		return;
@@ -1430,7 +1460,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 			.grain_middle = globe->noise_middle,
 			.cover = &globe->cover,
 			.cover_sampler = &globe->cover_sampler,
-			.shadows = CLOUDS_SHADOW * shown,
+			.shadows = clouds_shadow(camera->height) * shown,
 			.shadow_height = clouds_shadow_height(&layer),
 			.seconds = frame->seconds,
 			.pixel = 2.0f * camera->tan_half_fov_y / fmaxf(frame->height, 1.0f),
@@ -1471,6 +1501,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		draw_borders(globe, camera, frame);
 		draw_logos(globe, frame);
 		pass_done(globe, frame, GLOBE_PASS_LINES);
+		draw_timeline(globe, frame);
 		draw_map(globe, frame, &look);
 		pass_done(globe, frame, GLOBE_PASS_MAP);
 		return;
@@ -1500,6 +1531,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 	if (!frame->plain)
 		draw_borders(globe, camera, frame);
 	draw_legend(globe, frame);
+	draw_timeline(globe, frame);
 	pass_done(globe, frame, GLOBE_PASS_LINES);
 	if (!frame->plain)
 		draw_map(globe, frame, NULL);
@@ -1709,6 +1741,7 @@ void globe_destroy(Globe *globe)
 	xsdk_shader_free(&globe->line_vertex);
 	xsdk_shader_free(&globe->over_pixel);
 	xsdk_shader_free(&globe->vignette_pixel);
+	xsdk_shader_free(&globe->timeline_pixel);
 	xsdk_shader_free(&globe->cloud_pixel);
 	xsdk_shader_free(&globe->bar_pixel);
 	xsdk_shader_free(&globe->bar_vertex);
