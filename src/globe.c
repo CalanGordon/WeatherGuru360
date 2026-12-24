@@ -1601,11 +1601,11 @@ bool globe_set_clouds(Globe *globe, const CloudsCube *clouds)
 }
 
 // The milliseconds the GPU takes over one frame of clouds from a camera, from a few of them.
-static float time_clouds(Globe *globe, const Camera *camera, Vec3 sun)
+static float time_clouds(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 {
 	const double start = seconds_now();
 	for (uint32_t i = 0; i < CHECK_TIMED_FRAMES; i++)
-		draw_clouds_frame(globe, camera, sun, 1.0f);
+		draw_clouds_frame(globe, camera, frame, 1.0f);
 	const NTSTATUS status = xsdk_gpu_wait(xsdk_gpu_fence(), FENCE_TIMEOUT_MS);
 	if (!NT_SUCCESS(status)) {
 		app_log("globe: xsdk_gpu_wait failed while the clouds were timed: 0x%08X", (unsigned)status);
@@ -1666,10 +1666,11 @@ bool globe_check_clouds(Globe *globe, const CloudsCube *clouds, time_t utc, Glob
 		}
 	}
 	const float aspect = (float)GLOBE_CLOUDS_WIDTH / GLOBE_CLOUDS_HEIGHT;
-	const Vec3 sun = sun_direction(utc);
+	// The satellites' clouds, under the sun of the moment.
+	const GlobeFrame frame = { .utc = utc };
 	Camera camera = { .lat = found->lat, .lon = found->lon, .altitude = CHECK_ALTITUDE };
 	camera_update(&camera, aspect);
-	draw_clouds_frame(globe, &camera, sun, 1.0f);
+	draw_clouds_frame(globe, &camera, &frame, 1.0f);
 	const NTSTATUS status = xsdk_gpu_wait(xsdk_gpu_fence(), FENCE_TIMEOUT_MS);
 	if (!NT_SUCCESS(status)) {
 		app_log("globe: xsdk_gpu_wait failed before the clouds' frame was read: 0x%08X", (unsigned)status);
@@ -1703,12 +1704,12 @@ bool globe_check_clouds(Globe *globe, const CloudsCube *clouds, time_t utc, Glob
 		}
 	}
 
-	found->far_ms = time_clouds(globe, &camera, sun);
+	found->far_ms = time_clouds(globe, &camera, &frame);
 	Camera inside = {
 		.lat = found->lat, .lon = found->lon, .altitude = CHECK_INSIDE_ALTITUDE, .tilt = CHECK_INSIDE_TILT,
 	};
 	camera_update(&inside, aspect);
-	found->near_ms = time_clouds(globe, &inside, sun);
+	found->near_ms = time_clouds(globe, &inside, &frame);
 	found->fitted_ms = fmaxf(found->far_ms, found->near_ms);
 	// Over what the clouds may take of a frame, their frame is made smaller, by as much as they are over.
 	uint32_t size = 0;
@@ -1719,7 +1720,7 @@ bool globe_check_clouds(Globe *globe, const CloudsCube *clouds, time_t utc, Glob
 	if (size > 0) {
 		if (!size_clouds_frame(globe, CLOUDS_SIZES[size][0], CLOUDS_SIZES[size][1]))
 			return false;
-		found->fitted_ms = fmaxf(time_clouds(globe, &camera, sun), time_clouds(globe, &inside, sun));
+		found->fitted_ms = fmaxf(time_clouds(globe, &camera, &frame), time_clouds(globe, &inside, &frame));
 	}
 	found->width = globe->clouds_width;
 	found->height = globe->clouds_height;

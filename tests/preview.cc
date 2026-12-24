@@ -35,6 +35,7 @@ extern "C" {
 #include "../src/camera.h"
 #include "../src/car.h"
 #include "../src/city.h"
+#include "../src/cloudcast.h"
 #include "../src/clouds.h"
 #include "../src/earth.h"
 #include "../src/gzip.h"
@@ -266,15 +267,18 @@ inline vec4 texture(const sampler2D &sampler, vec2 uv)
 struct samplerCube {
 	const CloudsCube *cube = nullptr;
 	float level = 0.0f;
+	// The forecast model's clouds in place of the satellites', on their smaller cube.
+	const CloudcastCube *cast = nullptr;
 };
 
-static float cube_level(const CloudsCube *cube, vec3 direction, uint32_t index)
+static float cube_level(const samplerCube &sampler, vec3 direction, uint32_t index)
 {
 	float s = 0.0f;
 	float t = 0.0f;
 	const uint32_t face = clouds_face_of(Vec3{ direction.x, direction.y, direction.z }, &s, &t);
-	const int32_t side = (int32_t)(CLOUDS_FACE_SIZE >> index);
-	const uint8_t *const texels = cube->levels[index] + (size_t)face * (size_t)side * (size_t)side;
+	const int32_t side = (int32_t)((sampler.cast ? (uint32_t)CLOUDCAST_FACE_SIZE : (uint32_t)CLOUDS_FACE_SIZE) >> index);
+	const uint8_t *const level = sampler.cast ? sampler.cast->levels[index] : sampler.cube->levels[index];
+	const uint8_t *const texels = level + (size_t)face * (size_t)side * (size_t)side;
 	const float x = (s + 1.0f) / 2.0f * (float)side - 0.5f;
 	const float y = (t + 1.0f) / 2.0f * (float)side - 0.5f;
 	const float fx = x - std::floor(x);
@@ -292,10 +296,11 @@ static float cube_level(const CloudsCube *cube, vec3 direction, uint32_t index)
 
 inline vec4 textureLod(const samplerCube &sampler, vec3 direction, float level)
 {
-	const float held = clamp(level, 0.0f, (float)(CLOUDS_FACE_LEVELS - 1));
+	const uint32_t levels = sampler.cast ? (uint32_t)CLOUDCAST_FACE_LEVELS : (uint32_t)CLOUDS_FACE_LEVELS;
+	const float held = clamp(level, 0.0f, (float)(levels - 1));
 	const uint32_t finer = (uint32_t)held;
-	const uint32_t coarser = finer + 1 < CLOUDS_FACE_LEVELS ? finer + 1 : finer;
-	const float value = mix(cube_level(sampler.cube, direction, finer), cube_level(sampler.cube, direction, coarser),
+	const uint32_t coarser = finer + 1 < levels ? finer + 1 : finer;
+	const float value = mix(cube_level(sampler, direction, finer), cube_level(sampler, direction, coarser),
 		held - (float)finer);
 	return vec4(value, 0.0f, 0.0f, 1.0f);
 }
@@ -996,6 +1001,8 @@ struct Scene {
 	std::vector<Level> night;
 	std::vector<Level> none;
 	CloudsCube cube;
+	// The forecast model's clouds, while the frames drawn are of those.
+	const CloudcastCube *cast = nullptr;
 	std::vector<uint8_t> noise;
 	City city;
 	// The borders and the names, and the file they are read from where it lies.
@@ -1943,6 +1950,8 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path, La
 	const Vec3 sun = sun_direction(utc);
 	CloudsLayer layer;
 	clouds_layer(camera.height, &layer);
+	if (scene.cast)
+		layer.face = (float)CLOUDCAST_FACE_SIZE;
 	float cloud_constants[CLOUDS_CONSTANTS];
 	clouds_constants(&layer, &camera, sun, view.clear ? 0.0f : 1.0f, CLOUDS_HEIGHT, cloud_constants);
 	// The part of their frame the app draws the clouds in: the rest stays clear, as on the console.
@@ -1964,6 +1973,7 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path, La
 		static_assert(sizeof pc == sizeof cloud_constants, "cloud.frag's constants are nine vec4");
 		memcpy(&pc, cloud_constants, sizeof cloud_constants);
 		u_cover.cube = &scene.cube;
+		u_cover.cast = scene.cast;
 		u_noise.values = scene.noise.data();
 		u_noise.side = CLOUDS_NOISE_SIZE;
 		for (uint32_t x = 0; x < CLOUDS_WIDTH; x++) {
@@ -2018,7 +2028,9 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path, La
 		u_night.wraps = true;
 		u_night.level = level_for(camera, (float)scene.night[0].width, (float)HEIGHT);
 		u_cover.cube = &scene.cube;
-		u_cover.level = level_for(camera, 4.0f * (float)CLOUDS_FACE_SIZE, (float)HEIGHT);
+		u_cover.cast = scene.cast;
+		u_cover.level = level_for(camera, 4.0f * (scene.cast ? (float)CLOUDCAST_FACE_SIZE : (float)CLOUDS_FACE_SIZE),
+			(float)HEIGHT);
 		u_field_before.levels = u_field_after.levels = u_ramp.levels = &scene.none;
 	};
 	// The ground as it stands, into a frame of its own, nearest first by its depth.
@@ -2711,6 +2723,64 @@ int main(int argc, char **argv)
 	free(tile);
 	atlas_close(&scene.atlas);
 	city_mesh_free(&scene.city.mesh);
+	// The forecast model's clouds, as the app shows them for an hour the satellites have no picture of: the three
+	// layers of a step as UCAR's server sent them, made into a map and wrapped onto the smaller cube, as the app
+	// does.
+	{
+		static const char *const paths[CLOUDCAST_LAYERS] = {
+			"tests/gfs/low.dods.gz", "tests/gfs/middle.dods.gz", "tests/gfs/high.dods.gz",
+		};
+		const std::vector<uint8_t> about = read_file("tests/gfs/about.das.gz");
+		uint8_t *text = NULL;
+		size_t text_bytes = 0;
+		double reference = 0.0;
+		char cast_why[CLOUDCAST_WHY_MAX] = "what its times count from isn't in tests/gfs/about.das.gz";
+		bool made = !about.empty() && gzip_unpack(about.data(), about.size(), &text, &text_bytes) &&
+			cloudcast_reference((const char *)text, text_bytes, &reference);
+		free(text);
+		CloudcastLayer layers[CLOUDCAST_LAYERS] = {};
+		for (uint32_t layer = 0; layer < CLOUDCAST_LAYERS && made; layer++) {
+			const std::vector<uint8_t> packed_layer = read_file(paths[layer]);
+			uint8_t *answer = NULL;
+			size_t answer_bytes = 0;
+			snprintf(cast_why, sizeof cast_why, "%s didn't unpack", paths[layer]);
+			made = !packed_layer.empty() &&
+				gzip_unpack(packed_layer.data(), packed_layer.size(), &answer, &answer_bytes) &&
+				cloudcast_layer_parse(&layers[layer], reference, answer, answer_bytes, cast_why);
+			free(answer);
+		}
+		Cloudcast cast = {};
+		CloudcastWrap wrap = {};
+		CloudcastCube cast_cube = {};
+		made = made && cloudcast_make(&cast, layers, cast_why) && cloudcast_wrap_make(&wrap) &&
+			cloudcast_cube_make(&cast_cube) && cloudcast_cube_fill(&cast, &wrap, cast.times[0], &cast_cube);
+		for (uint32_t layer = 0; layer < CLOUDCAST_LAYERS; layer++)
+			cloudcast_layer_free(&layers[layer]);
+		if (!made) {
+			fprintf(stderr, "preview: tests/gfs made no clouds: %s\n", cast_why);
+			return 1;
+		}
+		scene.cast = &cast_cube;
+		static const View model_views[] = {
+			{ "the forecast model's clouds: the whole Earth at noon over Africa", 5.0f, 15.0f, 2.3f, 0.0f, 0.0f, 0.0f },
+			{ "the model's clouds: the day's edge over the Atlantic", -20.0f, -75.0f, 0.9f, 0.0f, 0.0f, 0.0f },
+			{ "the model's clouds: the Southern Ocean from 1,900 km", -48.0f, 20.0f, 0.3f, 35.0f, 20.0f, 0.0f },
+			{ "the model's clouds: from 400 km, tipped", -48.0f, 20.0f, 0.12f, 62.0f, 30.0f, 0.0f },
+			{ "the model's clouds: from 150 km, straight down", -48.0f, 20.0f, 0.024f, 0.0f, 0.0f, 0.0f },
+			{ "the model's clouds: over their tops at 14 km, toward the horizon", -48.0f, 20.0f, 0.012f, 80.0f, 70.0f, 0.0f },
+			{ "the model's clouds: inside the layer at 6 km", -48.0f, 20.0f, 0.0055f, 80.0f, 250.0f, 0.0f },
+			{ "the model's clouds: from under them at 1 km", -48.0f, 20.0f, 0.0010f, 80.0f, 270.0f, 0.0f },
+		};
+		for (size_t i = 0; i < sizeof model_views / sizeof model_views[0]; i++) {
+			char path[512];
+			snprintf(path, sizeof path, "%s/preview_model_%u.jpg", folder, (unsigned)i);
+			draw(scene, model_views[i], path);
+		}
+		scene.cast = nullptr;
+		cloudcast_cube_free(&cast_cube);
+		cloudcast_wrap_free(&wrap);
+		cloudcast_free(&cast);
+	}
 	clouds_cube_free(&scene.cube);
 	failed = failed || !check_roads();
 	return failed ? 1 : 0;
