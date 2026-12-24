@@ -3051,6 +3051,16 @@ static void credits_add(Credits *credits, bool stays, const char *text)
 	credits->stays[credits->count++] = stays;
 }
 
+// The traffic's vehicles are others' models, whose licences ask that they be named where they show; whoever
+// walks beside them was given to everybody, and is named all the same.
+static const char TRAFFIC_CREDIT[] = "Vehicles: Open Source Robotics Foundation (N. Koenig), CC BY 3.0; Open "
+	"Robotics, CC BY 4.0. People: Open Robotics.";
+
+static bool traffic_drawn(const App *app)
+{
+	return app->traffic_on && app->globe.traffic.vehicles_drawn + app->globe.traffic.walkers_drawn > 0;
+}
+
 static void credits_for(const App *app, Credits *credits)
 {
 	const Globe *const globe = &app->globe;
@@ -3085,6 +3095,8 @@ static void credits_for(const App *app, Credits *credits)
 		// The car is somebody's too, and is said so wherever it shows.
 		if (app->car.placed)
 			credits_add(credits, true, CAR_CREDIT);
+		if (traffic_drawn(app))
+			credits_add(credits, true, TRAFFIC_CREDIT);
 		char owners[OWNERS_MAX];
 		earth_draw_owners(&globe->earth, owners, sizeof owners);
 		(void)snprintf(text, sizeof text, "Map data: %s", owners[0] ? owners : "Google");
@@ -3101,6 +3113,8 @@ static void credits_for(const App *app, Credits *credits)
 	}
 	if (app->car.placed)
 		credits_add(credits, false, CAR_CREDIT);
+	if (traffic_drawn(app))
+		credits_add(credits, false, TRAFFIC_CREDIT);
 	// OpenFreeMap asks for these words wherever its tiles show.
 	if (globe->city.shown > 0.0f)
 		credits_add(credits, false, "Buildings: OpenFreeMap \xC2\xA9 OpenMapTiles Data from OpenStreetMap");

@@ -439,7 +439,7 @@ enum {
 	NAME_MAX_BYTES = 96,
 };
 
-_Static_assert(WALKER_POSES <= FLEET_POSES_MAX, "the app has room for so many poses");
+_Static_assert((int)WALKER_POSES <= (int)FLEET_POSES_MAX, "the app has room for so many poses");
 
 static const char WALKER_FILE[] = "walker.dae";
 static const char WALKER_PICTURE[] = "walker.png";

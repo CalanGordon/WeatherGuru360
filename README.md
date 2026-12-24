@@ -52,6 +52,18 @@ touches a wall stays, and so does anything green, as a tree's crown is.
 **Leaves** lie on the roads about the car, more of them along the kerbs. They rise as the car goes over
 and past them, are carried along in its wake, flutter down and settle again where they land.
 
+**Traffic** drives the roads about the place, and **people** walk beside them. Down over a town, cars,
+vans, trucks and coaches keep to their side of the road, the left where the country drives on the left,
+go as fast as the road's kind, slow for a bend and for whatever is ahead of them, the driven car too, and
+stop behind it; there are more by day than by night and more in a town than out of it. The vehicles are
+real models, made by the Open Source Robotics Foundation for its simulator: a hatchback and an SUV in
+twelve paints, a box van, a box truck and a coach, with their wheels turning and steering, a shadow under
+each, glass that mirrors the sky, and their lamps lit by night, the rear ones brighter under the brake.
+The people are one man with a walk of his own, Open Robotics's "Male visitor", drawn as 240 people: each
+with a shirt, shorts, hair, skin and height of their own, their legs and arms going as far as they have
+walked. None of it is anybody's real car or person: nobody gives the world's traffic away, so the roads
+are OpenStreetMap's and what goes along them is made up, and a footpath is taken to be beside every road.
+
 The ground's photographs are sharpened where they have an edge, a kerb or a line on the road, and
 smoothed where they are plain; what is bright glows a little; the colours are graded, warmer by day;
 and the frame's corners are a little darker than its middle, as a lens leaves them.
@@ -62,6 +74,7 @@ and the frame's corners are a little darker than its middle, as a lens leaves th
 | Right stick | tip the view up toward the horizon and turn it; click it to look straight down again, north up |
 | Triggers | right goes down toward the ground, left back out to space |
 | A | put a car on the ground where the camera looks, and get in; A again gets out, and the car stays there |
+| The cross | the small cross is the screen's middle: on an aircraft it says what is known of it, and on a blue mark it opens that camera's picture at the bottom right; A then holds the picture, A again fills the screen with it, and B goes back |
 | In the car | left stick steers, right trigger goes, left trigger brakes and then backs; right stick looks about the car, and a click of it goes through the camera's places: over the car, close behind it, far behind it; a click of the left stick turns street view on, and off again: it is off to start with. On the street photographs: right trigger goes on, the left stick held left or right takes the next turn, left trigger stops and then turns back |
 | B | hide or show the clouds |
 | LB and RB | go through the forecast's fields painted over the globe: temperature, humidity, rain, and none |
@@ -81,6 +94,18 @@ flight, type, registration, height, speed and heading written beside it. They ar
 show for no other hour of the timeline. All three sources are volunteers' receivers, and give their data
 for use that earns nothing: OpenSky's terms and adsb.fi's say so, and adsb.lol's is under the Open
 Database License.
+
+**Public cameras** are on it too, each a blue mark where its owner says it stands: Queensland's and New
+South Wales's roads, floods and waterways first, then Hong Kong's, London's, Finland's, British
+Columbia's, Iowa's and California's. Put the **cross** at the screen's middle on a mark and the camera's
+picture opens at the bottom right with its name and its owner's; **A** holds it there while the globe
+moves on, **A** again shows it over the whole screen, and **B** goes back a step. Where a camera's owner
+streams it openly, Iowa's, California's and the few of New South Wales's waterways that are up, the
+picture is **live video**: the stream is fetched piece by piece and decoded on the console, by FFmpeg's
+H.264 decoder, and says "Live video" beside it. Everywhere else, which is most of Australia's, the owner
+publishes a still that is made anew every so often, a minute or five, and the app shows each new one as
+it comes: no open list of live video of Australia's roads was found, only of stills. A stream that stops,
+or is of a kind the app doesn't take, leaves the camera to its still.
 
 **The screen.** At the top left a card has the app's name, the place looked at, the moment shown and what
 the forecast says there; at the bottom left two lines say what the buttons do, the pad's four as dots of
@@ -102,7 +127,10 @@ forecast is NOAA's GFS, a new run a day, through PacIOOS; the land's heights are
 Amazon; the buildings, the woods and the parks are OpenStreetMap's, through
 OpenFreeMap's tiles; the borders and the names are Natural Earth's, built into the app; the car is Khronos's
 "Car Concept" by Eric Chadwick of Darmstadt Graphics Group, built into the app too; the time is asked of
-Open-Meteo; the aircraft are the OpenSky Network's, adsb.lol's and adsb.fi's (`assets/README.md`).
+Open-Meteo; the aircraft are the OpenSky Network's, adsb.lol's and adsb.fi's; the cameras are their owners',
+each named with its picture; the traffic's vehicles are the Open Source Robotics Foundation's and Open
+Robotics's models and the people Open Robotics's, built into the app; and the video is decoded by FFmpeg
+(`assets/README.md`).
 
 The tiles it fetches are kept in `Hdd1:\Apps\WeatherGuru360\cache\`, so a place seen once comes back at once, and
 without a network; the forecast is kept there too, 13 MB of it, and shown from there until a newer one arrives. The
@@ -172,10 +200,12 @@ The photographs and the lines are their contributors', under CC BY-SA; the app n
 contributor on screen while they show, and keeps none of them on the console's drive.
 
 Made from [x360-app-template](https://github.com/CalanGordon/x360-app-template), and what follows is the template's
-own account of how it is built and shipped, which holds here too. This app adds two things to the template's build,
-each built once on GitHub and kept in its cache: glslang for its shaders, and libcurl on Mbed TLS for HTTPS,
-and two files made there of other people's work and built into the app, Natural Earth's borders and names and
-Khronos's car
+own account of how it is built and shipped, which holds here too. This app adds three things to the template's
+build,
+each built once on GitHub and kept in its cache: glslang for its shaders, libcurl on Mbed TLS for HTTPS and
+FFmpeg's H.264 decoder for the cameras' video,
+and three files made there of other people's work and built into the app, Natural Earth's borders and names,
+Khronos's car, and the traffic's vehicles and walker
 (`CLAUDE.md`, "What this app adds to the build").
 
 ## How it is built: x360-app-template
