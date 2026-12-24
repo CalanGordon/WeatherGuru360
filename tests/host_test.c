@@ -6160,7 +6160,7 @@ static void check_cams(void)
 		" \"state\" : null } }, { \"type\" : \"Feature\", \"id\" : \"C01504\", \"geometry\" : { \"type\" : \"Point\","
 		" \"coordinates\" : [ 24.2, 60.5, 0.0 ] }, \"properties\" : { \"name\" : \"vt2_Ei\", \"presets\" : [ ] } },"
 		" { \"type\" : \"Feature\", \"geometry\" : { \"type\" : \"Point\", \"coordinates\" : [ 25.0, 61.0, 0.0 ] },"
-		" \"properties\" : { \"name\" : \"vt3_Paha\", \"presets\" : [ { \"id\" : \"C1/../x\",
+		" \"properties\" : { \"name\" : \"vt3_Paha\", \"presets\" : [ { \"id\" : \"C1/../x\","
 		" \"inCollection\" : true } ] } } ] }";
 	added = cams_read(&cams, CAMS_FINLAND, finland, sizeof finland - 1);
 	check("cams: Finland's list gives a station by the first of its cameras in use, its name with spaces; none "
