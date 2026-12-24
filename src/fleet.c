@@ -310,7 +310,7 @@ void fleet_part_constants(const FleetGround *ground, const FleetModel *model, ui
 void fleet_pixel_constants(const double towards[3], const float sun[3], const float paint[3], float shown,
 	bool braking, bool shadow, float constants[FLEET_PIXEL_CONSTANTS])
 {
-	_Static_assert(FLEET_PIXEL_CONSTANTS == CAR_PIXEL_CONSTANTS, "a vehicle is lit as the car is");
+	_Static_assert((int)FLEET_PIXEL_CONSTANTS == (int)CAR_PIXEL_CONSTANTS, "a vehicle is lit as the car is");
 	// The hour's light is the car's own sums: only where it stands and its brake matter to them.
 	Car car;
 	memset(&car, 0, sizeof car);
