@@ -958,10 +958,11 @@ static void check_cloudcast(void)
 	CloudsLayer drawn;
 	clouds_layer(0.01f, &drawn);
 	const float middle_deck = ((float)cloudcast_value(0.0f, 1.0f, 0.0f) / 255.0f - CLOUDS_CLEAR) / full;
-	check("cloudcast: a clear sky is the map's clear; low cloud alone is a veil and no deck, and less the less of "
-		"it; middle cloud alone is a deck; and all three layers stand the tallest, short of the map's whole",
-		near(clear_value, CLOUDS_CLEAR, 0.003f) && low_deck < drawn.crisp[0] && low_deck > 0.15f &&
-		low_half < low_deck && middle_deck > drawn.crisp[0] &&
+	const float low_middle = ((float)cloudcast_value(1.0f, 1.0f, 0.0f) / 255.0f - CLOUDS_CLEAR) / full;
+	check("cloudcast: a clear sky is the map's clear; low cloud alone is none, and thickens what is over it; "
+		"middle cloud alone is a deck; and all three layers stand the tallest, short of the map's whole",
+		near(clear_value, CLOUDS_CLEAR, 0.003f) && near(low_deck, 0.0f, 0.003f) && near(low_half, 0.0f, 0.003f) &&
+		middle_deck > drawn.crisp[0] && low_middle > middle_deck + 0.05f &&
 		cloudcast_value(1.0f, 1.0f, 0.0f) > cloudcast_value(1.0f, 0.0f, 0.0f) &&
 		cloudcast_value(0.0f, 0.0f, 1.0f) > cloudcast_value(0.0f, 0.0f, 0.5f) && storm > 0.7f && storm < 0.9f &&
 		cloudcast_value(2.0f, -1.0f, 0.0f) == cloudcast_value(1.0f, 0.0f, 0.0f));
@@ -1055,7 +1056,8 @@ static void check_cloudcast(void)
 	Cloudcast cast;
 	check("cloudcast: layers of other hours than one another make no map",
 		!cloudcast_make(&cast, mixed, why) && why[0] && !cast.values);
-	const CloudcastLayer alike[CLOUDCAST_LAYERS] = { low, clear_layer, clear_layer };
+	// The cloud is the middle layer's: low cloud alone makes none.
+	const CloudcastLayer alike[CLOUDCAST_LAYERS] = { clear_layer, low, clear_layer };
 	const bool cast_made = cloudcast_make(&cast, alike, why);
 	check("cloudcast: three layers of the same steps make a map a step", cast_made && cast.steps == 2);
 	if (!cast_made)
@@ -1064,8 +1066,8 @@ static void check_cloudcast(void)
 	const float lat = 40.0f * APP_DEGREES;
 	const float lon = -100.0f * APP_DEGREES;
 	const double start = cast.times[0];
-	const float deck = (float)cloudcast_value(1.0f, 0.0f, 0.0f) / 255.0f;
-	const float half = (float)cloudcast_value(0.5f, 0.0f, 0.0f) / 255.0f;
+	const float deck = (float)cloudcast_value(0.0f, 1.0f, 0.0f) / 255.0f;
+	const float half = (float)cloudcast_value(0.0f, 0.5f, 0.0f) / 255.0f;
 	check("cloudcast: the map's value at a place and a moment is between its steps and its places: the cloud at 40 "
 		"north, 100 west, grows from the first step to the second, and far from it the sky is clear",
 		near(cloudcast_at(&cast, start, lat, lon), half, 0.005f) &&

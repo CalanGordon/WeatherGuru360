@@ -422,9 +422,10 @@ meshes. Without the token it is as described above, and both ways are kept worki
   number and not their time: what the times count from is in the dataset's text (its DAS), the times in
   a small answer of their own, and a layer of 22 steps of 181 by 360 places is 5.5 MB, 1.4 gzipped. The
   three layers of a place make one value such as the satellites' map has (`cloudcast_value`): low cloud
-  alone a fifth of the way to full cloud, a veil from far out and nothing from near, as that map, which is
-  of how cold a cloud's top is, hardly has it; middle or high cloud alone under a half; all three, a
-  front or a storm, three quarters. With a third for low cloud the model's sky had three times the
+  alone none, as that map, which is of how cold a cloud's top is, hardly has it, and it only thickens what
+  is over it; middle cloud alone a thin deck and high cloud alone a little more; all three, a front or a
+  storm, three quarters of the way to full cloud. By the sample that is cloud over half the sky. With a
+  third for low cloud and nothing taken off, the model's sky had a veil over 85% of it, three times the
   satellites' cloud (`previews/preview_model_0.jpg` of build 4181139). A moment's map is made between the two
   steps about it and wrapped onto a cube of 128 texels a side by a table worked out once
   (`cloudcast_cube_fill`), a face's outermost texels holding the value at its very edge

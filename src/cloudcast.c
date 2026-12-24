@@ -16,13 +16,16 @@ static const char *const VARIABLES[CLOUDCAST_LAYERS] = {
 	"High_cloud_cover_high_cloud",
 };
 static const char *const NAMES[CLOUDCAST_LAYERS] = { "low", "middle", "high" };
-// How much of the map's whole a layer that covers all the sky comes to by itself. Low cloud is warm, and the
-// satellites' map, which is of how cold a cloud's top is, hardly has it: so a low deck alone is under what
-// cloud.frag draws as cloud from near, and a veil from far out. With the first numbers, a third for it, the
-// model's sky had three times the satellites' cloud, and the land was under a grey sheet. Middle or high
-// cloud alone is under a half, as thin high cloud is no brighter in that map than cloud half as high; the
-// three together are a front's or a storm's, and come to three quarters.
-static const float SHARE[CLOUDCAST_LAYERS] = { 0.22f, 0.42f, 0.48f };
+// How much of the map's whole a layer that covers all the sky comes to by itself, and how much of that sum is
+// taken for a clear sky. Low cloud is warm, and the satellites' map, which is of how cold a cloud's top is,
+// hardly has it: so low cloud alone is none, and only thickens what is over it. Middle cloud alone is a thin
+// deck and high cloud alone a little more, as thin high cloud is no brighter in that map than cloud half as
+// high; the three together are a front's or a storm's, and come to three quarters. By the sample of 24
+// December 2026 that is cloud over half the sky and a deck over two fifths of it. The first numbers, a third
+// for low cloud and nothing taken off, had a veil over 85% of the sky, three times the satellites' cloud, and
+// the land under a grey sheet.
+static const float SHARE[CLOUDCAST_LAYERS] = { 0.15f, 0.45f, 0.55f };
+static const float CLEAR_UNDER = 0.15f;
 
 enum {
 	HEADER_MAX_BYTES = 4096,
@@ -299,7 +302,8 @@ uint8_t cloudcast_value(float low, float middle, float high)
 	float clear = 1.0f;
 	for (uint32_t layer = 0; layer < CLOUDCAST_LAYERS; layer++)
 		clear *= 1.0f - SHARE[layer] * fminf(fmaxf(covers[layer], 0.0f), 1.0f);
-	return (uint8_t)((CLOUDS_CLEAR + (CLOUDS_FULL - CLOUDS_CLEAR) * (1.0f - clear)) * 255.0f + 0.5f);
+	const float cover = fmaxf(1.0f - clear - CLEAR_UNDER, 0.0f) / (1.0f - CLEAR_UNDER);
+	return (uint8_t)((CLOUDS_CLEAR + (CLOUDS_FULL - CLOUDS_CLEAR) * cover) * 255.0f + 0.5f);
 }
 
 bool cloudcast_make(Cloudcast *cast, const CloudcastLayer layers[CLOUDCAST_LAYERS], char why[CLOUDCAST_WHY_MAX])

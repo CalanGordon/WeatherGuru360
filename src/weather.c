@@ -30,9 +30,9 @@ enum {
 	CLOUDS_TIMEOUT_S = 180,
 	CLOUDS_SMALL_TIMEOUT_S = 60,
 	// A place has cloud if its value is this much over a clear sky's, of 255; and the model has some over
-	// this share of the Earth's places at the least and the most, in hundredths: it is seven tenths or so.
+	// this share of the Earth's places at the least and the most, in hundredths: it is a half or so.
 	CLOUDY_OVER = 8,
-	CLOUDY_LEAST = 30,
+	CLOUDY_LEAST = 15,
 	CLOUDY_MOST = 98,
 	// The time is asked for as the network starts, and certificates and the forecast's hours both go by it.
 	CLOCK_WAIT_S = 45,
