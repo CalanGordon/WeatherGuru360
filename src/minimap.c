@@ -687,14 +687,23 @@ uint32_t minimap_street(const MinimapWindow *window, float east, float north, fl
 	return found;
 }
 
-// Half a road from kerb to kerb, with the cars parked along it, by its kind: a lane, a street, a main road, a
-// motorway's one side.
-static const float ROADWAY_HALF_M[MINIMAP_KINDS] = { 3.0f, 5.5f, 7.5f, 9.0f };
+// Half of what is taken for a road where Google's meshes are drawn with the roads known, by its kind: a
+// lane, a street, a main road, a motorway's one side. From kerb to kerb with the cars parked along it, and
+// generous: a main road in a city's middle is six lanes, and what stands in a road's way and is low goes
+// down onto it whether it is a car or not. A map of roads has their middles, not their widths.
+static const float ROADWAY_HALF_M[MINIMAP_KINDS] = { 3.0f, 6.0f, 10.5f, 12.0f };
+// And half of what is surely road, for what is laid on one: the leaves.
+static const float ROAD_HALF_M[MINIMAP_KINDS] = { 3.0f, 5.0f, 7.0f, 8.5f };
 enum { ROADWAY_FOUND_MAX = 40 };
 // Two pieces are one if an end of each is within this far of the other's, metres, and they turn by less
 // than the angle whose cosine this is, 6 degrees.
 static const float ROADWAY_JOINED_M = 0.6f;
 static const float ROADWAY_STRAIGHT = 0.9945f;
+
+float minimap_road_half_m(uint32_t kind)
+{
+	return ROAD_HALF_M[kind < MINIMAP_KINDS ? kind : MINIMAP_KINDS - 1];
+}
 
 float minimap_roadway_half_m(uint32_t kind)
 {
@@ -835,7 +844,7 @@ void minimap_near(const MinimapWindow *window, float east, float north, float re
 	// From the last, as the window has its greatest roads last: with more than fit it is lanes that are left out.
 	for (uint32_t i = window->known ? window->road_count : 0; i > 0 && near->count < MINIMAP_NEAR_MAX; i--) {
 		const MinimapShown *const piece = &window->roads[i - 1];
-		const float within = reach_m + minimap_roadway_half_m(piece->kind);
+		const float within = reach_m + minimap_road_half_m(piece->kind);
 		if (fminf(piece->from[0], piece->to[0]) - east > within || fmaxf(piece->from[0], piece->to[0]) - east < -within ||
 			fminf(piece->from[1], piece->to[1]) - north > within ||
 			fmaxf(piece->from[1], piece->to[1]) - north < -within)
@@ -846,25 +855,35 @@ void minimap_near(const MinimapWindow *window, float east, float north, float re
 }
 
 float minimap_road_away(const MinimapWindow *window, const MinimapNear *near, float east, float north,
-	float reach_m, float *half_m)
+	float reach_m, float *half_m, float nearest[2])
 {
 	float least = reach_m;
 	*half_m = 0.0f;
+	nearest[0] = east;
+	nearest[1] = north;
 	for (uint32_t i = 0; window->known && i < near->count; i++) {
 		if (near->pieces[i] >= window->road_count)
 			continue;
 		const MinimapShown *const piece = &window->roads[near->pieces[i]];
 		// Most pieces are nowhere near: those are passed over before any root is taken.
-		const float half = minimap_roadway_half_m(piece->kind);
+		const float half = minimap_road_half_m(piece->kind);
 		const float within = least + half;
 		if (fminf(piece->from[0], piece->to[0]) - east > within || fmaxf(piece->from[0], piece->to[0]) - east < -within ||
 			fminf(piece->from[1], piece->to[1]) - north > within ||
 			fmaxf(piece->from[1], piece->to[1]) - north < -within)
 			continue;
-		const float away = sqrtf(away_squared(piece, east, north)) - half;
+		const float along_e = piece->to[0] - piece->from[0];
+		const float along_n = piece->to[1] - piece->from[1];
+		const float length_squared = along_e * along_e + along_n * along_n;
+		const float share = length_squared > 0.0f ? fminf(fmaxf(((east - piece->from[0]) * along_e +
+			(north - piece->from[1]) * along_n) / length_squared, 0.0f), 1.0f) : 0.0f;
+		const float on[2] = { piece->from[0] + along_e * share, piece->from[1] + along_n * share };
+		const float away = hypotf(east - on[0], north - on[1]) - half;
 		if (away < least) {
 			least = away;
 			*half_m = half;
+			nearest[0] = on[0];
+			nearest[1] = on[1];
 		}
 	}
 	return least;

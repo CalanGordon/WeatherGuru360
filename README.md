@@ -38,7 +38,7 @@ The **roads** about the car are tidied as they are drawn. What stands on a road 
 car as the aeroplane saw it, is pressed down onto the road and painted the road's own grey; the road's
 plain tarmac is smoothed and its lines and kerbs made sharper. Where the roads are comes from
 OpenStreetMap, and the mesh stays Google's, every vertex of it. A car that is only a flat picture on the
-road stays unless it is red or blue, and so does one under a tree or against a wall.
+road stays, and so does one under a tree or against a wall.
 
 **Leaves** lie on the roads about the car, more of them along the kerbs. They rise as the car goes over
 and past them, are carried along in its wake, flutter down and settle again where they land.

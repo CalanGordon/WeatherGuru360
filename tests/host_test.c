@@ -3412,6 +3412,8 @@ static void check_roadway(void)
 	ways.roads[3] = (MinimapShown){ { -40.0f, 0.0f }, { 100.0f, 0.0f }, MINIMAP_MAIN, 0xFF };
 	const float main_half = minimap_roadway_half_m(MINIMAP_MAIN);
 	const float street_half = minimap_roadway_half_m(MINIMAP_STREET);
+	const float away_main = minimap_road_half_m(MINIMAP_MAIN);
+	const float away_street = minimap_road_half_m(MINIMAP_STREET);
 
 	// About a place 10 m east and 5 m north of the crossing, 30 m about: the main road and the street, each
 	// cut to the circle, the longer first.
@@ -3453,17 +3455,21 @@ static void check_roadway(void)
 	MinimapNear near;
 	minimap_near(&ways, 30.0f, 10.0f, 40.0f, &near);
 	float half = 0.0f;
-	const float beside = minimap_road_away(&ways, &near, 30.0f, 15.0f, 12.0f, &half);
-	const bool beside_right = fabsf(beside - (15.0f - main_half)) < 0.01f && half == main_half;
-	const float on = minimap_road_away(&ways, &near, 30.0f, 3.0f, 12.0f, &half);
-	const bool on_right = fabsf(on - (3.0f - main_half)) < 0.01f && half == main_half;
-	const float by_street = minimap_road_away(&ways, &near, 2.0f, 30.0f, 12.0f, &half);
-	const bool street_right = fabsf(by_street - (2.0f - street_half)) < 0.01f && half == street_half;
+	float nearest[2];
+	const float beside = minimap_road_away(&ways, &near, 30.0f, 15.0f, 12.0f, &half, nearest);
+	const bool beside_right = fabsf(beside - (15.0f - away_main)) < 0.01f && half == away_main &&
+		fabsf(nearest[0] - 30.0f) < 0.01f && fabsf(nearest[1]) < 0.01f;
+	const float on = minimap_road_away(&ways, &near, 30.0f, 3.0f, 12.0f, &half, nearest);
+	const bool on_right = fabsf(on - (3.0f - away_main)) < 0.01f && half == away_main;
+	const float by_street = minimap_road_away(&ways, &near, 2.0f, 30.0f, 12.0f, &half, nearest);
+	const bool street_right = fabsf(by_street - (2.0f - away_street)) < 0.01f && half == away_street &&
+		fabsf(nearest[0]) < 0.01f && fabsf(nearest[1] - 30.0f) < 0.01f;
 	MinimapNear far;
 	minimap_near(&ways, 300.0f, -300.0f, 40.0f, &far);
-	check("minimap: a place is so far from the nearest road's edge, under 0 on the road, and nowhere near one where "
-		"none is", near.count == 2 && beside_right && on_right && street_right && far.count == 0 &&
-		minimap_road_away(&ways, &far, 300.0f, -300.0f, 12.0f, &half) == 12.0f && half == 0.0f);
+	check("minimap: a place is so far from the nearest road's edge, under 0 on the road, with that road's middle "
+		"beside it, and nowhere near one where none is", near.count == 2 && beside_right && on_right && street_right &&
+		far.count == 0 &&
+		minimap_road_away(&ways, &far, 300.0f, -300.0f, 12.0f, &half, nearest) == 12.0f && half == 0.0f);
 }
 
 // The ground for the leaves' check: level at 5 m, with a road 8 m wide that goes north through the middle

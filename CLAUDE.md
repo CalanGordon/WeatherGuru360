@@ -185,15 +185,19 @@ meshes. Without the token it is as described above, and both ways are kept worki
   A mesh within 170 m of the car is drawn with `src/shaders/earth_road.vert`, which is `earth.vert` and
   the roads besides: up to six pieces of road from the mesh's own middle (`minimap_roadway` in
   `src/minimap.c`, of the little map's window of OpenStreetMap's roads, each as wide as its kind is
-  taken to be: 6, 11, 15 and 18 m), worked out for six meshes a frame. A vertex on a road goes down by its
-  level, and `earth.frag` paints what went down the road's grey, as it does what lies flat on a road and
-  is red or blue, a car that was moving; on a road the plain is smoothed more and an edge made more of.
+  taken to be, 6, 12, 21 and 24 m, which is generous, as a map of roads has their middles and not their
+  widths, and the main street of a city's middle is six lanes), worked out for six meshes a frame. A
+  vertex on a road goes down by its level, and `earth.frag` paints what went down the road's grey; on a
+  road the plain is smoothed more and an edge made more of.
   Where the roads are is OpenStreetMap's word, not anything read out of the tiles, every vertex is still
   the mesh's own, and nothing is listed or kept: Google's policy page rules out "Object detection or
   identification" as a use that isn't showing the tiles, and says nothing of how they are drawn. **What
-  it can't do:** a car flat in the picture that is white, grey or black stays; so does one under a tree,
-  against a wall or across two meshes; the roads' widths are guesses, so a car parked beyond them stays
-  and a planter within them goes; and it is only near the car, as only there are the roads known.
+  it can't do:** a car that is only flat in the picture stays, as by its colour alone it can't be told
+  from a shop's sign or a line on the road; so does one under a tree, against a wall or across two
+  meshes; whatever else is low and within a road's width goes down with the cars, a bin or a low wall;
+  and it is only near the car, as only there are the roads known. Build 1ca471f's run showed the cars
+  parked along a main street as lumps of a metre or so, which is what this is for, and beside the trees
+  grey shards as high as they are, most likely lamp posts as Google's meshes have them, which stay.
   A mesh that reaches under 500 m from its middle also has its heights kept as a grid of 48 by 48 cells
   (`EarthGrid` in `src/earth.h`), each the highest of the mesh over the cell, made on the loader's thread and
   kept with the mesh: the mesh itself is on the GPU and too many triangles to ask, and the car and its
@@ -346,7 +350,9 @@ meshes. Without the token it is as described above, and both ways are kept worki
 - `src/leaves.c`: leaves, with no xsdk call in it: the picture of leaves the trees' crowns are drawn with
   (above), and the leaves that lie on the road about a driven car. 900 at the most, within 28 m of the
   car, each the leaf of a square of 60 cm of the ground that the sums say has one, on a road or within
-  0.8 m of it (`minimap_road_away`, of the roads near the car, `minimap_near`), three in ten of the
+  0.8 m of it (`minimap_road_away`, of the roads near the car, `minimap_near`, by narrower widths than
+  the meshes are told, 6, 10, 14 and 17 m, and nowhere over 1.2 m higher than the road's middle, which
+  a roof beside a narrow street is), three in ten of the
   squares along a kerb and a quarter of that down the road's middle; a square has one leaf at the most and
   no other until that one is gone, so what the car blew away stays away. Once the field has filled, new
   leaves lie only 20 m or more from the car. The car raises every leaf under it and some of those beside

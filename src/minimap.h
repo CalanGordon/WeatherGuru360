@@ -141,8 +141,10 @@ typedef struct {
 	uint32_t count;
 	float pieces[MINIMAP_ROADWAY_PIECES][MINIMAP_ROADWAY_FLOATS];
 } MinimapRoadway;
-// Half a road's width by its kind, metres.
+// Half of what is taken for a road's width by its kind, metres, where the meshes are drawn with the roads
+// known, which is generous; and half of what is surely road, which the leaves lie on.
 float minimap_roadway_half_m(uint32_t kind);
+float minimap_road_half_m(uint32_t kind);
 // The roadway about a place of the window, metres east and north of its middle, within reach_m: the pieces of
 // road that come within the circle, cut to it, those that go on straight from one another made one, and the
 // longest of them kept. How many.
@@ -160,9 +162,10 @@ typedef struct {
 // places about it, as a window has a thousand pieces and a street a dozen.
 void minimap_near(const MinimapWindow *window, float east, float north, float reach_m, MinimapNear *near);
 // How far a spot of the window is from the edge of the nearest of those roads, metres, under 0 on the
-// road; and half that road's width. reach_m where none comes within it.
+// road; half that road's width; and the spot of that road's middle that is nearest. reach_m where none
+// comes within it.
 float minimap_road_away(const MinimapWindow *window, const MinimapNear *near, float east, float north,
-	float reach_m, float *half_m);
+	float reach_m, float *half_m, float nearest[2]);
 
 // The map as it shows a window: where its middle is in the window, which way is up on it, clockwise from
 // north, half its side in metres and in pixels, and a letter's width and height in pixels.

@@ -1585,6 +1585,8 @@ static float map_bottom(const App *app)
 
 // How far from a spot a road is looked for, for the leaves that lie on it, metres.
 static const float FALLEN_ROAD_REACH_M = 12.0f;
+// A leaf lies no higher than this over the middle of its road, metres.
+static const float FALLEN_OVER_ROAD_M = 1.2f;
 
 // The ground the leaves on the road lie on (leaves.h), and how far a place is from a road. Where Google's
 // meshes are the ground only the road of the map about the car will do: anything else there may be a roof.
@@ -1610,9 +1612,28 @@ static bool fallen_ground(void *context, const double towards[3], float *metres,
 		east += step * app->fallen_east[axis];
 		north += step * app->fallen_north[axis];
 	}
-	*off_road = minimap_road_away(&app->map_window, &app->fallen_near,
-		app->fallen_at[0] + (float)(east * app->car.radius_m), app->fallen_at[1] + (float)(north * app->car.radius_m),
-		FALLEN_ROAD_REACH_M, half_m);
+	const float at[2] = { app->fallen_at[0] + (float)(east * app->car.radius_m),
+		app->fallen_at[1] + (float)(north * app->car.radius_m) };
+	float nearest[2];
+	*off_road = minimap_road_away(&app->map_window, &app->fallen_near, at[0], at[1], FALLEN_ROAD_REACH_M, half_m,
+		nearest);
+	// A map of roads has no widths, so a place within a road's may be a house beside a narrow one. A leaf
+	// lies where the ground is about as high as it is at the road's middle, and not on a roof or a wall.
+	if (app->earth_view && *off_road < FALLEN_ROAD_REACH_M) {
+		double middle[3];
+		double length_squared = 0.0;
+		for (uint32_t axis = 0; axis < 3; axis++) {
+			middle[axis] = towards[axis] + (app->fallen_east[axis] * (double)(nearest[0] - at[0]) +
+				app->fallen_north[axis] * (double)(nearest[1] - at[1])) / app->car.radius_m;
+			length_squared += middle[axis] * middle[axis];
+		}
+		const double length = sqrt(length_squared);
+		for (uint32_t axis = 0; axis < 3; axis++)
+			middle[axis] /= length;
+		float middle_m = 0.0f;
+		if (roadbed_road(&app->roadbed, middle, &middle_m) && *metres > middle_m + FALLEN_OVER_ROAD_M)
+			return false;
+	}
 	return true;
 }
 

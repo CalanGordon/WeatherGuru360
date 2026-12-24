@@ -70,14 +70,11 @@ void main()
 	float nearer = clamp(1.0 - away * pc.grain.y, 0.0, 1.0);
 	float fine = (texture(u_grain, v_grain * (pc.grain.z * step(0.001, nearer))).r - pc.grain_middle.x) * nearer;
 	// What stood on a road and was pressed flat (earth_road.vert) has the road's grey in place of its own
-	// picture, a car's; so has what lies flat on a road and is far more coloured than a road is, a car that
-	// was moving: red or blue, and not green, as a verge is, nor yellow or the red of brick, as a line on
-	// the road and a pavement are. The grey keeps a little of how light the place was, so that one in the
-	// shade is darker, and has the road's grain.
+	// picture, a car's. The grey keeps a little of how light the place was, so that one in the shade is
+	// darker, and has the road's grain. What only lies flat in the picture keeps its picture: by its colour
+	// alone a car can't be told from a shop's sign or a line on the road.
 	float soft_light = dot(soft, vec3(0.30, 0.50, 0.20));
-	float paint = max(max(soft.r, soft.g), soft.b) - min(min(soft.r, soft.g), soft.b);
-	float warm = clamp((soft.g - soft.b) * 8.0, 0.0, 1.0);
-	float repaint = clamp(max(v_road.y * 12.0, (paint - 0.25) * 6.0 * (1.0 - warm)), 0.0, 1.0) * road;
+	float repaint = clamp(v_road.y * 12.0, 0.0, 1.0);
 	vec3 tarmac = pc.road.rgb * (clamp(soft_light / max(dot(pc.road.rgb, vec3(0.30, 0.50, 0.20)), 0.02),
 		0.8, 1.12) * (1.0 + fine * 0.5));
 	photo = mix(photo, tarmac, repaint);
