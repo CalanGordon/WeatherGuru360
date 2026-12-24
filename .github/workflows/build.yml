@@ -465,7 +465,8 @@ jobs:
           set -euo pipefail
           cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$XSDK_HOME/xsdk/cmake/xsdk.cmake" \
             -DXSDK_TOOLCHAIN="$XSDK_HOME/xsdk-gcc" -DAPP_DEPS="$XSDK_HOME/cache/deps" \
-            -DAPP_ATLAS="$XSDK_HOME/cache/atlas" -DCMAKE_BUILD_TYPE=RelWithDebInfo
+            -DAPP_ATLAS="$XSDK_HOME/cache/atlas" -DAPP_VIDEO="$XSDK_HOME/cache/video" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo
           cmake --build build
           # The functions that take the most stack, largest first (CMakeLists.txt, -fstack-usage): a thread has
           # 1 MB, and one that runs out of it hangs the console with nothing in the log.
@@ -520,6 +521,11 @@ jobs:
             echo "Mbed TLS (https://github.com/xenosworks/mbedtls-xenon, commit $MBEDTLS_SHA), under this licence:"
             echo
             cat "$XSDK_HOME/cache/deps/licenses/mbedtls.txt"
+            echo
+            echo "FFmpeg (https://github.com/FFmpeg/FFmpeg, $FFMPEG_TAG, commit $FFMPEG_SHA): libavcodec and libavutil,"
+            echo "configured as deps/ffmpeg.sh has it, with its H.264 decoder alone, under this licence:"
+            echo
+            cat "$XSDK_HOME/cache/video/licenses/ffmpeg.txt"
             echo
             echo "Mozilla's CA certificate list, as curl publishes it (https://curl.se/docs/caextract.html), under the"
             echo "Mozilla Public License 2.0 (https://www.mozilla.org/MPL/2.0/)."
