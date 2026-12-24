@@ -1,6 +1,8 @@
-// Fetches the cameras' lists (src/cams.h), one after another on a thread, Australia's first, and on another
-// thread the picture of the one camera the app is looking at: its still, asked for again as often as its owner
-// makes a new one. Nothing of either is kept on disk.
+// Fetches the cameras' lists (src/cams.h), one after another on a thread, Australia's first; on another the
+// picture of the one camera the app is looking at: its still, asked for again as often as its owner makes a new
+// one, and, where the camera has a stream of video (HLS, src/hls.h), the stream's segments as they come; and on
+// a third thread decodes those (src/video.h) and shows each picture when it is due. A stream that can't be
+// had or decoded leaves the camera to its still. Nothing of any of it is kept on disk.
 #ifndef APP_CAMS_LOADER_H
 #define APP_CAMS_LOADER_H
 
@@ -20,6 +22,10 @@ typedef struct {
 	// Pictures had, and requests for one that came to nothing.
 	uint32_t pictures;
 	uint32_t pictures_failed;
+	// Segments of streams fetched, pictures of streams shown, and streams given up.
+	uint32_t segments;
+	uint32_t frames;
+	uint32_t streams_failed;
 	// Cameras that were watched.
 	uint32_t watched;
 } CamsLoaderCounts;
@@ -42,6 +48,26 @@ typedef struct {
 	float age;
 } CamsFeed;
 
+// The check the loader makes of the video's decoder when it starts: the two seconds of a camera's stream that
+// are built in, taken apart and decoded as any stream is.
+typedef struct {
+	// The check has been made.
+	bool done;
+	bool opened;
+	// The units the segment gave and the pictures that came out of them, and their size.
+	uint32_t units;
+	uint32_t pictures;
+	uint32_t width;
+	uint32_t height;
+	// The sum over every sample of them is the one the build's own machine got (VIDEO_SAMPLE_SUM).
+	bool same;
+	// How long a picture took to decode, on average and at the most, and to make into colours; and all of it.
+	float ms;
+	float ms_slowest;
+	float ms_colours;
+	float seconds;
+} CamsVideoCheck;
+
 // The picture's rows of 0xAARRGGBB words, `stride` words apart, `width` of them used in each of `height` rows.
 typedef void (*CamsTake)(void *context, const uint32_t *argb, uint32_t stride, uint32_t width, uint32_t height);
 
@@ -54,9 +80,13 @@ const Cams *cams_loader_table(void);
 uint32_t cams_loader_count(void);
 // Which camera's picture is wanted: one of the first cams_loader_count(), or -1 for none.
 void cams_loader_watch(int32_t index);
+// Whether the picture fills the frame: a stream's pictures are then made as large as they come, 1280 by 720
+// at the most, and in the corner no wider than 640.
+void cams_loader_large(bool large);
 void cams_loader_feed(CamsFeed *feed);
 // Hands over the picture held, if it is another than *serial names, which is then set to it. False if not.
 bool cams_loader_take(uint32_t *serial, CamsTake take, void *context);
 void cams_loader_counts(CamsLoaderCounts *counts);
+void cams_loader_video_check(CamsVideoCheck *check);
 
 #endif

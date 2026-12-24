@@ -27,4 +27,10 @@ extern const Asset asset_car;
 // (src/fleet.h, tools/fleet.c).
 extern const Asset asset_fleet;
 
+// Two seconds of a camera's video, 33 pictures of 480 by 270: the init file and a segment of the Iowa
+// Department of Transportation's stream of one of its cameras (tests/video/README.md), by which the app
+// checks its decoder when it starts (src/cams_loader.c).
+extern const Asset asset_video_init;
+extern const Asset asset_video_segment;
+
 #endif

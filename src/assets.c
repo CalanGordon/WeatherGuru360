@@ -30,6 +30,15 @@ static const unsigned char fleet[] = {
 #embed <fleet.bin>
 };
 
+// Two seconds of a traffic camera's stream as its server sent them (tests/video/README.md), which the build's
+// own machine decodes too (tests/video_test.c).
+static const unsigned char video_init[] = {
+#embed "../tests/video/iowa_init.mp4"
+};
+static const unsigned char video_segment[] = {
+#embed "../tests/video/iowa_segment.mp4"
+};
+
 const Asset asset_earth_day = { earth_day, sizeof earth_day };
 const Asset asset_earth_night = { earth_night, sizeof earth_night };
 const Asset asset_land = { land, sizeof land };
@@ -37,3 +46,5 @@ const Asset asset_ca_roots = { ca_roots, sizeof ca_roots };
 const Asset asset_atlas = { atlas, sizeof atlas };
 const Asset asset_car = { car, sizeof car };
 const Asset asset_fleet = { fleet, sizeof fleet };
+const Asset asset_video_init = { video_init, sizeof video_init };
+const Asset asset_video_segment = { video_segment, sizeof video_segment };

@@ -407,6 +407,8 @@ typedef struct {
 	bool traffic_near_known;
 	float traffic_seconds;
 	bool traffic_checked;
+	// The check of the video's decoder that the cameras' loader makes has been logged.
+	bool video_checked;
 	uint32_t traffic_vehicles_most;
 	uint32_t traffic_walkers_most;
 	MinimapWindow map_window;
@@ -2118,6 +2120,21 @@ static bool feed_covers(const App *app, float x, float y)
 // though the cross has moved on, or one that fills the frame.
 static void cams_frame(App *app, GlobeFrame *frame, float seconds, bool checking)
 {
+	if (!app->video_checked) {
+		CamsVideoCheck video;
+		cams_loader_video_check(&video);
+		if (video.done) {
+			app->video_checked = true;
+			app_log("video: the two seconds of a camera's stream that are built in: %u pictures of %ux%u from %u units "
+				"in %.2f s; %.1f ms a picture to decode, %.1f at the most, and %.1f to make into colours; their sum is "
+				"%s the build's machine got", (unsigned)video.pictures, (unsigned)video.width, (unsigned)video.height,
+				(unsigned)video.units, (double)video.seconds, (double)video.ms, (double)video.ms_slowest,
+				(double)video.ms_colours, video.same ? "the one" : "not the one");
+			app_check("video: the stream that is built in decodes to its 33 pictures of 480 by 270, the same to the last "
+				"bit as on the build's machine", video.opened && video.units == 33 && video.pictures == 33 &&
+				video.width == 480 && video.height == 270 && video.same);
+		}
+	}
 	cams_draw_update(&app->globe.cams, app->globe.earth_drawn);
 	const bool wanted = app->markers_on && !checking && !app->street_view;
 	const float step = seconds / AIRCRAFT_FADE_S;
@@ -2162,6 +2179,7 @@ static void cams_frame(App *app, GlobeFrame *frame, float seconds, bool checking
 		app->feed_mode = FEED_NONE;
 	}
 	cams_loader_watch(app->feed_cam);
+	cams_loader_large(app->feed_mode == FEED_FULL);
 	cams_loader_feed(&app->feed);
 	const float fade = seconds / FEED_FADE_S;
 	app->feed_shown = app->feed_cam >= 0 ? fminf(app->feed_shown + fade, 1.0f) : fmaxf(app->feed_shown - fade, 0.0f);
@@ -3855,10 +3873,12 @@ static void run(App *app)
 			cams_loader_counts(&cams);
 			if (cams.lists + cams.lists_failed > 0)
 				app_log("cams: %u cameras of %u lists, %u not had; %u marks on the GPU, %u near the frame's middle; "
-					"%u watched, %u pictures arrived, %u requests failed; the picture is %s", (unsigned)cams.cameras,
+					"%u watched, %u pictures arrived, %u requests failed; %u pictures of video shown from %u segments, "
+					"%u streams given up; the picture is %s", (unsigned)cams.cameras,
 					(unsigned)cams.lists, (unsigned)cams.lists_failed, (unsigned)app->globe.cams.written,
 					(unsigned)app->cam_spot_count, (unsigned)cams.watched, (unsigned)cams.pictures,
-					(unsigned)cams.pictures_failed, app->feed_mode == FEED_FULL ? "over the whole frame" :
+					(unsigned)cams.pictures_failed, (unsigned)cams.frames, (unsigned)cams.segments,
+					(unsigned)cams.streams_failed, app->feed_mode == FEED_FULL ? "over the whole frame" :
 					app->feed_mode == FEED_HELD ? "held in its corner" : app->feed_mode == FEED_PEEK ?
 					"in its corner" : "not shown");
 		}
@@ -4103,7 +4123,7 @@ int main(void)
 	const bool with_street = street_loader_token(street_token);
 	app_log(with_street ? "app: a Mapillary token is here, so the car drives through street photographs"
 		: "app: no Mapillary token (mapillary.token), so there are no street photographs");
-	// The traffic cameras' video isn't shown yet: this says whether its decoder is in the build and opens.
+	// Whether the video's decoder is in the build and opens, and which FFmpeg it is.
 	(void)video_check();
 	const bool http = http_start();
 	if (http) {

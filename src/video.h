@@ -37,6 +37,13 @@ void video_skip(Video *video, int level);
 // says so. Texels past the picture, should more be asked for, are black. Each texel is stored once and as one
 // 32-bit word, so `argb` may be memory the GPU reads.
 void video_to_argb(const VideoPicture *picture, int step, uint32_t *argb, int out_width, int out_height);
+// A sum over every sample of a picture, carried on from `sum`, which is 0 for the first: the same wherever
+// FFmpeg decodes the same stream, so a console can be held to what the build's own machine got.
+uint64_t video_sum(uint64_t sum, const VideoPicture *picture);
+// That sum over all the pictures of the two seconds of a camera's stream the app has built in
+// (tests/video/iowa_segment.mp4, src/assets.h), as the build's own machine gets it: tests/video_test.c holds
+// its own decoding to this, and the console its own (src/cams_loader.c).
+#define VIDEO_SAMPLE_SUM UINT64_C(0x74D460DF23D1D5A4)
 // Opens a decoder and closes it again, and says in the log whether it opened, which FFmpeg it is, under which
 // licence, and whether its AltiVec code is in use: true if it opened.
 bool video_check(void);

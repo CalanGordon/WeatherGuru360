@@ -263,6 +263,27 @@ void video_to_argb(const VideoPicture *picture, int step, uint32_t *argb, int ou
 	}
 }
 
+static uint64_t sum_rows(uint64_t sum, const uint8_t *plane, int stride, int width, int height)
+{
+	for (int y = 0; y < height; y++) {
+		const uint8_t *const row = plane + (ptrdiff_t)y * stride;
+		for (int x = 0; x < width; x++)
+			sum = (sum ^ row[x]) * 0x100000001B3u;
+	}
+	return sum;
+}
+
+uint64_t video_sum(uint64_t sum, const VideoPicture *picture)
+{
+	if (!picture || !picture->plane[0] || !picture->plane[1] || !picture->plane[2])
+		return sum;
+	const int half_width = (picture->width + 1) / 2;
+	const int half_height = (picture->height + 1) / 2;
+	sum = sum_rows(sum, picture->plane[0], picture->stride[0], picture->width, picture->height);
+	sum = sum_rows(sum, picture->plane[1], picture->stride[1], half_width, half_height);
+	return sum_rows(sum, picture->plane[2], picture->stride[2], half_width, half_height);
+}
+
 bool video_check(void)
 {
 	Video *const video = video_open();

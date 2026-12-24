@@ -109,7 +109,7 @@ set_source_files_properties(src/stb_impl.c PROPERTIES COMPILE_OPTIONS "-w")
 set_source_files_properties(src/assets.c PROPERTIES
 	COMPILE_OPTIONS "--embed-dir=${APP_DEPS}/share;--embed-dir=${APP_ATLAS}"
 	OBJECT_DEPENDS
-		"${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_day.jpg;${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_night.jpg;${APP_DEPS}/share/cacert.pem;${APP_ATLAS}/atlas.bin;${APP_ATLAS}/car.bin;${APP_ATLAS}/fleet.bin")
+		"${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_day.jpg;${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_night.jpg;${APP_DEPS}/share/cacert.pem;${APP_ATLAS}/atlas.bin;${APP_ATLAS}/car.bin;${APP_ATLAS}/fleet.bin;${CMAKE_CURRENT_SOURCE_DIR}/tests/video/iowa_init.mp4;${CMAKE_CURRENT_SOURCE_DIR}/tests/video/iowa_segment.mp4")
 
 # GLSL goes through glslang and xost's compiler into app_shaders.h (src/globe.c). The workflow builds glslang, which
 # the toolchain release doesn't hold, and puts it where xsdk looks for it.

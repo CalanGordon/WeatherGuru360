@@ -642,16 +642,6 @@ typedef struct {
 	double ms_colours[3];
 } Decoded;
 
-static uint64_t sum_rows(uint64_t sum, const uint8_t *plane, int stride, int width, int height)
-{
-	for (int y = 0; y < height; y++) {
-		const uint8_t *const row = plane + (ptrdiff_t)y * stride;
-		for (int x = 0; x < width; x++)
-			sum = (sum ^ row[x]) * 0x100000001B3u;
-	}
-	return sum;
-}
-
 static void colours_of(const VideoPicture *picture, Decoded *decoded)
 {
 	static const int STEPS[3] = { 1, 2, 4 };
@@ -722,11 +712,7 @@ static Decoded decode_all(const Units *units, int skip, bool colours)
 			break;
 		// With nothing skipped and no picture late, a picture's time is its own unit's.
 		decoded.timed = decoded.timed && (skip != 0 || decoded.late != 0 || picture.seconds == unit->seconds);
-		decoded.sum = sum_rows(decoded.sum, picture.plane[0], picture.stride[0], picture.width, picture.height);
-		decoded.sum = sum_rows(decoded.sum, picture.plane[1], picture.stride[1], (picture.width + 1) / 2,
-			(picture.height + 1) / 2);
-		decoded.sum = sum_rows(decoded.sum, picture.plane[2], picture.stride[2], (picture.width + 1) / 2,
-			(picture.height + 1) / 2);
+		decoded.sum = video_sum(decoded.sum, &picture);
 		// How far this picture is from the last, and the last for the next.
 		double differs = 0.0;
 		for (int y = 0; y < picture.height; y++) {
@@ -790,6 +776,9 @@ static Decoded check_decode(const Wanted *wanted, const Units *units)
 		wanted->name);
 	// Again, by another decoder: the same pictures to the last bit.
 	const Decoded again = decode_all(units, 0, false);
+	if (wanted == &IOWA)
+		check("video: Iowa's pictures sum to what the console is held to (VIDEO_SAMPLE_SUM)",
+			decoded.sum == VIDEO_SAMPLE_SUM);
 	checkf(again.pictures == decoded.pictures && again.sum == decoded.sum && decoded.sum != 0,
 		"video: %s: decoded again, the pictures are the same", wanted->name);
 	// Skipping all but key frames gives the key frames, and skipping what nothing refers to gives no fewer.
