@@ -11,6 +11,7 @@
 #include "atlas.h"
 #include "camera.h"
 #include "car_draw.h"
+#include "aircraft_draw.h"
 #include "roads_draw.h"
 #include "street_draw.h"
 #include "city_draw.h"
@@ -193,6 +194,8 @@ typedef struct {
 	RoadsDraw roads;
 	// The little map of the roads about the car (minimap_draw.h).
 	MinimapDraw minimap;
+	// The aircraft in the air now (aircraft_draw.h).
+	AircraftDraw aircraft;
 	// The leaves that lie on the road about the car (leaves_draw.h).
 	LeavesDraw fallen;
 	XsdkTexture logos[EARTH_LOGOS];
@@ -263,6 +266,9 @@ typedef struct {
 	float street_arrived;
 	// How much of the lines of where the street's photographs are shows, 0 to 1.
 	float roads;
+	// How much of the aircraft shows, 0 to 1, and the true moment they are drawn at, seconds since 1970.
+	float aircraft;
+	double aircraft_now;
 	// How much of the borders shows, 0 to 1: the app's to turn off.
 	float borders;
 	// The little map of the roads about the car, or NULL for none: where in the frame it is, and how its

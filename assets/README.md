@@ -59,6 +59,14 @@ While it runs, the app fetches:
   (`grib/NCEP/GFS/Global_onedeg/Best`): low, middle and high cloud cover, every three hours from 12 hours back
   to 48 on. NOAA's data is in the public domain. The app keeps a map a step of it in `cache/wx/clouds.gfs`
   beside the `.xex`, and names NOAA and UCAR Unidata on screen while those clouds show.
+- the aircraft in the air now: the whole world's from the OpenSky Network (https://opensky-network.org), its
+  `states/all`, asked as anybody may, every three minutes, which its terms give for research and other use that
+  earns nothing (Matthias Schäfer, Martin Strohmeier, Vincent Lenders, Ivan Martinovic and Matthias Wilhelm,
+  "Bringing Up OpenSky: A Large-scale ADS-B Sensor Network for Research", IPSN 2014); and those within 250
+  nautical miles of the place looked at from adsb.lol (https://adsb.lol), whose data is under the Open Database
+  License 1.0, or from adsb.fi (https://adsb.fi) if that fails, whose open data is for personal use that earns
+  nothing. All three are heard by volunteers' receivers. Nothing of them is kept on disk, and the app names all
+  three on screen while aircraft show.
 - the forecast, from PacIOOS's ERDDAP server (https://pae-paha.pacioos.hawaii.edu/erddap), its dataset `ncep_global`:
   NOAA/NCEP's Global Forecast System (GFS) model, the air's temperature and relative humidity at 2 m and the rate of
   precipitation, every three hours from now to 48 hours on, on a grid a degree apart. Data provided by PacIOOS

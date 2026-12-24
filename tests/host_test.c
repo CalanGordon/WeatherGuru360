@@ -17,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../src/aircraft.h"
 #include "../src/app_log.h"
 #include "../src/atlas.h"
 #include "../src/camera.h"
@@ -5844,6 +5845,231 @@ static void check_roads(void)
 		pixel[4] == 3.0f && pixel[5] > 0.5f && pixel[5] < 3.0f && pixel[10] > 0.9f && pixel[8] < 0.4f);
 }
 
+// The aircraft (src/aircraft.c): the two kinds of answer read, the list kept of them, where one has flown on
+// to, and which show in a view. The answers here are made up, in the shapes OpenSky's and readsb's have.
+static void check_aircraft(void)
+{
+	static const char world[] =
+		"{\"time\":1800000100,\"states\":["
+		"[\"7c6b2f\",\"JST501  \",\"Australia\",1800000090,1800000095,150.0,-30.0,10972.8,false,231.5,90.0,0.0,null,"
+		"11277.6,\"1234\",false,0],"
+		"[\"a1b2c3\",\"\",\"United States\",null,1800000095,null,null,null,false,null,null,null,null,null,null,false,0],"
+		"[\"3c6444\",\"DLH400  \",\"Germany\",1800000080,1800000095,8.5,50.0,null,true,5.0,270.0,0.0,null,null,null,"
+		"false,0],"
+		"[\"000abc\",\"n123ab  \",\"United States\",1800000099,1800000099,-100.0,40.0,3048.0,false,60.0,360.0,-2.0,"
+		"null,3100.0,null,false,0]"
+		"]}";
+	static Aircraft list[8];
+	uint32_t count = aircraft_read_world(world, sizeof world - 1, list, 8);
+	check("aircraft: OpenSky's answer gives every aircraft that has a place, and none that has none", count == 3);
+	check("aircraft: one of OpenSky's has its address, its flight with the blanks off, its place and its way",
+		count == 3 && list[0].id == 0x7C6B2F && strcmp(list[0].call, "JST501") == 0 && !list[0].ground &&
+		near(list[0].lat, -30.0f * APP_DEGREES, 1e-6f) && near(list[0].lon, 150.0f * APP_DEGREES, 1e-6f) &&
+		near(list[0].altitude_m, 10972.8f, 0.1f) && near(list[0].speed_ms, 231.5f, 0.01f) &&
+		near(list[0].track, 90.0f * APP_DEGREES, 1e-5f) && list[0].seen == 1800000090.0 && !list[0].near);
+	check("aircraft: one of OpenSky's on the ground is said to be, and a flight's letters are capitals",
+		count == 3 && list[1].ground && list[1].id == 0x3C6444 && list[1].altitude_m == 0.0f &&
+		strcmp(list[2].call, "N123AB") == 0 && list[2].id == 0xABC);
+	check("aircraft: a text that isn't OpenSky's answer gives none",
+		aircraft_read_world("{\"error\":\"too many requests\"}", 29, list, 8) == 0 &&
+		aircraft_read_world("<html>", 6, list, 8) == 0 && aircraft_read_world(world, 40, list, 8) == 0);
+	check("aircraft: no more are read than there is room for", aircraft_read_world(world, sizeof world - 1, list, 2) == 2);
+
+	static const char place[] =
+		"{\"ac\":["
+		"{\"hex\":\"7c6b2f\",\"type\":\"adsb_icao\",\"flight\":\"JST501  \",\"r\":\"VH-VKA\",\"t\":\"B788\","
+		"\"alt_baro\":36000,\"alt_geom\":37000,\"gs\":450.0,\"track\":92.5,\"nav_modes\":[\"althold\"],\"lat\":-30.01,"
+		"\"lon\":150.5,\"seen_pos\":1.5,\"mlat\":[],\"seen\":0.2},"
+		"{\"hex\":\"~2a0001\",\"type\":\"tisb_other\",\"alt_baro\":1200,\"lat\":-30.2,\"lon\":150.2,\"seen_pos\":0.5},"
+		"{\"hex\":\"7c1abc\",\"flight\":\"RXA6123 \",\"alt_baro\":\"ground\",\"gs\":12.0,\"track\":10.0,\"lat\":-30.3,"
+		"\"lon\":150.3,\"seen_pos\":0.0},"
+		"{\"hex\":\"7c0def\",\"flight\":\"NOPLACE \",\"alt_baro\":5000,\"gs\":100.0}"
+		"]\n,\"msg\": \"No error\"\n,\"now\": 1800000200500\n,\"total\": 4\n}";
+	count = aircraft_read_near(place, sizeof place - 1, list, 8);
+	check("aircraft: a place's answer gives those with a place and an address of their own", count == 2);
+	check("aircraft: one of a place's has its type and registration, feet as metres, knots as metres a second, "
+		"and the moment its place was heard",
+		count == 2 && list[0].id == 0x7C6B2F && strcmp(list[0].call, "JST501") == 0 &&
+		strcmp(list[0].type, "B788") == 0 && strcmp(list[0].mark, "VH-VKA") == 0 && list[0].near &&
+		near(list[0].altitude_m, 36000.0f * 0.3048f, 0.5f) && near(list[0].speed_ms, 450.0f * 0.514444f, 0.01f) &&
+		near(list[0].track, 92.5f * APP_DEGREES, 1e-5f) && fabs(list[0].seen - 1800000199.0) < 1e-6 &&
+		!list[0].ground);
+	check("aircraft: one of a place's whose height is the word \"ground\" is on the ground",
+		count == 2 && list[1].ground && list[1].id == 0x7C1ABC);
+	static const char other[] = "{\"now\": 1800000200.5,\"aircraft\":[{\"hex\":\"7c6b2f\",\"lat\":1.0,\"lon\":2.0,"
+		"\"alt_geom\":1000,\"seen_pos\":0.5}],\"resultCount\": 1,\"ptime\": 0.005}";
+	count = aircraft_read_near(other, sizeof other - 1, list, 8);
+	check("aircraft: adsb.fi's answer, with its moment in seconds and its list under another name, reads the same",
+		count == 1 && fabs(list[0].seen - 1800000200.0) < 1e-6 && near(list[0].altitude_m, 304.8f, 0.1f));
+	check("aircraft: an answer for a place with nothing in the air is told from no answer at all",
+		aircraft_near_answer("{\"ac\":[],\"now\":1}", 17) && aircraft_near_answer(other, sizeof other - 1) &&
+		!aircraft_near_answer("{\"error\":\"rate\"}", 16) && !aircraft_near_answer("upstream timed out", 18) &&
+		aircraft_read_near("{\"ac\":[],\"now\":1}", 17, list, 8) == 0);
+
+	// The list kept: the world's, then a place's later word of one of them, then an earlier word of another.
+	static AircraftTable table;
+	static Aircraft scratch[AIRCRAFT_MAX];
+	static Aircraft fresh[8];
+	memset(&table, 0, sizeof table);
+	count = aircraft_read_world(world, sizeof world - 1, fresh, 8);
+	aircraft_merge(&table, fresh, count, 1800000100.0, scratch);
+	bool ordered = table.count == 3;
+	for (uint32_t i = 1; i < table.count; i++)
+		ordered = ordered && table.list[i - 1].id < table.list[i].id;
+	check("aircraft: the list keeps the world's in order of address", ordered);
+	count = aircraft_read_near(place, sizeof place - 1, fresh, 8);
+	aircraft_merge(&table, fresh, count, 1800000200.0, scratch);
+	const Aircraft *jet = NULL;
+	const Aircraft *prop = NULL;
+	for (uint32_t i = 0; i < table.count; i++) {
+		jet = table.list[i].id == 0x7C6B2F ? &table.list[i] : jet;
+		prop = table.list[i].id == 0xABC ? &table.list[i] : prop;
+	}
+	check("aircraft: a later word of one replaces the earlier, and brings its type", table.count == 4 && jet &&
+		jet->seen > 1800000198.0 && strcmp(jet->type, "B788") == 0 && near(jet->lon, 150.5f * APP_DEGREES, 1e-6f));
+	check("aircraft: one the later answer hasn't is kept as it was", prop && prop->seen == 1800000099.0);
+	Aircraft earlier = *jet;
+	earlier.seen = 1800000150.0;
+	earlier.lon = 0.0f;
+	earlier.type[0] = 0;
+	memcpy(earlier.call, "OTHER", 6);
+	Aircraft twice[2] = { earlier, earlier };
+	twice[1].seen = 1800000140.0;
+	aircraft_merge(&table, twice, 2, 1800000201.0, scratch);
+	jet = NULL;
+	for (uint32_t i = 0; i < table.count; i++)
+		jet = table.list[i].id == 0x7C6B2F ? &table.list[i] : jet;
+	check("aircraft: an earlier word of one doesn't replace the later, though an answer has it twice",
+		table.count == 4 && jet && jet->seen > 1800000198.0 && strcmp(jet->type, "B788") == 0 &&
+		strcmp(jet->call, "JST501") == 0);
+	aircraft_merge(&table, fresh, 0, 1800000099.0 + AIRCRAFT_BELIEVED_S + 1.0, scratch);
+	prop = NULL;
+	for (uint32_t i = 0; i < table.count; i++)
+		prop = table.list[i].id == 0xABC ? &table.list[i] : prop;
+	check("aircraft: one unheard for five minutes is forgotten, and the others kept", !prop && table.count == 2);
+
+	// Where one has flown on to. On the equator going east at 250 m/s, 100 s later it is 25 km further east, as
+	// high as it was; one going north from 60 north is 25 km further north.
+	Aircraft one = { .lat = 0.0f, .lon = 10.0f * APP_DEGREES, .altitude_m = 10000.0f, .speed_ms = 250.0f,
+		.track = 90.0f * APP_DEGREES, .seen = 5000.0 };
+	float fix[AIRCRAFT_FIX_FLOATS];
+	float at[3];
+	aircraft_fix(&one, false, 4000.0, fix);
+	aircraft_place(fix, 1100.0f, at);
+	const double radius = EARTH_RADIUS_M;
+	double lon = atan2((double)at[0], (double)at[2]);
+	double lat = asin((double)at[1] / sqrt((double)(at[0] * at[0] + at[1] * at[1] + at[2] * at[2])));
+	double up = sqrt((double)(at[0] * at[0] + at[1] * at[1] + at[2] * at[2])) - 1.0;
+	check("aircraft: one going east is where it has flown on to, as high as it was",
+		fabs((lon - 10.0 * (double)APP_DEGREES) * radius - 25000.0) < 30.0 && fabs(lat * radius) < 30.0 &&
+		fabs(up * radius - 10000.0) < 30.0 && near(fix[7], 1000.0f, 1e-3f));
+	one.lat = 60.0f * APP_DEGREES;
+	one.track = 0.0f;
+	aircraft_fix(&one, false, 4000.0, fix);
+	aircraft_place(fix, 1100.0f, at);
+	lon = atan2((double)at[0], (double)at[2]);
+	lat = asin((double)at[1] / sqrt((double)(at[0] * at[0] + at[1] * at[1] + at[2] * at[2])));
+	check("aircraft: one going north is further north by as much",
+		fabs((lat - 60.0 * (double)APP_DEGREES) * radius - 25000.0) < 30.0 &&
+		fabs((lon - 10.0 * (double)APP_DEGREES) * radius) < 30.0);
+	float squashed[AIRCRAFT_FIX_FLOATS];
+	aircraft_fix(&one, true, 4000.0, squashed);
+	check("aircraft: under Google's tiles one is at the latitude that sphere has its place at",
+		fabs(asin((double)squashed[1]) - earth_sphere_latitude(60.0 * (double)APP_DEGREES)) < 1e-6 &&
+		fabs(asin((double)squashed[1]) - 60.0 * (double)APP_DEGREES) > 1e-4);
+	Aircraft still = one;
+	still.speed_ms = 0.0f;
+	aircraft_fix(&still, false, 4000.0, fix);
+	check("aircraft: one that stands still in the air still has a way it points",
+		fix[3] * fix[3] + fix[4] * fix[4] + fix[5] * fix[5] > 0.0f);
+
+	float corners[4 * AIRCRAFT_VERTEX_FLOATS];
+	aircraft_vertices(fix, corners);
+	bool four = true;
+	for (uint32_t corner = 0; corner < 4; corner++) {
+		const float *const vertex = corners + corner * AIRCRAFT_VERTEX_FLOATS;
+		four = four && memcmp(vertex, fix, sizeof fix) == 0 && vertex[8] == (corner & 1 ? 1.0f : -1.0f) &&
+			vertex[9] == (corner & 2 ? 1.0f : -1.0f);
+	}
+	uint16_t indices[12];
+	aircraft_indices(indices, 2);
+	check("aircraft: a picture is four corners of the same fix, and six indices that make two triangles of them",
+		four && indices[0] == 0 && indices[1] == 1 && indices[2] == 2 && indices[3] == 2 && indices[4] == 1 &&
+		indices[5] == 3 && indices[6] == 4 && indices[11] == 7);
+
+	// What the Earth hides.
+	const float far_eye[3] = { 0.0f, 0.0f, 1.5f };
+	const float low_eye[3] = { 0.0f, 0.0f, 1.000002f };
+	const float behind[3] = { 0.0f, 0.0f, -1.002f };
+	const float under[3] = { 0.0f, 0.0f, 1.002f };
+	const float limb[3] = { 0.644f, 0.0f, 0.768f };
+	const float beside[3] = { 0.03f, 0.0f, 1.0015f };
+	const float past[3] = { 0.2f, 0.0f, 0.981f };
+	check("aircraft: the Earth hides one on its far side, and none on the near side or at its edge",
+		aircraft_hidden(far_eye, behind) && !aircraft_hidden(far_eye, under) && !aircraft_hidden(far_eye, limb));
+	check("aircraft: from the ground one overhead shows, and one near shows, and one past the horizon doesn't",
+		!aircraft_hidden(low_eye, under) && !aircraft_hidden(low_eye, beside) && aircraft_hidden(low_eye, past));
+
+	// Which show in a view, the nearest the frame's middle first.
+	static AircraftShown shown;
+	static AircraftTable sky;
+	memset(&sky, 0, sizeof sky);
+	const float lats[5] = { 20.0f, 20.0f, 23.0f, -20.0f, 20.0f };
+	const float lons[5] = { -40.0f, -38.0f, -40.0f, 140.0f, -40.4f };
+	for (uint32_t i = 0; i < 5; i++) {
+		sky.list[i] = (Aircraft){ .id = i + 1, .lat = lats[i] * APP_DEGREES, .lon = lons[i] * APP_DEGREES,
+			.altitude_m = 10000.0f, .speed_ms = 200.0f, .track = 0.5f, .seen = 1000.0, .ground = i == 4 };
+		(void)snprintf(sky.list[i].call, sizeof sky.list[i].call, "TEST%u", (unsigned)i);
+	}
+	sky.count = 5;
+	aircraft_show(&sky, false, 1000.0, &shown);
+	const float width = 1280.0f;
+	const float height = 720.0f;
+	Camera camera = { .lat = 20.0f * APP_DEGREES, .lon = -40.0f * APP_DEGREES, .altitude = 0.5f };
+	camera_update(&camera, width / height);
+	AircraftSpot spots[AIRCRAFT_SPOTS_MAX];
+	count = aircraft_spots(&shown, &camera, 0.0f, width, height, spots, AIRCRAFT_SPOTS_MAX);
+	check("aircraft: those on the ground aren't shown, nor one on the Earth's far side",
+		shown.count == 4 && count == 3);
+	check("aircraft: the one the camera looks at is at the frame's middle, and first",
+		count == 3 && shown.list[spots[0].index].id == 1 && spots[0].away < 1.0f &&
+		near(spots[0].x, width / 2.0f, 1.0f) && near(spots[0].y, height / 2.0f, 1.0f));
+	check("aircraft: one to the east is right of the middle, one to the north over it, the nearer first",
+		count == 3 && shown.list[spots[1].index].id == 2 && spots[1].x > width / 2.0f + 20.0f &&
+		near(spots[1].y, height / 2.0f, 3.0f) && shown.list[spots[2].index].id == 3 &&
+		spots[2].y < height / 2.0f - 20.0f && spots[1].away < spots[2].away);
+	check("aircraft: only as many are given as there is room for, the nearest",
+		aircraft_spots(&shown, &camera, 0.0f, width, height, spots, 1) == 1 && shown.list[spots[0].index].id == 1);
+	check("aircraft: one unheard for longer than it is believed isn't given",
+		aircraft_spots(&shown, &camera, (float)AIRCRAFT_BELIEVED_S + 1.0f, width, height, spots, 4) == 0);
+
+	check("aircraft: their pictures are small from far out and larger from near, and never grow with height",
+		near(aircraft_least_px(2.0f), 4.0f, 0.01f) && near(aircraft_least_px(0.01f), 9.0f, 0.01f) &&
+		aircraft_least_px(0.2f) > aircraft_least_px(0.6f) && aircraft_least_px(0.2f) < 9.0f);
+	float constants[AIRCRAFT_VERTEX_CONSTANTS];
+	aircraft_vertex_constants(&camera, 12.5f, width, height, constants);
+	check("aircraft: the shader is told the moment, the frame's size and how long one is believed",
+		constants[19] == 12.5f && constants[24] == 640.0f && constants[25] == 360.0f &&
+		constants[23] == (float)AIRCRAFT_BELIEVED_S && constants[26] == aircraft_least_px(camera.height) &&
+		memcmp(constants, camera.ground_projection.m, 16 * sizeof(float)) == 0);
+
+	char text[AIRCRAFT_TEXT_MAX];
+	Aircraft named = { .id = 0x7C6B2F, .altitude_m = 10972.8f, .speed_ms = 250.0f, .track = 90.0f * APP_DEGREES };
+	aircraft_name(&named, text);
+	const bool by_address = strcmp(text, "7C6B2F") == 0;
+	memcpy(named.mark, "VH-VKA", 7);
+	aircraft_name(&named, text);
+	const bool by_mark = strcmp(text, "VH-VKA") == 0;
+	memcpy(named.call, "JST501", 7);
+	memcpy(named.type, "B788", 5);
+	aircraft_name(&named, text);
+	check("aircraft: one is named by its flight, else its registration, else its address",
+		by_address && by_mark && strcmp(text, "JST501") == 0);
+	aircraft_describe(&named, text);
+	check("aircraft: what is written of one is its flight, type, registration, height, speed and way",
+		strcmp(text, "JST501  B788  VH-VKA  36000 ft (11.0 km)  900 km/h  090\xC2\xB0") == 0);
+}
+
 int main(void)
 {
 	check_axes();
@@ -5885,6 +6111,7 @@ int main(void)
 	check_minimap();
 	check_roadway();
 	check_leaves();
+	check_aircraft();
 	app_log_checks();
 	return failed ? 1 : 0;
 }

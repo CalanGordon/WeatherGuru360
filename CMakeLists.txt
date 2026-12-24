@@ -32,6 +32,9 @@ endif()
 add_executable(app
 	src/app_log.c
 	src/assets.c
+	src/aircraft.c
+	src/aircraft_draw.c
+	src/aircraft_loader.c
 	src/atlas.c
 	src/camera.c
 	src/car.c
@@ -109,6 +112,8 @@ xsdk_add_shaders(app
 	src/shaders/street.vert
 	src/shaders/timeline.frag
 	src/shaders/panel.frag
+	src/shaders/plane.frag
+	src/shaders/plane.vert
 	src/shaders/city.frag
 	src/shaders/city.vert
 	src/shaders/cloud.frag

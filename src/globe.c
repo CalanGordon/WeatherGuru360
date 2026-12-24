@@ -605,6 +605,8 @@ bool globe_create(Globe *globe, bool with_earth, bool with_street)
 	car_draw_create(&globe->car);
 	minimap_draw_create(&globe->minimap);
 	leaves_draw_create(&globe->fallen);
+	// Before Google's blocks are taken, which take what memory is left over (earth_draw.c).
+	aircraft_draw_create(&globe->aircraft);
 	if (with_street) {
 		street_draw_create(&globe->street);
 		(void)roads_draw_start(&globe->roads);
@@ -1576,6 +1578,8 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		pass_done(globe, frame, GLOBE_PASS_AIR);
 		draw_roads(globe, camera, frame);
 		draw_borders(globe, camera, frame);
+		aircraft_draw(&globe->aircraft, camera, frame->aircraft_now, frame->width, frame->height,
+			frame->aircraft);
 		draw_logos(globe, frame);
 		pass_done(globe, frame, GLOBE_PASS_LINES);
 		draw_panels(globe, frame);
@@ -1606,8 +1610,11 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		pass_done(globe, frame, GLOBE_PASS_AIR);
 		draw_roads(globe, camera, frame);
 	}
-	if (!frame->plain)
+	if (!frame->plain) {
 		draw_borders(globe, camera, frame);
+		aircraft_draw(&globe->aircraft, camera, frame->aircraft_now, frame->width, frame->height,
+			frame->aircraft);
+	}
 	draw_panels(globe, frame);
 	draw_legend(globe, frame);
 	draw_timeline(globe, frame);
@@ -1805,6 +1812,7 @@ void globe_destroy(Globe *globe)
 	car_draw_destroy(&globe->car);
 	minimap_draw_destroy(&globe->minimap);
 	leaves_draw_destroy(&globe->fallen);
+	aircraft_draw_destroy(&globe->aircraft);
 	street_draw_destroy(&globe->street);
 	if (globe->with_earth)
 		earth_draw_destroy(&globe->earth);

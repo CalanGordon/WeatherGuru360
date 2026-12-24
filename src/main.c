@@ -17,6 +17,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "aircraft_loader.h"
 #include "app_log.h"
 #include "camera.h"
 #include "car.h"
@@ -63,6 +64,7 @@ enum {
 	CHECK_TOLERANCE = 40,
 	CHECK_DISTINCT = 60,
 	TEXT_LINE_MAX = 128,
+	CREDITS_MAX = 8,
 	// The room for the names of whose pictures Google's tiles in view are: a line of the screen.
 	OWNERS_MAX = 100,
 	// How long the network is silent, with requests waiting, before the screen says so.
@@ -96,6 +98,10 @@ enum {
 	// The cross in the frame's middle: how far each arm reaches from it, and how thick it is, pixels.
 	CROSS_REACH = 7,
 	CROSS_THICK = 2,
+	// An aircraft is the one under the cross when the cross is within this many pixels of it, and the ring
+	// drawn about it then is this many across by half.
+	AIRCRAFT_PICK_PX = 26,
+	AIRCRAFT_RING_PX = 15,
 	// The clouds' check wants at least this many places of each kind, thick with cloud and clear, to judge by, and
 	// this many in a hundred of each drawn as the map has them.
 	CLOUD_PLACES_MIN = 3,
@@ -125,6 +131,13 @@ static const uint32_t PAD_Y_ARGB = 0xFFF0C030;
 // The cross in the frame's middle, and the dark about it that keeps it in sight over snow.
 static const uint32_t CROSS_ARGB = 0xE0FFFFFF;
 static const uint32_t CROSS_SHADE_ARGB = 0x70000000;
+// The aircraft's names are their pictures' yellow. They are of now, so show for no other hour, and come and
+// go in this long. A name is written beside one only from under this height, in Earth radii, 3,000 km: from
+// further out only the one under the cross is named.
+static const uint32_t PLANE_ARGB = 0xFFFFE27A;
+static const float AIRCRAFT_FADE_S = 0.6f;
+static const double AIRCRAFT_NOW_WITHIN_S = 300.0;
+static const float AIRCRAFT_NAMES_UNDER = 0.47f;
 // What is said of the yellow lines is as yellow.
 static const uint32_t YELLOW_ARGB = 0xFFFFD840;
 // The blue of a line of panoramas (src/roads.c), for the words about them.
@@ -286,6 +299,14 @@ static const CheckPlace check_places[] = {
 };
 enum { CHECK_PLACES = sizeof check_places / sizeof check_places[0] };
 
+// The lines at the frame's bottom left of whose what is shown is, from the top one down. Some stay when X hides
+// the app's text: Google's and Mapillary's terms ask for theirs wherever their pictures show. Those are the last.
+typedef struct {
+	char text[CREDITS_MAX][TEXT_LINE_MAX];
+	bool stays[CREDITS_MAX];
+	uint32_t count;
+} Credits;
+
 typedef struct {
 	Globe globe;
 	Camera camera;
@@ -422,6 +443,19 @@ typedef struct {
 	// to those too, to none, and round. The panels under the text, made each frame.
 	bool hud;
 	bool details;
+	Credits credits;
+	// The aircraft (aircraft.h): whether they, and whatever else is marked on the globe, show, which D-pad down
+	// turns off before the borders; how much of them shows; the true time less the run's own seconds, by
+	// which a moment between two of the clock's seconds is told; those nearest the frame's middle, and whether
+	// the first is under the cross; and what the run saw of them.
+	bool markers_on;
+	float aircraft_shown;
+	double air_anchor;
+	AircraftSpot spots[AIRCRAFT_SPOTS_MAX];
+	uint32_t spot_count;
+	bool spot_picked;
+	uint32_t aircraft_frames;
+	uint32_t aircraft_picked_frames;
 	GlobePanel panels[GLOBE_PANELS_MAX];
 	uint32_t panel_count;
 	// Whether the borders and the names of places show, which D-pad down changes; the frames the borders were
@@ -1605,8 +1639,17 @@ static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float se
 	const float clouds_step = seconds / FIELD_FADE_SECONDS;
 	app->clouds_amount = app->clouds_on ? fminf(app->clouds_amount + clouds_step, 1.0f)
 		: fmaxf(app->clouds_amount - clouds_step, 0.0f);
-	if (pressed & INPUT_GAMEPAD_DPAD_DOWN)
-		app->atlas_on = !app->atlas_on;
+	if (pressed & INPUT_GAMEPAD_DPAD_DOWN) {
+		// Everything; the borders and the names without the aircraft; none of them.
+		if (app->atlas_on && app->markers_on) {
+			app->markers_on = false;
+		} else if (app->atlas_on) {
+			app->atlas_on = false;
+		} else {
+			app->atlas_on = true;
+			app->markers_on = true;
+		}
+	}
 	if (pressed & INPUT_GAMEPAD_X) {
 		// The text; the text with how the sources stand; neither.
 		if (app->hud && !app->details) {
@@ -1713,7 +1756,7 @@ static uint32_t hints_for(const App *app, uint32_t row, Hint hints[HINTS_MAX])
 	if (row == 1) {
 		hints[count++] = (Hint){ 0, "LB RB", "Forecast" };
 		hints[count++] = (Hint){ 0, "Start", "Play hours" };
-		hints[count++] = (Hint){ 0, "D-pad", "Clock (down: names)" };
+		hints[count++] = (Hint){ 0, "D-pad", "Clock (down: layers)" };
 		hints[count++] = (Hint){ PAD_B_ARGB, "B", "Clouds" };
 		hints[count++] = (Hint){ PAD_X_ARGB, "X", "Display" };
 		hints[count++] = (Hint){ PAD_Y_ARGB, "Y", "Photo" };
@@ -1768,17 +1811,33 @@ static void hints_draw(const Hint *hints, uint32_t count, int32_t x, int32_t y)
 	}
 }
 
-// The top of the last line of text at the bottom left, and of the first of the buttons' lines over the lines
-// of whose the pictures are: a line higher while a car's credit is over Google's.
+// The top of the last line of text at the bottom left; how many of the lines of whose things are show, all
+// of them or, with the app's text hidden, those that stay; and the top of the first of the buttons' lines,
+// which stand over them.
 static int32_t hud_bottom(const App *app)
 {
 	return (int32_t)app->height - (int32_t)(app->height / 18) - (int32_t)XSDK_TEXT_CELL_HEIGHT;
 }
 
+static uint32_t credits_shown(const App *app)
+{
+	uint32_t count = 0;
+	for (uint32_t i = 0; i < app->credits.count; i++)
+		count += app->hud || app->credits.stays[i];
+	return count;
+}
+
+// The top of the first of the lines that show.
+static int32_t credits_top(const App *app)
+{
+	const int32_t shown = (int32_t)credits_shown(app);
+	return hud_bottom(app) - (shown > 0 ? shown - 1 : 0) * (int32_t)XSDK_TEXT_CELL_HEIGHT;
+}
+
 static int32_t hints_top(const App *app)
 {
 	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
-	return hud_bottom(app) - (app->globe.earth_drawn && app->car.placed ? line : 0) - line * 9 / 2 - 6;
+	return credits_top(app) - line * HINT_ROWS - 12;
 }
 
 // Whether a car that is on none of the street's photographs is told where the nearest are, a line over the
@@ -1786,6 +1845,97 @@ static int32_t hints_top(const App *app)
 static bool street_hinted(const App *app)
 {
 	return app->driving && app->with_street && app->street_on && !app->street_view;
+}
+
+// The aircraft's part of a frame: tells their loader what the view is of, has a part of a new list written to
+// the GPU, works out the moment they are drawn at, and finds those nearest the frame's middle.
+static void aircraft_frame(App *app, GlobeFrame *frame, float seconds, bool checking)
+{
+	aircraft_loader_look(app->markers_on, map_latitude(app), app->camera.lon, app->camera.height,
+		app->globe.earth_drawn);
+	aircraft_draw_update(&app->globe.aircraft);
+	const bool wanted = app->markers_on && !checking && !app->playing &&
+		fabs(app->clock_offset) < AIRCRAFT_NOW_WITHIN_S;
+	const float step = seconds / AIRCRAFT_FADE_S;
+	app->aircraft_shown = wanted ? fminf(app->aircraft_shown + step, 1.0f) : fmaxf(app->aircraft_shown - step, 0.0f);
+	// The console's clock counts whole seconds, and an airliner goes 250 m in one: the run's own seconds are
+	// laid over it, and laid again only if the two come apart.
+	const double true_now = aircraft_loader_now();
+	if (fabs(true_now - (app->air_anchor + app->seconds)) > 1.5)
+		app->air_anchor = true_now - app->seconds;
+	const double now = app->air_anchor + app->seconds;
+	frame->aircraft = app->aircraft_shown;
+	frame->aircraft_now = now;
+	app->spot_count = 0;
+	app->spot_picked = false;
+	const AircraftShown *const shown = aircraft_draw_shown(&app->globe.aircraft);
+	if (!shown || app->aircraft_shown <= 0.0f || app->street_view)
+		return;
+	app->spot_count = aircraft_spots(shown, &app->camera, (float)(now - shown->base), (float)app->width,
+		(float)app->height, app->spots, AIRCRAFT_SPOTS_MAX);
+	// From the car the road is looked at, and there is no cross.
+	app->spot_picked = !app->driving && app->spot_count > 0 && app->spots[0].away <= (float)AIRCRAFT_PICK_PX;
+	app->aircraft_frames += app->spot_count > 0;
+	app->aircraft_picked_frames += app->spot_picked;
+}
+
+// How many letters a text is written as: a letter past ASCII is two bytes or three of it.
+static int32_t text_letters(const char *text)
+{
+	int32_t letters = 0;
+	for (; *text; text++)
+		letters += ((unsigned char)*text & 0xC0) != 0x80;
+	return letters;
+}
+
+// What is written of the aircraft under the cross, and where: beside it, on the side that has the room. False
+// if none is under it.
+static bool picked_card(const App *app, char text[AIRCRAFT_TEXT_MAX], int32_t *x, int32_t *y, int32_t *width)
+{
+	const AircraftShown *const shown = aircraft_draw_shown(&app->globe.aircraft);
+	if (!app->spot_picked || !shown || app->spots[0].index >= shown->count)
+		return false;
+	aircraft_describe(&shown->list[app->spots[0].index], text);
+	*width = text_letters(text) * (int32_t)XSDK_TEXT_CELL_WIDTH;
+	const int32_t beside = AIRCRAFT_RING_PX + 12;
+	const int32_t right = (int32_t)app->spots[0].x + beside;
+	const int32_t edge = (int32_t)app->width - (int32_t)(app->width / 20);
+	*x = right + *width + HUD_PAD <= edge ? right : (int32_t)app->spots[0].x - beside - *width;
+	*y = (int32_t)app->spots[0].y - (int32_t)XSDK_TEXT_CELL_HEIGHT / 2;
+	return true;
+}
+
+// The names of the aircraft nearest the frame's middle, and what is known of the one under the cross.
+static void draw_aircraft_text(const App *app)
+{
+	const AircraftShown *const shown = aircraft_draw_shown(&app->globe.aircraft);
+	if (!shown || app->spot_count == 0)
+		return;
+	char text[AIRCRAFT_TEXT_MAX];
+	int32_t x = 0;
+	int32_t y = 0;
+	int32_t width = 0;
+	if (picked_card(app, text, &x, &y, &width))
+		xsdk_text_draw(x, y, 1, TITLE_ARGB, text);
+	if (app->camera.height >= AIRCRAFT_NAMES_UNDER)
+		return;
+	const float line = (float)XSDK_TEXT_CELL_HEIGHT;
+	for (uint32_t i = app->spot_picked ? 1 : 0; i < app->spot_count; i++) {
+		const AircraftSpot *const spot = &app->spots[i];
+		if (spot->index >= shown->count)
+			continue;
+		// None over the name of one nearer the middle.
+		bool clear = true;
+		for (uint32_t k = 0; k < i && clear; k++)
+			clear = fabsf(app->spots[k].y - spot->y) > line || fabsf(app->spots[k].x - spot->x) > 110.0f;
+		if (!clear)
+			continue;
+		aircraft_name(&shown->list[spot->index], text);
+		const int32_t at_x = (int32_t)spot->x + 14;
+		const int32_t at_y = (int32_t)spot->y - (int32_t)XSDK_TEXT_CELL_HEIGHT / 2;
+		xsdk_text_draw(at_x + 1, at_y + 1, 1, NAME_SHADOW_ARGB, text);
+		xsdk_text_draw(at_x, at_y, 1, PLANE_ARGB, text);
+	}
 }
 
 // The panels under the app's text, for the globe to draw before the text is: the card at the top left, the
@@ -1817,6 +1967,19 @@ static uint32_t hud_panels(const App *app, GlobePanel panels[GLOBE_PANELS_MAX])
 		.height = line * (float)HINT_ROWS + 10.0f + over, .radius = 8.0f, .edge = 1.0f,
 		.fill_argb = PANEL_ARGB, .edge_argb = PANEL_EDGE_ARGB,
 	};
+	// The aircraft under the cross: a ring about it, and a panel under what is written of it.
+	char text[AIRCRAFT_TEXT_MAX];
+	int32_t card_x = 0;
+	int32_t card_y = 0;
+	int32_t card_width = 0;
+	if (picked_card(app, text, &card_x, &card_y, &card_width)) {
+		const float ring = (float)AIRCRAFT_RING_PX;
+		panels[count++] = (GlobePanel){ .x = app->spots[0].x - ring, .y = app->spots[0].y - ring,
+			.width = ring * 2.0f, .height = ring * 2.0f, .radius = ring, .edge = 2.0f, .edge_argb = ACCENT_ARGB };
+		panels[count++] = (GlobePanel){ .x = (float)card_x - 8.0f, .y = (float)card_y - 5.0f,
+			.width = (float)card_width + 16.0f, .height = line + 10.0f, .radius = 6.0f, .edge = 1.0f,
+			.fill_argb = PANEL_ARGB, .edge_argb = PANEL_EDGE_ARGB };
+	}
 	// The cross, over a dark one a pixel wider all round. Not from the car, where the road is looked at.
 	if (!app->driving) {
 		const float x = floorf((float)app->width / 2.0f);
@@ -1843,13 +2006,13 @@ static bool timeline_place(const App *app, float place[4])
 	if (!app->hud || (app->driving && !app->playing && fabs(app->clock_offset) < 60.0))
 		return false;
 	const float line = (float)XSDK_TEXT_CELL_HEIGHT;
-	const float bottom = (float)app->height - floorf((float)app->height / 18.0f) - line;
 	const float hours = (float)(FORECAST_PAST_SECONDS + FORECAST_SPAN_SECONDS) / 3600.0f;
 	const float width =
 		floorf(fminf((float)TIMELINE_WIDTH_MOST, (float)app->width * 0.375f) / hours) * hours;
 	place[0] = floorf(((float)app->width - width) / 2.0f);
-	// Over the lines of help, the line the street's photographs have over those, and the bar's own two lines.
-	place[1] = bottom - line * 8.5f - (float)TIMELINE_HEIGHT - 7.0f;
+	// Over the buttons' lines, the line the street's photographs have over those, and the bar's own two lines.
+	place[1] = (float)hints_top(app) - 12.0f - (street_hinted(app) ? line : 0.0f) - line * 2.0f - 3.0f -
+		(float)TIMELINE_HEIGHT;
 	place[2] = width;
 	place[3] = (float)TIMELINE_HEIGHT;
 	return true;
@@ -1988,9 +2151,9 @@ static void car_on_map(const App *app, double *lat, double *lon)
 static float map_bottom(const App *app)
 {
 	const float line = (float)XSDK_TEXT_CELL_HEIGHT;
-	const float bottom = (float)app->height - floorf((float)app->height / 18.0f) - line;
-	const float lines = !app->hud ? 3.0f : app->globe.earth_drawn ? 6.5f : 7.0f;
-	return bottom - line * lines - 10.0f;
+	if (!app->hud)
+		return (float)credits_top(app) - 10.0f;
+	return (float)hints_top(app) - 6.0f - (street_hinted(app) ? line : 0.0f) - 10.0f;
 }
 
 // How far from a spot a road is looked for, for the leaves that lie on it, metres.
@@ -2253,44 +2416,81 @@ static bool lines_drawn(const App *app)
 	return app->lines_shown > 0.0f && roads_draw_built(&app->globe.roads) > 0;
 }
 
-// Whose Google's tiles in view are, and Cesium's own words: their terms ask for these wherever the tiles show,
-// with the logos at the top right, so they stay when X hides the app's own text. `bottom` is the last line's top.
-// The car's line is over them while there is a car.
-static void draw_owners(const App *app, int32_t left, int32_t bottom)
+// Whose what the frame shows is, a line each, as their licences ask. Google's and Cesium's words are asked for
+// wherever the tiles show, with the logos at the top right, and Mapillary's with the photographs, so those stay
+// when X hides the app's own text; what isn't Google's is named on lines apart from Google's.
+static void credits_add(Credits *credits, bool stays, const char *text)
 {
-	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
-	char text[TEXT_LINE_MAX];
-	char owners[OWNERS_MAX];
-	earth_draw_owners(&app->globe.earth, owners, sizeof owners);
-	(void)snprintf(text, sizeof text, "Map data: %s", owners[0] ? owners : "Google");
-	xsdk_text_draw(left, bottom - line * 2, 1, DIM_ARGB, text);
-	char credit[EARTH_CREDIT_MAX];
-	earth_loader_credit(credit);
-	(void)snprintf(text, sizeof text, "Google Photorealistic 3D Tiles, through Cesium ion. %.70s", credit);
-	xsdk_text_draw(left, bottom - line, 1, DIM_ARGB, text);
-	// What isn't Google's is named apart from what is, as their terms ask.
-	(void)snprintf(text, sizeof text, "Clouds: NOAA nowCOAST.   Time: Open-Meteo.%s%s",
-		app->atlas_on ? "   Borders and names: Natural Earth." : "",
-		lines_drawn(app) ? "   Yellow and blue lines: Mapillary, CC BY-SA." : "");
-	xsdk_text_draw(left, bottom, 1, DIM_ARGB, text);
-	// The car is somebody's too, and is said so wherever it shows.
-	if (app->car.placed)
-		xsdk_text_draw(left, bottom - line * 3, 1, DIM_ARGB, CAR_CREDIT);
+	if (credits->count >= CREDITS_MAX)
+		return;
+	(void)snprintf(credits->text[credits->count], TEXT_LINE_MAX, "%s", text);
+	credits->stays[credits->count++] = stays;
 }
 
-// Whose the street's photographs are: Mapillary's contributors', under a licence that asks for their names. None
-// of Google's tiles show then, so none of their lines do. These stay when X hides the app's own text.
-static void draw_street_owners(const App *app, int32_t left, int32_t bottom)
+static void credits_for(const App *app, Credits *credits)
 {
-	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
+	const Globe *const globe = &app->globe;
 	char text[TEXT_LINE_MAX];
-	xsdk_text_draw(left, bottom - line * 2, 1, DIM_ARGB, CAR_CREDIT);
-	(void)snprintf(text, sizeof text,
-		"Street photographs: Mapillary (mapillary.com), CC BY-SA 4.0. The nearest is by %.31s.",
-		app->street_creator[0] ? app->street_creator : "a Mapillary contributor");
-	xsdk_text_draw(left, bottom - line, 1, DIM_ARGB, text);
-	xsdk_text_draw(left, bottom, 1, DIM_ARGB, app->atlas_on ?
-		"Time: Open-Meteo.   Names: Natural Earth." : "Time: Open-Meteo.");
+	credits->count = 0;
+	if (globe->street_drawn) {
+		credits_add(credits, true, CAR_CREDIT);
+		(void)snprintf(text, sizeof text,
+			"Street photographs: Mapillary (mapillary.com), CC BY-SA 4.0. The nearest is by %.31s.",
+			app->street_creator[0] ? app->street_creator : "a Mapillary contributor");
+		credits_add(credits, true, text);
+		credits_add(credits, true, app->atlas_on ? "Time: Open-Meteo.   Names: Natural Earth." : "Time: Open-Meteo.");
+		return;
+	}
+	// The aircraft are others' too, and are said so while any show.
+	if (app->aircraft_shown > 0.0f && aircraft_draw_shown(&globe->aircraft))
+		credits_add(credits, false, "Aircraft: The OpenSky Network (opensky-network.org), adsb.lol and adsb.fi.");
+	if (globe->earth_drawn) {
+		// The car is somebody's too, and is said so wherever it shows.
+		if (app->car.placed)
+			credits_add(credits, true, CAR_CREDIT);
+		char owners[OWNERS_MAX];
+		earth_draw_owners(&globe->earth, owners, sizeof owners);
+		(void)snprintf(text, sizeof text, "Map data: %s", owners[0] ? owners : "Google");
+		credits_add(credits, true, text);
+		char credit[EARTH_CREDIT_MAX];
+		earth_loader_credit(credit);
+		(void)snprintf(text, sizeof text, "Google Photorealistic 3D Tiles, through Cesium ion. %.70s", credit);
+		credits_add(credits, true, text);
+		(void)snprintf(text, sizeof text, "Clouds: NOAA nowCOAST.  Time: Open-Meteo.%s%s",
+			app->atlas_on ? "  Borders and names: Natural Earth." : "",
+			lines_drawn(app) ? "  Yellow and blue lines: Mapillary, CC BY-SA." : "");
+		credits_add(credits, true, text);
+		return;
+	}
+	if (app->car.placed)
+		credits_add(credits, false, CAR_CREDIT);
+	// OpenFreeMap asks for these words wherever its tiles show.
+	if (globe->city.shown > 0.0f)
+		credits_add(credits, false, "Buildings: OpenFreeMap \xC2\xA9 OpenMapTiles Data from OpenStreetMap");
+	if (app->atlas_on)
+		credits_add(credits, false, lines_drawn(app) ?
+			"Borders and names: Natural Earth.   Yellow and blue lines: Mapillary (mapillary.com), CC BY-SA 4.0." :
+			"Borders and names: Natural Earth.");
+	else if (lines_drawn(app))
+		credits_add(credits, false,
+			"Yellow and blue lines: where Mapillary (mapillary.com) has street photographs. CC BY-SA 4.0.");
+	// EOX's licence asks for these words; with Google's tiles on the way, none of EOX's are fetched or shown.
+	if (!app->with_earth)
+		credits_add(credits, false, "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH"
+			" (Contains modified Copernicus Sentinel data 2016)");
+	credits_add(credits, false, "Maps: NASA Blue Marble and Black Marble, through GIBS.   Clouds: NOAA nowCOAST."
+		"   Time: Open-Meteo.   Heights: Mapzen, USGS and others.");
+}
+
+static void credits_draw(const App *app)
+{
+	const int32_t left = (int32_t)(app->width / 20);
+	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
+	const Credits *const credits = &app->credits;
+	for (uint32_t i = 0; i < credits->count; i++)
+		if (app->hud || credits->stays[i])
+			xsdk_text_draw(left, hud_bottom(app) - line * (int32_t)(credits->count - 1 - i), 1, DIM_ARGB,
+				credits->text[i]);
 }
 
 // The names of the places in view (atlas.h), each over a shadow of itself so it reads over snow as over sea. None
@@ -2306,18 +2506,17 @@ static void draw_names(App *app)
 	const float top = floorf(height / 18.0f);
 	const float line = (float)XSDK_TEXT_CELL_HEIGHT;
 	// The lines at the top left, longer down with the forecast's; the frame rate and the logos at the top right;
-	// and the lines at the bottom, of which Google's stay when the others are hidden, a line more with the car's.
-	const float lines_more = app->car.placed ? 1.0f : 0.0f;
+	// and the lines at the bottom, of which Google's stay when the others are hidden.
 	HudRows rows;
 	hud_rows(app, &rows);
 	const AtlasBox text_taken[] = {
 		{ 0.0f, 0.0f, left + (float)(HUD_CARD_WIDTH + HUD_PAD) + 8.0f, (float)rows.end + 8.0f },
 		{ width - left - NAMES_CLEAR_LOGOS, 0.0f, width, top + line * 4.5f },
-		{ 0.0f, height - top - line * (7.5f + lines_more), width, height },
+		{ 0.0f, (float)hints_top(app) - 10.0f - (street_hinted(app) ? line : 0.0f), width, height },
 	};
 	const AtlasBox owners_taken[] = {
 		{ width - left - NAMES_CLEAR_LOGOS, 0.0f, width, top + line * 4.5f },
-		{ 0.0f, height - top - line * (3.5f + lines_more), width, height },
+		{ 0.0f, (float)credits_top(app) - 10.0f, width, height },
 	};
 	// The little map and what is written beside it are the app's text too.
 	AtlasBox taken[8];
@@ -2328,7 +2527,7 @@ static void draw_names(App *app)
 		// The lines of how the sources stand, under the card, reach most of the way across.
 		if (app->details)
 			taken[taken_count++] = (AtlasBox){ 0.0f, (float)rows.end, width - left, (float)rows.details + line * 4.0f };
-	} else if (globe->earth_drawn) {
+	} else if (credits_shown(app) > 0) {
 		memcpy(taken, owners_taken, sizeof owners_taken);
 		taken_count = 2;
 	}
@@ -2479,7 +2678,6 @@ static void draw_hud(const App *app, time_t utc)
 		xsdk_text_draw((int32_t)(app->width - text_width) - left, top + line * 3 / 2, 1, TEXT_ARGB, notice);
 	}
 
-	const int32_t bottom = (int32_t)app->height - top - line;
 	// A car that the street's photographs are on for, and that is on none: where the nearest are.
 	if (app->driving && app->with_street && app->street_on && !app->street_view) {
 		// A panorama, which shows all the way round, is what is pointed to if the list has one.
@@ -2513,35 +2711,7 @@ static void draw_hud(const App *app, time_t utc)
 		const uint32_t count = hints_for(app, row, hints);
 		hints_draw(hints, count, left, hints_top(app) + line * (int32_t)row);
 	}
-	if (globe->street_drawn) {
-		draw_street_owners(app, left, bottom);
-		return;
-	}
-	if (globe->earth_drawn) {
-		draw_owners(app, left, bottom);
-		return;
-	}
-	if (app->car.placed)
-		xsdk_text_draw(left, bottom - line * 7 - 12, 1, DIM_ARGB, CAR_CREDIT);
-	// OpenFreeMap asks for these words wherever its tiles show.
-	if (globe->city.shown > 0.0f)
-		xsdk_text_draw(left, bottom - line * 6 - 12, 1, DIM_ARGB,
-			"Buildings: OpenFreeMap \xC2\xA9 OpenMapTiles Data from OpenStreetMap");
-	if (app->atlas_on)
-		xsdk_text_draw(left, bottom - line * 5 / 2, 1, DIM_ARGB, lines_drawn(app) ?
-			"Borders and names: Natural Earth.   Yellow and blue lines: Mapillary (mapillary.com), CC BY-SA 4.0." :
-			"Borders and names: Natural Earth.");
-	else if (lines_drawn(app))
-		xsdk_text_draw(left, bottom - line * 5 / 2, 1, DIM_ARGB,
-			"Yellow and blue lines: where Mapillary (mapillary.com) has street photographs. CC BY-SA 4.0.");
-	// EOX's licence asks for these words; with Google's tiles on the way, none of EOX's are fetched or shown.
-	if (!app->with_earth)
-		xsdk_text_draw(left, bottom - line * 3 / 2, 1, DIM_ARGB,
-			"EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH"
-			" (Contains modified Copernicus Sentinel data 2016)");
-	xsdk_text_draw(left, bottom, 1, DIM_ARGB,
-		"Maps: NASA Blue Marble and Black Marble, through GIBS.   Clouds: NOAA nowCOAST.   Time: Open-Meteo."
-		"   Heights: Mapzen, USGS and others.");
+	credits_draw(app);
 }
 
 // The average colour of the CHECK_BLOCK pixels square about (x, y) of a frame the GPU has resolved, as 0x00RRGGBB.
@@ -2948,9 +3118,11 @@ static void run(App *app)
 			.road_map_number = app->map_number,
 			.map = app->map_shown ? &app->map_frame : NULL,
 		};
+		aircraft_frame(app, &globe_frame, seconds, checking);
 		if (app->hud && !checking)
 			legend_place(app, globe_frame.legend);
 		if (!checking) {
+			credits_for(app, &app->credits);
 			app->panel_count = hud_panels(app, app->panels);
 			globe_frame.panels = app->panels;
 			globe_frame.panel_count = app->panel_count;
@@ -3037,6 +3209,17 @@ static void run(App *app)
 			app_log("app: %u MB of memory are free, %u at the least; a frame has stood for %u s or more %u times, and %u "
 				"faults outside the app's own code were passed on", (unsigned)guard.free_mb, (unsigned)guard.lowest_mb,
 				(unsigned)GUARD_SAY_SECONDS, (unsigned)guard.said, (unsigned)guard.passed_on);
+		}
+		if (now - status_at >= STATUS_SECONDS) {
+			AircraftLoaderCounts air;
+			aircraft_loader_counts(&air);
+			if (air.world + air.world_failed + air.near + air.near_failed > 0)
+				app_log("aircraft: %u in the air of %u held; the world's heard %u times and failed %u, %u of them "
+					"the last time, %.0f s ago; the place looked at heard %u times and failed %u, %u the last time; "
+					"%u show about the frame's middle", (unsigned)air.flying, (unsigned)air.held, (unsigned)air.world,
+					(unsigned)air.world_failed, (unsigned)air.world_last,
+					air.world_at > 0.0 ? aircraft_loader_now() - air.world_at : 0.0, (unsigned)air.near,
+					(unsigned)air.near_failed, (unsigned)air.near_last, (unsigned)app->spot_count);
 		}
 		if (now - status_at >= STATUS_SECONDS && app->driving)
 			app_log("app: the car is %.0f m on at %.0f km/h, its ground %.0f m up; something stopped it %u times and "
@@ -3130,15 +3313,13 @@ static void run(App *app)
 				draw_names(app);
 				names_seconds += seconds_now() - names_start;
 			}
+			if (app->hud)
+				draw_aircraft_text(app);
 			// Google's terms ask for the tiles' owners wherever the tiles show, so X doesn't hide those.
 			if (app->hud)
 				draw_hud(app, utc);
-			else if (app->globe.street_drawn)
-				draw_street_owners(app, (int32_t)(app->width / 20),
-					(int32_t)app->height - (int32_t)(app->height / 18) - (int32_t)XSDK_TEXT_CELL_HEIGHT);
-			else if (app->globe.earth_drawn)
-				draw_owners(app, (int32_t)(app->width / 20),
-					(int32_t)app->height - (int32_t)(app->height / 18) - (int32_t)XSDK_TEXT_CELL_HEIGHT);
+			else
+				credits_draw(app);
 			draw_map_text(app);
 		}
 		work_seconds += seconds_now() - drawing;
@@ -3234,9 +3415,10 @@ static void stop_network(void)
 	const bool earth_ended = earth_loader_stop();
 	const bool street_ended = street_loader_stop();
 	const bool map_ended = map_loader_stop();
+	const bool aircraft_ended = aircraft_loader_stop();
 	const bool watch_ended = http_watch_stop();
 	if (net_ended && tiles_ended && city_ended && terrain_ended && weather_ended && earth_ended && street_ended &&
-		map_ended && watch_ended)
+		map_ended && aircraft_ended && watch_ended)
 		http_finish();
 }
 
@@ -3290,6 +3472,7 @@ int main(void)
 			street_loader_start(street_token);
 		// The little map's roads are of the tiles the buildings are: with Google's ground nobody else fetches them.
 		map_loader_start(with_earth);
+		aircraft_loader_start();
 	}
 	memset(token, 0, sizeof token);
 	memset(street_token, 0, sizeof street_token);
@@ -3300,6 +3483,7 @@ int main(void)
 	app.street_on = false;
 	app.hud = true;
 	app.atlas_on = true;
+	app.markers_on = true;
 	app.clouds_at = -1.0;
 	app.clouds_on = true;
 	app.clouds_amount = 1.0f;
@@ -3460,6 +3644,24 @@ int main(void)
 		(unsigned)weather.from_cache, (unsigned)weather.from_network, (unsigned)(weather.network_bytes / 1024),
 		weather.network_seconds, (unsigned)weather.failed);
 	app_check("app: the forecast's temperature, humidity and rain reached the globe as maps", app.forecast_whole);
+
+	// The aircraft: what the two kinds of server gave, and whether any were drawn. A run too short for the
+	// world's answer, which is asked for once the clock is known, has nothing to say of it.
+	AircraftLoaderCounts air;
+	aircraft_loader_counts(&air);
+	app_log("app: of the aircraft, the world's from OpenSky %u times, %u failed, %u KB in %.1f s and read in %.2f s "
+		"the last time; those about the place looked at %u times, %u failed; %u at the most in a list, drawn in "
+		"%u frames, some in view in %u and one under the cross in %u", (unsigned)air.world,
+		(unsigned)air.world_failed, (unsigned)(air.world_bytes / 1024), (double)air.world_seconds,
+		(double)air.world_read_seconds, (unsigned)air.near, (unsigned)air.near_failed,
+		(unsigned)app.globe.aircraft.most, (unsigned)app.globe.aircraft.frames, (unsigned)app.aircraft_frames,
+		(unsigned)app.aircraft_picked_frames);
+	app_check("aircraft: their shaders and their memory were made", app.globe.aircraft.ready);
+	if (air.world + air.world_failed > 0)
+		app_check("aircraft: the world's arrived from OpenSky, hundreds of them, and were drawn",
+			air.world > 0 && app.globe.aircraft.most >= 300 && app.globe.aircraft.frames > 0);
+	if (air.near + air.near_failed > 0)
+		app_check("aircraft: those about the place looked at arrived", air.near > 0);
 
 	// And for the buildings, if the camera came low enough to ask for any: tiles fetched or read from the cache,
 	// unpacked, made into meshes and put on the GPU. A tile may hold none, as over the sea.

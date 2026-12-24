@@ -31,6 +31,7 @@
 #include <vector>
 
 extern "C" {
+#include "../src/aircraft.h"
 #include "../src/atlas.h"
 #include "../src/camera.h"
 #include "../src/car.h"
@@ -374,6 +375,12 @@ namespace line_vert {
 }
 namespace road_vert {
 #include "road.vert.h"
+}
+namespace plane_vert {
+#include "plane.vert.h"
+}
+namespace plane_frag {
+#include "plane.frag.h"
 }
 namespace line_frag {
 #include "line.frag.h"
@@ -1008,6 +1015,9 @@ struct Scene {
 	// The borders and the names, and the file they are read from where it lies.
 	Atlas atlas = {};
 	std::vector<uint8_t> atlas_file;
+	// The aircraft drawn over the frame, or none, and the moment they are drawn at, seconds from their list's start.
+	const AircraftShown *aircraft = nullptr;
+	float aircraft_seconds = 0.0f;
 };
 
 static vec3 to_glsl(Vec3 v)
@@ -1062,6 +1072,216 @@ static bool frame_place(const Camera &camera, const double from_eye[3], double *
 	*x = ((double)((m[0] * fx + m[4] * fy + m[8] * fz + m[12]) / w) * 0.5 + 0.5) * (double)WIDTH;
 	*y = (0.5 - (double)((m[1] * fx + m[5] * fy + m[9] * fz + m[13]) / w) * 0.5) * (double)HEIGHT;
 	return true;
+}
+
+// What came of drawing the aircraft: those the shader drew with their middle in the frame, the pixels they
+// covered, the furthest a picture's middle was from where its aircraft is, in pixels, the furthest its nose was
+// turned from the way the aircraft goes, in degrees, and those the shader and the app's own sums disagree about
+// the Earth hiding.
+struct AircraftDrawn {
+	uint32_t in_frame = 0;
+	uint32_t pixels = 0;
+	uint32_t put_away = 0;
+	uint32_t disagreed = 0;
+	double worst_pixels = 0.0;
+	double worst_turn = 0.0;
+	double largest = 0.0;
+};
+static AircraftDrawn aircraft_last;
+
+// Draws the aircraft as the console does: plane.vert for the four corners of each one's picture, with the
+// constants src/aircraft.c makes for the app, and plane.frag for every pixel of it. A test too: the picture's
+// middle is where the aircraft has flown on to, worked out here in doubles and by none of the shader's steps.
+static AircraftDrawn draw_aircraft(const AircraftShown &shown, const Camera &camera, float seconds,
+	std::vector<uint8_t> *frame)
+{
+	AircraftDrawn drawn;
+	float vertex_constants[AIRCRAFT_VERTEX_CONSTANTS];
+	float pixel_constants[AIRCRAFT_PIXEL_CONSTANTS];
+	aircraft_vertex_constants(&camera, seconds, (float)WIDTH, (float)HEIGHT, vertex_constants);
+	aircraft_pixel_constants(1.0f, pixel_constants);
+	static_assert(sizeof glsl::plane_vert::pc == sizeof vertex_constants, "plane.vert takes a mat4 and four vec4");
+	static_assert(sizeof glsl::plane_frag::pc == sizeof pixel_constants, "plane.frag takes two vec4");
+	memcpy(&glsl::plane_vert::pc, vertex_constants, sizeof vertex_constants);
+	memcpy(&glsl::plane_frag::pc, pixel_constants, sizeof pixel_constants);
+	const float eye[3] = { camera.eye.x, camera.eye.y, camera.eye.z };
+	for (uint32_t index = 0; index < shown.count; index++) {
+		const float *const fix = shown.fix[index];
+		float vertices[4 * AIRCRAFT_VERTEX_FLOATS];
+		aircraft_vertices(fix, vertices);
+		vec4 clip[4];
+		vec3 at[4];
+		for (uint32_t i = 0; i < 4; i++) {
+			const float *const v = vertices + (size_t)i * AIRCRAFT_VERTEX_FLOATS;
+			glsl::plane_vert::a_place = vec3(v[0], v[1], v[2]);
+			glsl::plane_vert::a_rate = vec3(v[3], v[4], v[5]);
+			glsl::plane_vert::a_more = vec4(v[6], v[7], v[8], v[9]);
+			glsl::plane_vert::main();
+			clip[i] = glsl::gl_Position;
+			at[i] = glsl::plane_vert::v_at;
+		}
+		// Where it is, and where 200 s on, in doubles.
+		const double age = (double)seconds - (double)fix[7];
+		double place[2][3];
+		double from_eye[2][3];
+		for (int later = 0; later < 2; later++) {
+			double moved[3];
+			for (int axis = 0; axis < 3; axis++)
+				moved[axis] = (double)fix[axis] + (double)fix[3 + axis] * (age + (double)later * 200.0);
+			const double reach = std::sqrt(moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]);
+			const double up = (1.0 + (double)fix[6]) / reach;
+			for (int axis = 0; axis < 3; axis++) {
+				place[later][axis] = moved[axis] * up;
+				from_eye[later][axis] = place[later][axis] - camera.eye_exact[axis];
+			}
+		}
+		const float place_now[3] = { (float)place[0][0], (float)place[0][1], (float)place[0][2] };
+		const bool hidden = aircraft_hidden(eye, place_now);
+		// The same for it 6 km lower and 6 km higher: at the Earth's very edge the shader and these sums may
+		// differ by a float's last digit, which is no matter.
+		const float lower[3] = { place_now[0] * 0.999f, place_now[1] * 0.999f, place_now[2] * 0.999f };
+		const float higher[3] = { place_now[0] * 1.001f, place_now[1] * 1.001f, place_now[2] * 1.001f };
+		const bool away = clip[0].x == 2.0f && clip[1].x == 2.0f && clip[2].x == 2.0f && clip[3].x == 2.0f &&
+			clip[0].w == 1.0f;
+		double place_x = 0.0;
+		double place_y = 0.0;
+		const bool placed = frame_place(camera, from_eye[0], &place_x, &place_y) && place_x >= 0.0 &&
+			place_x < (double)WIDTH && place_y >= 0.0 && place_y < (double)HEIGHT;
+		if (away) {
+			drawn.put_away++;
+			// One in the frame that the app's own sums say shows should have been drawn.
+			if (placed && !hidden && !aircraft_hidden(eye, lower) && age <= AIRCRAFT_BELIEVED_S)
+				drawn.disagreed++;
+			continue;
+		}
+		if (hidden && placed && aircraft_hidden(eye, higher))
+			drawn.disagreed++;
+		float x[4];
+		float y[4];
+		for (uint32_t i = 0; i < 4; i++) {
+			x[i] = (clip[i].x / clip[i].w * 0.5f + 0.5f) * (float)WIDTH;
+			y[i] = (0.5f - clip[i].y / clip[i].w * 0.5f) * (float)HEIGHT;
+		}
+		const double middle_x = ((double)x[0] + (double)x[1] + (double)x[2] + (double)x[3]) * 0.25;
+		const double middle_y = ((double)y[0] + (double)y[1] + (double)y[2] + (double)y[3]) * 0.25;
+		if (placed) {
+			drawn.in_frame++;
+			drawn.worst_pixels = std::max(drawn.worst_pixels, std::hypot(place_x - middle_x, place_y - middle_y));
+			drawn.largest =
+				std::max(drawn.largest, std::hypot((double)x[1] - (double)x[0], (double)y[1] - (double)y[0]));
+			// The picture's nose is the way from its lower two corners to its upper two.
+			const double nose_x = ((double)x[2] + (double)x[3]) * 0.5 - ((double)x[0] + (double)x[1]) * 0.5;
+			const double nose_y = ((double)y[2] + (double)y[3]) * 0.5 - ((double)y[0] + (double)y[1]) * 0.5;
+			double later_x = 0.0;
+			double later_y = 0.0;
+			if (frame_place(camera, from_eye[1], &later_x, &later_y) &&
+				std::hypot(later_x - place_x, later_y - place_y) > 0.5) {
+				const double turn = std::atan2(nose_x * (later_y - place_y) - nose_y * (later_x - place_x),
+					nose_x * (later_x - place_x) + nose_y * (later_y - place_y));
+				drawn.worst_turn = std::max(drawn.worst_turn, std::fabs(turn) * 180.0 / 3.14159265358979323846);
+			}
+		}
+		if (!frame)
+			continue;
+		const float left = std::min(std::min(x[0], x[1]), std::min(x[2], x[3]));
+		const float right = std::max(std::max(x[0], x[1]), std::max(x[2], x[3]));
+		const float top = std::min(std::min(y[0], y[1]), std::min(y[2], y[3]));
+		const float bottom = std::max(std::max(y[0], y[1]), std::max(y[2], y[3]));
+		if (right < 0.0f || left >= (float)WIDTH || bottom < 0.0f || top >= (float)HEIGHT)
+			continue;
+		const uint32_t x_from = (uint32_t)std::fmax(std::floor(left), 0.0f);
+		const uint32_t x_to = (uint32_t)std::fmin(std::ceil(right) + 1.0f, (float)WIDTH);
+		const uint32_t y_from = (uint32_t)std::fmax(std::floor(top), 0.0f);
+		const uint32_t y_to = (uint32_t)std::fmin(std::ceil(bottom) + 1.0f, (float)HEIGHT);
+		static const int corners[2][3] = { { 0, 1, 2 }, { 2, 1, 3 } };
+		for (uint32_t row = y_from; row < y_to; row++) {
+			for (uint32_t column = x_from; column < x_to; column++) {
+				const float px = (float)column + 0.5f;
+				const float py = (float)row + 0.5f;
+				for (int triangle = 0; triangle < 2; triangle++) {
+					const int a = corners[triangle][0];
+					const int b = corners[triangle][1];
+					const int c = corners[triangle][2];
+					const float area = (x[b] - x[a]) * (y[c] - y[a]) - (x[c] - x[a]) * (y[b] - y[a]);
+					if (std::fabs(area) < 1e-9f)
+						continue;
+					const float b0 = ((x[b] - px) * (y[c] - py) - (x[c] - px) * (y[b] - py)) / area;
+					const float b1 = ((x[c] - px) * (y[a] - py) - (x[a] - px) * (y[c] - py)) / area;
+					const float b2 = 1.0f - b0 - b1;
+					if (b0 < 0.0f || b1 < 0.0f || b2 < 0.0f)
+						continue;
+					// The four corners have one depth, so nothing is to be divided by it.
+					glsl::plane_frag::v_at = at[a] * b0 + at[b] * b1 + at[c] * b2;
+					glsl::plane_frag::main();
+					const vec4 over = glsl::plane_frag::o_color;
+					uint8_t *const pixel = &(*frame)[((size_t)row * WIDTH + column) * 3];
+					const float colour[3] = { over.r, over.g, over.b };
+					for (int channel = 0; channel < 3; channel++) {
+						const float under = (float)pixel[channel] / 255.0f;
+						pixel[channel] = (uint8_t)(glsl::clamp(under * (1.0f - over.a) + colour[channel], 0.0f, 1.0f) *
+							255.0f + 0.5f);
+					}
+					drawn.pixels += over.a > 0.5f;
+					break;
+				}
+			}
+		}
+	}
+	return drawn;
+}
+
+// A sky of aircraft for the frames, made up: along the ways between some of the world's great airports, more of
+// them near an end than in the middle of an ocean, each going the way its route does.
+static void made_up_aircraft(AircraftTable *table, uint32_t count)
+{
+	static const float hubs[][2] = {
+		{ 51.47f, -0.45f }, { 49.01f, 2.55f }, { 50.03f, 8.57f }, { 40.64f, -73.78f }, { 33.94f, -118.41f },
+		{ 41.98f, -87.90f }, { 33.64f, -84.43f }, { 25.25f, 55.36f }, { 1.36f, 103.99f }, { 22.31f, 113.91f },
+		{ 35.55f, 139.78f }, { 40.08f, 116.58f }, { 31.14f, 121.81f }, { -33.95f, 151.18f }, { -37.67f, 144.84f },
+		{ -27.38f, 153.12f }, { -31.94f, 115.97f }, { -23.43f, -46.47f }, { -26.14f, 28.25f }, { 19.44f, -99.07f },
+		{ 28.57f, 77.10f }, { 41.28f, 28.75f }, { 55.97f, 37.41f }, { 43.68f, -79.63f }, { 47.45f, -122.31f },
+		{ 37.62f, -122.38f }, { 32.90f, -97.04f }, { 39.86f, -104.67f }, { 52.31f, 4.76f }, { 40.47f, -3.56f },
+		{ -36.85f, 174.76f }, { -12.41f, 130.88f }, { -34.94f, 138.53f }, { 13.69f, 100.75f }, { 37.46f, 126.44f },
+	};
+	const uint32_t hub_count = sizeof hubs / sizeof hubs[0];
+	uint32_t seed = 0x2F6E2B1u;
+	auto chance = [&seed]() {
+		seed = seed * 1664525u + 1013904223u;
+		return (float)(seed >> 8) / 16777216.0f;
+	};
+	table->count = 0;
+	for (uint32_t i = 0; i < count && i < AIRCRAFT_MAX; i++) {
+		const uint32_t from = (uint32_t)(chance() * (float)hub_count) % hub_count;
+		// Most fly to a hub near in the list, which is often one near on the Earth; some to any.
+		const uint32_t step = chance() < 0.6f ? 1 + (uint32_t)(chance() * 4.0f) :
+			1 + (uint32_t)(chance() * (float)(hub_count - 1));
+		const uint32_t to = (from + step) % hub_count;
+		const Vec3 a = sphere_point(hubs[from][0] * APP_DEGREES, hubs[from][1] * APP_DEGREES);
+		const Vec3 b = sphere_point(hubs[to][0] * APP_DEGREES, hubs[to][1] * APP_DEGREES);
+		// Nearer an end than the middle, and a little off the line.
+		float along = chance();
+		along = along * along * (3.0f - 2.0f * along);
+		along = chance() < 0.5f ? along * 0.5f : 1.0f - along * 0.5f;
+		Vec3 at = vec3_normalize(vec3_add(vec3_scale(a, 1.0f - along), vec3_scale(b, along)));
+		const Vec3 on = vec3_normalize(vec3_sub(b, vec3_scale(at, vec3_dot(at, b))));
+		const Vec3 side = vec3_cross(at, on);
+		at = vec3_normalize(vec3_add(at, vec3_scale(side, (chance() - 0.5f) * 0.03f)));
+		const float lat = asinf(at.y);
+		const float lon = atan2f(at.x, at.z);
+		const Vec3 east = { cosf(lon), 0.0f, -sinf(lon) };
+		const Vec3 north = { -sinf(lat) * sinf(lon), cosf(lat), -sinf(lat) * cosf(lon) };
+		Aircraft *const one = &table->list[table->count++];
+		*one = {};
+		one->id = i + 1;
+		snprintf(one->call, sizeof one->call, "TST%u", (unsigned)(i % 9000 + 100));
+		one->lat = lat;
+		one->lon = lon;
+		const float ends = fminf(along, 1.0f - along);
+		one->altitude_m = fminf(1500.0f + ends * 90000.0f, 11000.0f + chance() * 1500.0f);
+		one->speed_ms = 120.0f + fminf(ends * 2000.0f, 130.0f);
+		one->track = atan2f(vec3_dot(on, east), vec3_dot(on, north));
+		one->seen = 1000.0 - (double)(chance() * 60.0f);
+	}
 }
 
 // Draws the borders as the console does: line.vert for the four corners of every ribbon, with the constants
@@ -2120,6 +2340,9 @@ static CityDrawn draw(const Scene &scene, const View &view, const char *path, La
 		draw_names(scene.atlas, camera, frame, path);
 	}
 
+	if (scene.aircraft)
+		aircraft_last = draw_aircraft(*scene.aircraft, camera, scene.aircraft_seconds, &frame);
+
 	FILE *const file = fopen(path, "wb");
 	if (!file || !stbi_write_jpg_to_func(write_bytes, file, (int)WIDTH, (int)HEIGHT, 3, frame.data(), 90)) {
 		fprintf(stderr, "preview: couldn't write %s\n", path);
@@ -2780,6 +3003,65 @@ int main(int argc, char **argv)
 		cloudcast_cube_free(&cast_cube);
 		cloudcast_wrap_free(&wrap);
 		cloudcast_free(&cast);
+	}
+	// The aircraft (src/aircraft.h), a made-up sky of them: plane.vert and plane.frag as the console runs them.
+	// A test too: plane.vert, with the constants the app gives it, puts each picture where its aircraft has
+	// flown on to, its nose the way it goes, and puts away those the Earth hides and no others.
+	{
+		static AircraftTable sky;
+		static AircraftShown shown;
+		made_up_aircraft(&sky, 7000);
+		// One over the place the last frames look at, going north-east at 11 km.
+		Aircraft *const over = &sky.list[sky.count++];
+		*over = {};
+		over->id = 0xFFFFFF;
+		over->lat = -33.80f * APP_DEGREES;
+		over->lon = 151.00f * APP_DEGREES;
+		over->altitude_m = 11000.0f;
+		over->speed_ms = 240.0f;
+		over->track = 45.0f * APP_DEGREES;
+		over->seen = 1030.0;
+		const float km = 1.0f / 6371.0f;
+		const View air_views[] = {
+			{ "aircraft: the whole Earth's, from over the Atlantic", 35.0f, -30.0f, 2.3f, 0.0f, 0.0f, 3.0f, false,
+				false, true, true },
+			{ "aircraft: Europe's from 2,500 km", 48.0f, 12.0f, 0.4f, 0.0f, 0.0f, 0.0f, false, false, true, true },
+			{ "aircraft: Australia's east from 1,200 km, under the day's clouds", -33.0f, 149.0f, 0.19f, 30.0f, 10.0f,
+				-10.0f, false, false, false, true },
+			{ "aircraft: about a great airport from 150 km, tipped", -33.8f, 151.0f, 150.0f * km, 60.0f, 40.0f, -10.0f,
+				false, false, true, false },
+			{ "aircraft: one from 1.5 km over it, as large as it is", -33.8f, 151.0f, 12.5f * km, 0.0f, 0.0f, -10.0f,
+				false, false, true, false },
+		};
+		scene.aircraft = &shown;
+		scene.aircraft_seconds = 30.0f;
+		for (size_t i = 0; i < sizeof air_views / sizeof air_views[0]; i++) {
+			// On a map's sphere, and for the first on the one under Google's tiles too.
+			aircraft_show(&sky, false, 1000.0, &shown);
+			char path[512];
+			snprintf(path, sizeof path, "%s/preview_air_%u.jpg", folder, (unsigned)i);
+			draw(scene, air_views[i], path);
+			const AircraftDrawn drawn = aircraft_last;
+			Camera camera = camera_for(air_views[i]);
+			camera_update(&camera, (float)WIDTH / (float)HEIGHT);
+			AircraftSpot spots[AIRCRAFT_SPOTS_MAX];
+			const uint32_t spot_count = aircraft_spots(&shown, &camera, scene.aircraft_seconds, (float)WIDTH,
+				(float)HEIGHT, spots, AIRCRAFT_SPOTS_MAX);
+			const bool last = i + 1 == sizeof air_views / sizeof air_views[0];
+			// From 1.5 km over one its picture is as large as it is, which is larger than the least it is drawn.
+			const bool placed = drawn.in_frame >= (last ? 1u : 5u) && drawn.pixels > 30 && drawn.worst_pixels < 0.75 &&
+				drawn.worst_turn < 3.0 && drawn.disagreed == 0 && spot_count > 0 &&
+				(!last || (drawn.largest > 30.0 && shown.list[spots[0].index].id == 0xFFFFFF &&
+					spots[0].away < 2.0f));
+			printf("%s: preview: plane.vert puts the aircraft's pictures where they have flown on to, their noses the "
+				"way they go, and puts away only those the Earth hides: %s: %u in the frame over %u pixels, to %.3f "
+				"pixels and %.2f degrees, %u put away, %u the shader and the app disagree about, the largest %.0f "
+				"pixels across, %u found about the frame's middle\n", placed ? "PASS" : "FAIL", air_views[i].name,
+				(unsigned)drawn.in_frame, (unsigned)drawn.pixels, drawn.worst_pixels, drawn.worst_turn,
+				(unsigned)drawn.put_away, (unsigned)drawn.disagreed, drawn.largest, (unsigned)spot_count);
+			failed = failed || !placed;
+		}
+		scene.aircraft = nullptr;
 	}
 	clouds_cube_free(&scene.cube);
 	failed = failed || !check_roads();
