@@ -1173,14 +1173,14 @@ static void check_clouds(void)
 	camera_update(&plateau, 16.0f / 9.0f);
 	CloudsLayer over_plateau;
 	clouds_layer_for(&plateau, &over_plateau);
-	Camera high = plateau;
-	high.altitude = 0.01f;
-	high.tilt = 0.0f;
-	camera_update(&high, 16.0f / 9.0f);
+	Camera aloft = plateau;
+	aloft.altitude = 0.01f;
+	aloft.tilt = 0.0f;
+	camera_update(&aloft, 16.0f / 9.0f);
 	CloudsLayer from_high;
 	CloudsLayer from_high_level;
-	clouds_layer_for(&high, &from_high);
-	clouds_layer(high.height, &from_high_level);
+	clouds_layer_for(&aloft, &from_high);
+	clouds_layer(aloft.height, &from_high_level);
 	check("clouds: over a plateau the layer stands on the land for a camera near it, and from far over it where "
 		"it is over the sea", plateau.height > street.base && plateau.height < over_plateau.base &&
 		near(over_plateau.base - street.base, 0.000314f, 1e-5f) && over_plateau.clear == 0.0f &&
