@@ -1540,9 +1540,6 @@ struct CarDrawn {
 	double green;
 	double blue;
 	float brightest;
-	double walker_worst;
-	uint32_t walker_in_frame;
-	uint32_t walker_pixels;
 };
 
 // Draws the triangle's part in rows row_from to row_to with car.frag, where it is no further than what `depth`
@@ -2212,6 +2209,9 @@ struct FleetDrawn {
 	double green;
 	double blue;
 	float brightest;
+	double walker_worst;
+	uint32_t walker_in_frame;
+	uint32_t walker_pixels;
 };
 
 // A picture of the fleet's as the GPU shows it, level by level.
