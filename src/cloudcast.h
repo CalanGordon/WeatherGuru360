@@ -103,6 +103,11 @@ typedef struct {
 	uint8_t *moment;
 } CloudcastWrap;
 
+// The unit vector a texel of the cube's finest level holds the map's value toward: its middle, but for a
+// face's outermost texels, which are of the face's very edge. The console reads no face across into the next,
+// so a face stops at its edge texel, and two that meet must hold the same there: with each a half texel
+// short of the edge, a third of a degree, a straight line lay across the sky where they met.
+void cloudcast_texel_toward(uint32_t face, uint32_t i, uint32_t j, float toward[3]);
 // False, with nothing to free, without memory.
 bool cloudcast_wrap_make(CloudcastWrap *wrap);
 void cloudcast_wrap_free(CloudcastWrap *wrap);

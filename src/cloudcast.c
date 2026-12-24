@@ -17,10 +17,12 @@ static const char *const VARIABLES[CLOUDCAST_LAYERS] = {
 };
 static const char *const NAMES[CLOUDCAST_LAYERS] = { "low", "middle", "high" };
 // How much of the map's whole a layer that covers all the sky comes to by itself. Low cloud is warm, and the
-// satellites' map, which is of how cold a cloud's top is, has it faint: a little over what cloud.frag draws as a
-// deck. High cloud alone is mostly thin, which that map has no brighter than cloud half as high. The three
-// together are a front's or a storm's, and come to four fifths.
-static const float SHARE[CLOUDCAST_LAYERS] = { 0.36f, 0.45f, 0.45f };
+// satellites' map, which is of how cold a cloud's top is, hardly has it: so a low deck alone is under what
+// cloud.frag draws as cloud from near, and a veil from far out. With the first numbers, a third for it, the
+// model's sky had three times the satellites' cloud, and the land was under a grey sheet. Middle or high
+// cloud alone is under a half, as thin high cloud is no brighter in that map than cloud half as high; the
+// three together are a front's or a storm's, and come to three quarters.
+static const float SHARE[CLOUDCAST_LAYERS] = { 0.22f, 0.42f, 0.48f };
 
 enum {
 	HEADER_MAX_BYTES = 4096,
@@ -412,6 +414,26 @@ bool cloudcast_unpack(Cloudcast *cast, const uint8_t *bytes, size_t size_bytes)
 	return true;
 }
 
+// Where along a face, -1 to 1, a texel of the finest level is the map's value at: its middle, but for a
+// face's outermost, which are of its very edge.
+static float texel_along(uint32_t index)
+{
+	if (index == 0)
+		return -1.0f;
+	if (index == CLOUDCAST_FACE_SIZE - 1)
+		return 1.0f;
+	return (2.0f * (float)index + 1.0f) / (float)CLOUDCAST_FACE_SIZE - 1.0f;
+}
+
+void cloudcast_texel_toward(uint32_t face, uint32_t i, uint32_t j, float toward[3])
+{
+	const Vec3 direction = clouds_face_direction(face, texel_along(i), texel_along(j));
+	const float length = sqrtf(vec3_dot(direction, direction));
+	toward[0] = direction.x / length;
+	toward[1] = direction.y / length;
+	toward[2] = direction.z / length;
+}
+
 bool cloudcast_wrap_make(CloudcastWrap *wrap)
 {
 	memset(wrap, 0, sizeof *wrap);
@@ -427,13 +449,11 @@ bool cloudcast_wrap_make(CloudcastWrap *wrap)
 	size_t texel = 0;
 	for (uint32_t face = 0; face < CLOUDCAST_FACES; face++) {
 		for (uint32_t j = 0; j < side; j++) {
-			const float t = (2.0f * (float)j + 1.0f) / (float)side - 1.0f;
 			for (uint32_t i = 0; i < side; i++, texel++) {
-				const float s = (2.0f * (float)i + 1.0f) / (float)side - 1.0f;
-				const Vec3 direction = clouds_face_direction(face, s, t);
-				const float length = sqrtf(vec3_dot(direction, direction));
-				const float lat = asinf(fminf(fmaxf(direction.y / length, -1.0f), 1.0f));
-				const float lon = atan2f(direction.x, direction.z);
+				float toward[3];
+				cloudcast_texel_toward(face, i, j, toward);
+				const float lat = asinf(fminf(fmaxf(toward[1], -1.0f), 1.0f));
+				const float lon = atan2f(toward[0], toward[2]);
 				// The row and the column of the map the texel is at, in whole places and parts of one.
 				const float down = fminf(fmaxf((APP_PI / 2.0f - lat) / APP_PI * (float)(CLOUDCAST_ROWS - 1), 0.0f),
 					(float)(CLOUDCAST_ROWS - 1));

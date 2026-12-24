@@ -957,9 +957,11 @@ static void check_cloudcast(void)
 	const float storm = ((float)cloudcast_value(1.0f, 1.0f, 1.0f) / 255.0f - CLOUDS_CLEAR) / full;
 	CloudsLayer drawn;
 	clouds_layer(0.01f, &drawn);
-	check("cloudcast: a clear sky is the map's clear; low cloud over all the sky is a deck, over half of it isn't "
-		"one by itself; and all three layers stand the tallest, short of the map's whole",
-		near(clear_value, CLOUDS_CLEAR, 0.003f) && low_deck > drawn.crisp[0] && low_half < drawn.crisp[0] &&
+	const float middle_deck = ((float)cloudcast_value(0.0f, 1.0f, 0.0f) / 255.0f - CLOUDS_CLEAR) / full;
+	check("cloudcast: a clear sky is the map's clear; low cloud alone is a veil and no deck, and less the less of "
+		"it; middle cloud alone is a deck; and all three layers stand the tallest, short of the map's whole",
+		near(clear_value, CLOUDS_CLEAR, 0.003f) && low_deck < drawn.crisp[0] && low_deck > 0.15f &&
+		low_half < low_deck && middle_deck > drawn.crisp[0] &&
 		cloudcast_value(1.0f, 1.0f, 0.0f) > cloudcast_value(1.0f, 0.0f, 0.0f) &&
 		cloudcast_value(0.0f, 0.0f, 1.0f) > cloudcast_value(0.0f, 0.0f, 0.5f) && storm > 0.7f && storm < 0.9f &&
 		cloudcast_value(2.0f, -1.0f, 0.0f) == cloudcast_value(1.0f, 0.0f, 0.0f));
@@ -976,6 +978,39 @@ static void check_cloudcast(void)
 		check("cloudcast: the sample's map runs from a clear sky to all three layers' cloud",
 			sample.steps == 1 && least == cloudcast_value(0.0f, 0.0f, 0.0f) && most == cloudcast_value(1.0f, 1.0f, 1.0f) &&
 			cloudcast_holds(&sample, sample.times[0]) && !cloudcast_holds(&sample, sample.times[0] + 1.0));
+		// Along the edge two faces of the cube meet at, both hold the same, though the sample's clouds change
+		// there as they do anywhere: a little inside a face's edge, and a little past it, which is the next face.
+		CloudcastWrap edge_wrap;
+		CloudcastCube edge_cube;
+		const bool edge_room = cloudcast_wrap_make(&edge_wrap) && cloudcast_cube_make(&edge_cube);
+		bool meet = edge_room && cloudcast_cube_fill(&sample, &edge_wrap, sample.times[0], &edge_cube);
+		uint32_t sloped = 0;
+		for (uint32_t face = 0; face < CLOUDCAST_FACES && meet; face++) {
+			for (uint32_t k = 1; k + 1 < CLOUDCAST_FACE_SIZE; k++) {
+				const float along = (2.0f * (float)k + 1.0f) / (float)CLOUDCAST_FACE_SIZE - 1.0f;
+				for (uint32_t edge = 0; edge < 4; edge++) {
+					const float to = edge % 2 ? 1.0f : -1.0f;
+					// Inside the edge, past it, and three texels in from it.
+					const float across[3] = { 0.999f * to, 1.001f * to, 0.95f * to };
+					float found[3];
+					for (uint32_t place = 0; place < 3; place++) {
+						const Vec3 direction = edge < 2 ? clouds_face_direction(face, across[place], along)
+							: clouds_face_direction(face, along, across[place]);
+						found[place] = cloudcast_cube_at(&edge_cube, direction.x, direction.y, direction.z);
+					}
+					meet = meet && fabsf(found[0] - found[1]) < 0.006f;
+					sloped += fabsf(found[0] - found[2]) > 0.02f;
+				}
+			}
+		}
+		app_log("cloudcast: of %u places along the cube's edges, the sample's clouds change at %u",
+			(unsigned)(CLOUDCAST_FACES * (CLOUDCAST_FACE_SIZE - 2) * 4), (unsigned)sloped);
+		check("cloudcast: two faces of the cube hold the same along the edge they meet at, where the clouds change",
+			meet && sloped > 100);
+		if (edge_room) {
+			cloudcast_cube_free(&edge_cube);
+			cloudcast_wrap_free(&edge_wrap);
+		}
 		cloudcast_free(&sample);
 	} else {
 		check("cloudcast: the sample's three layers make a map", false);
@@ -1058,9 +1093,9 @@ static void check_cloudcast(void)
 		for (uint32_t face = 0; face < CLOUDCAST_FACES && filled; face++) {
 			for (uint32_t j = 0; j < CLOUDCAST_FACE_SIZE; j += 3) {
 				for (uint32_t i = 0; i < CLOUDCAST_FACE_SIZE; i += 3) {
-					const float s = (2.0f * (float)i + 1.0f) / (float)CLOUDCAST_FACE_SIZE - 1.0f;
-					const float t = (2.0f * (float)j + 1.0f) / (float)CLOUDCAST_FACE_SIZE - 1.0f;
-					const Vec3 direction = vec3_normalize(clouds_face_direction(face, s, t));
+					float toward[3];
+					cloudcast_texel_toward(face, i, j, toward);
+					const Vec3 direction = { toward[0], toward[1], toward[2] };
 					const float on_cube = cloudcast_cube_at(&cube, direction.x, direction.y, direction.z);
 					const float on_map = cloudcast_at(&cast, start + 5400.0, asinf(direction.y),
 						atan2f(direction.x, direction.z));

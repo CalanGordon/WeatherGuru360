@@ -33,7 +33,7 @@ enum {
 	// this share of the Earth's places at the least and the most, in hundredths: it is seven tenths or so.
 	CLOUDY_OVER = 8,
 	CLOUDY_LEAST = 30,
-	CLOUDY_MOST = 95,
+	CLOUDY_MOST = 98,
 	// The time is asked for as the network starts, and certificates and the forecast's hours both go by it.
 	CLOCK_WAIT_S = 45,
 	RETRY_S = 120,

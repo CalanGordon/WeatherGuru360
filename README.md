@@ -9,8 +9,11 @@ at the land's real heights, its mountains and valleys lit by the sun; come down
 further, to a few kilometres, and the buildings of the place rise from it, each as high as OpenStreetMap knows
 it to be, with windows that mirror the sky by day and are lit by night, and trees stand in its woods and
 parks. Over it goes the
-forecast: the air's temperature, its humidity or the rain, from NOAA's GFS model, for any moment of the next 48
-hours, or played through them. And over all of it lie the borders between countries and the names of countries,
+forecast: the air's temperature, its humidity or the rain, from NOAA's GFS model, for any moment from 12 hours
+back to 48 on, or played through them, with a timeline of those hours at the bottom of the screen. Away from
+the present hour the clouds are that model's too, its low, middle and high cloud: the big systems as it
+has them, as no satellite has a picture of an hour to come.
+And over all of it lie the borders between countries and the names of countries,
 capitals, towns, airports and mountains, more of them the closer the camera comes.
 
 And there is a car. A puts it on the ground wherever the camera looks, with the camera behind it, and it
@@ -60,7 +63,7 @@ and the frame's corners are a little darker than its middle, as a lens leaves th
 | In the car | left stick steers, right trigger goes, left trigger brakes and then backs; right stick looks about the car, and a click of it goes through the camera's places: over the car, close behind it, far behind it; a click of the left stick turns street view on, and off again: it is off to start with. On the street photographs: right trigger goes on, the left stick held left or right takes the next turn, left trigger stops and then turns back |
 | B | hide or show the clouds |
 | LB and RB | go through the forecast's fields painted over the globe: temperature, humidity, rain, and none |
-| Start | play the forecast's 48 hours, from now, again and again; Start or the D-pad stops it |
+| Start | play the hours, from where the clock stands to 48 hours on and round again from 12 hours back; Start or the D-pad stops it |
 | D-pad left and right | move the clock back and on, and the sun, the night and the forecast with it; up puts it back to now |
 | D-pad down | hide the countries' borders and the names of places, or show them again |
 | X | hide or show the text |
@@ -76,7 +79,8 @@ satellite tiles, the land's heights and the buildings; without one it still draw
 into it, and
 whatever tiles, buildings and forecast it has kept. The maps are NASA's Blue Marble and Black Marble, through
 NASA's GIBS; the tiles are EOX's Sentinel-2
-cloudless of 2016; the clouds are NOAA nowCOAST's mosaic of the geostationary satellites' infrared pictures; the
+cloudless of 2016; the clouds are NOAA nowCOAST's mosaic of the geostationary satellites' infrared pictures, and
+for other hours NOAA's GFS through UCAR Unidata's THREDDS server; the
 forecast is NOAA's GFS, a new run a day, through PacIOOS; the land's heights are Mapzen's Terrain Tiles, kept by
 Amazon; the buildings, the woods and the parks are OpenStreetMap's, through
 OpenFreeMap's tiles; the borders and the names are Natural Earth's, built into the app; the car is Khronos's

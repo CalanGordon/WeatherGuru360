@@ -52,10 +52,12 @@ to be agreed with the user first.
 ## This app: WeatherGuru 360
 
 A live globe: the Earth as it is now, with the sun, the night's city lights, the stars and the air where they really
-are, the clouds as the weather satellites see them this hour, a layer of the air with depth to it, and the ground
+are, the clouds as the weather satellites see them this hour, a layer of the air with depth to it, and for the
+hours before and after as NOAA's forecast model has them, and the ground
 in satellite tiles that sharpen as the camera comes down, to 10 m a pixel, standing up at the land's real
 heights, mountains and valleys, with the buildings of the place and the trees of its woods and parks
-standing on it from a few kilometres up, and over it the forecast for the next 48 hours: temperature, humidity
+standing on it from a few kilometres up, and over it the forecast from 12 hours back to 48 on, with a timeline
+of those hours at the bottom of the screen: temperature, humidity
 or rain, and the borders between countries with the names of countries, towns, airports and mountains. The
 graphics are the point of it. And a car to drive over it, anywhere.
 
@@ -83,6 +85,15 @@ meshes. Without the token it is as described above, and both ways are kept worki
   `src/shaders/over.frag` lays that over the ground, and `src/shaders/globe.frag` keeps their shadows.
   From under the clouds a ray that meets the ground comes to none, so their frame is drawn only in the rows
   with a ray that clears the ground (`clouds_bounds`), and from a car looking down not at all.
+  **The clouds keep off the ground.** The layer is from 1.9 km to 12.7 km (`TRUE_BASE`), over the land
+  under a camera that is within 6 km of it and over the sea for one from 16 km up (`clouds_layer_for`), as
+  cloud stands over a plateau as it does over the sea: measured from the sea, a city on high land was inside
+  it. A camera inside the layer has room about it with no cloud (`CloudsLayer.clear`), 1.4 times its height
+  over the base, more the flatter it looks down through it, and none of it from 40 km up, so the ground
+  and the city show from every height. The clouds' shadows are a little over half as dark from under 3 km
+  as from 32 km and over (`clouds_shadow`): at their darkest a street under cloud had less than half the
+  day's light. None of this is a real height of cloud: the satellites' picture has none, and the model's
+  layers are only low, middle and high.
 - `src/tiles.c`: the ground as a quadtree of tiles, with no xsdk call in it: which tiles a view needs, the patch of
   sphere each is drawn as, which are held as textures, and what a patch shows until its own arrives.
   `src/tile_loader.c` fetches them on four threads, from `cache/s2/` beside the `.xex` or from EOX.
@@ -401,8 +412,40 @@ meshes. Without the token it is as described above, and both ways are kept worki
 - `src/forecast.c`: the forecast, with no xsdk call in it: reading the server's answer (DAP2, big-endian), the
   value at a place and a moment, each step painted as a map for the globe, and the colours. `src/weather.c` fetches
   it on a thread, a field after another, from `cache/wx/` beside the `.xex` or from PacIOOS, gzipped
-  (`src/gzip.c`), and again when the next three hours start. `src/globe.c` holds each step as a texture and
+  (`src/gzip.c`), and again when the next three hours start: 22 steps, from 12 hours before the three
+  hours it was asked in to 51 after, so the timeline's hours are all there. `src/globe.c` holds each step
+  as a texture and
   `src/shaders/globe.frag` paints the field between the two steps about the moment shown.
+- `src/cloudcast.c`: the clouds of the hours the satellites have no picture of, with no xsdk call in it.
+  NOAA's GFS has how much of the sky is low, middle and high cloud, every three hours, and UCAR Unidata's
+  THREDDS server gives it by OPeNDAP (`grib/NCEP/GFS/Global_onedeg/Best`), which takes steps by their
+  number and not their time: what the times count from is in the dataset's text (its DAS), the times in
+  a small answer of their own, and a layer of 22 steps of 181 by 360 places is 5.5 MB, 1.4 gzipped. The
+  three layers of a place make one value such as the satellites' map has (`cloudcast_value`): low cloud
+  alone a fifth of the way to full cloud, a veil from far out and nothing from near, as that map, which is
+  of how cold a cloud's top is, hardly has it; middle or high cloud alone under a half; all three, a
+  front or a storm, three quarters. With a third for low cloud the model's sky had three times the
+  satellites' cloud (`previews/preview_model_0.jpg` of build 4181139). A moment's map is made between the two
+  steps about it and wrapped onto a cube of 128 texels a side by a table worked out once
+  (`cloudcast_cube_fill`), a face's outermost texels holding the value at its very edge
+  (`cloudcast_texel_toward`): the console reads no face across into the next, and with each face half a
+  texel short of the edge a straight line lay across the sky where two met.
+  `src/weather.c` fetches the layers on the forecast's thread after its fields,
+  a request each, and keeps the maps as `cache/wx/clouds.gfs`. `src/main.c` (`follow_cast`,
+  `follow_clouds`) makes the cube again when the moment shown has moved a quarter of an hour, and
+  `src/globe.c` holds it twice over (`globe_set_cast`), written to the one no queued frame reads;
+  `cloud.frag` is told the size of the map it reads (`map` in its constants), and the ground's shadows
+  read the same cube. The satellites' picture shows while the clock stands within an hour and a half of
+  now; past that, and while the hours play, the model's: the one fades out before the other fades in,
+  no clouds show for an hour nobody has any of, and a line by the timeline says whose they are. The
+  model's are the big systems, fronts, storms and clear spells, a degree a cell with the app's billows
+  on them: no single cloud of them is a real one. `tests/gfs/` has a step of each layer as the server
+  sent it, which `tests/host_test.c` reads and the previews draw (`preview_model_<n>.jpg`).
+  **The timeline** (`src/shaders/timeline.frag`; `timeline_place` and `draw_timeline_text` in
+  `src/main.c`) is a bar at the bottom centre, 12 hours back to 48 on, a mark every three hours: white
+  about now, where the satellites' picture is, blue where the model's clouds are held, and the moment
+  shown in yellow. Start plays the hours from where the clock stands, three of them a second, and
+  round again from 12 hours back. From the car it shows only while the clock is away from now.
 - `src/guard.c`: the guard against the app stopping without a word, with no xsdk call in it: what a frame
   that stands still calls for, which faults are the app's own, what a run that the guard starts again takes
   with it, and the record a run keeps of itself. `src/guard_watch.c` is the part on the console. A handler
@@ -623,6 +666,12 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   spare: at 2,048 a view of it is a third as sharp as the screen. Google's own Street View is another API
   (Map Tiles, Street View Tiles: 512-pixel tiles of a panorama at six levels), which wants a key of a project
   with billing on, which the user's demo key isn't, and has no mesh to it.
+
+- **There is no satellite picture of another hour.** nowCOAST keeps its last five hourly mosaics, so
+  playing the hours moved the sun and the forecast and never the clouds. NOAA's own OPeNDAP server
+  (NOMADS) is retired, and PacIOOS's copy of the GFS has no cloud cover; UCAR's THREDDS has it, by step
+  number only, 3 to 14 s a layer from the Mac. All three layers in one request are over `src/http.c`'s
+  16 MB an answer, hence a request each.
 
 ## Where to look in xsdk
 
