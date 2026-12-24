@@ -144,5 +144,18 @@ xsdk_add_shaders(app
 	src/shaders/vignette.frag
 )
 
+# The traffic cameras' video. The workflow's "FFmpeg" step fills this, -DAPP_VIDEO=<where>: include/libavcodec,
+# lib/libavcodec.a and lib/libavutil.a, FFmpeg's H.264 decoder alone (deps/ffmpeg.sh). src/video.c is the app's
+# way to it, src/hls.c takes the cameras' streams apart for it, and src/video_port.c has the one call of the C
+# library's that FFmpeg wants and xsdk hasn't.
+set(APP_VIDEO "" CACHE PATH "Where FFmpeg's H.264 decoder for the console was built")
+file(GLOB APP_VIDEO_LIBRARIES "${APP_VIDEO}/lib/*.a")
+if(NOT EXISTS "${APP_VIDEO}/include/libavcodec/avcodec.h" OR NOT APP_VIDEO_LIBRARIES)
+	message(FATAL_ERROR "APP_VIDEO (\"${APP_VIDEO}\") must hold include/libavcodec/avcodec.h and lib/*.a")
+endif()
+target_sources(app PRIVATE src/hls.c src/video.c src/video_port.c)
+target_include_directories(app SYSTEM PRIVATE "${APP_VIDEO}/include")
+target_link_libraries(app PRIVATE ${APP_VIDEO_LIBRARIES})
+
 # A title ID of its own, "WG36", keeps the app apart from other titles on the dashboard.
 xsdk_add_xex(app TITLE_ID 0x57473336 NAME "WeatherGuru 360" VERSION 0.5.0.0)
