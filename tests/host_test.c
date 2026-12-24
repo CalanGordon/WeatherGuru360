@@ -2304,7 +2304,7 @@ static void check_earth_foliage(void)
 	}
 	const EarthGridPart grid_part = { vertices, FOLIAGE_VERTICES, indices, index_count };
 	earth_grid_make(grid, origin, &grid_part, 1);
-	const EarthFoliagePart part = { vertices, FOLIAGE_VERTICES, leafy };
+	const EarthFoliagePart part = { vertices, FOLIAGE_VERTICES, leafy, NULL };
 	const uint32_t leaves = earth_foliage(grid, origin, &part, 1);
 	// The tree in the open is at column and row 36, the lawn's middle at 24 and 40, the roof's at 12 and 10,
 	// and the tree at the edge at column 47, row 12.

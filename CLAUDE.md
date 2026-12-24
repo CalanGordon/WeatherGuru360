@@ -165,12 +165,35 @@ meshes. Without the token it is as described above, and both ways are kept worki
   the triangles whose corners all have a level again by themselves, each corner with the way out of the
   crown there, in the mesh's own GPU memory after its indices, and `earth_draw_leaves` draws them three
   times over with `src/shaders/leaf.vert` and `leaf.frag`, 14, 28 and 43 cm out, each layer keeping only
-  what a noise of blobs says is leaf, fewer the further out, lighter, and going further with the gust;
+  what is within a leaf of a picture of leaves of the app's own (`leaves_picture` in `src/leaves.c`: 130
+  leaves, pointed at both ends, each with a lighter rib and its own lightness, in a square of 256 pixels
+  that repeats every 1.1 m, so a leaf is 13 cm long) and where a noise says leaves clump, fewer the
+  further out, lighter, and going further with the gust; the picture is laid on from whichever of the
+  three sides the crown faces most, at a level of it worked out from the distance in `leaf.vert`, as the
+  GPU's own choice would be wrong where the side changes;
   what isn't green in the photograph has none. They are whole within 70 m of the camera and have thinned
   out to nothing by 150 m. A sway of 11 cm and no leaves, which the first build of this had, nobody could
   see from 48 m over a car. Google's terms rule out telling objects in the tiles and making one's own of
   them ("Object detection or identification"; overlays not "derived by hand or machine" from the tiles),
   so no tree is taken out, listed, kept or replaced: this is how the tiles themselves are drawn.
+  **What stands on a road goes down onto it,** near a driven car. As a mesh arrives, `earth_lumps` gives
+  each vertex another level, 0 to 31, of 9 cm: how far it stands over the ground about it, the mesh's
+  grid with whatever is narrower than 3 m or so taken off, if that is 0.3 to 2.9 m, a parked car as the
+  aeroplane saw it; none next to anything taller or to a step in the ground, which is a wall, none on
+  what is green or a crown, and less toward the mesh's edge. It rides in the whole twos of the second
+  picture coordinate. The mesh's vertices that are on the ground and grey give the mesh its road's grey.
+  A mesh within 170 m of the car is drawn with `src/shaders/earth_road.vert`, which is `earth.vert` and
+  the roads besides: up to six pieces of road from the mesh's own middle (`minimap_roadway` in
+  `src/minimap.c`, of the little map's window of OpenStreetMap's roads, each as wide as its kind is
+  taken to be: 6, 11, 15 and 18 m), worked out for six meshes a frame. A vertex on a road goes down by its
+  level, and `earth.frag` paints what went down the road's grey, as it does what lies flat on a road and
+  is red or blue, a car that was moving; on a road the plain is smoothed more and an edge made more of.
+  Where the roads are is OpenStreetMap's word, not anything read out of the tiles, every vertex is still
+  the mesh's own, and nothing is listed or kept: Google's policy page rules out "Object detection or
+  identification" as a use that isn't showing the tiles, and says nothing of how they are drawn. **What
+  it can't do:** a car flat in the picture that is white, grey or black stays; so does one under a tree,
+  against a wall or across two meshes; the roads' widths are guesses, so a car parked beyond them stays
+  and a planter within them goes; and it is only near the car, as only there are the roads known.
   A mesh that reaches under 500 m from its middle also has its heights kept as a grid of 48 by 48 cells
   (`EarthGrid` in `src/earth.h`), each the highest of the mesh over the cell, made on the loader's thread and
   kept with the mesh: the mesh itself is on the GPU and too many triangles to ask, and the car and its
@@ -320,6 +343,23 @@ meshes. Without the token it is as described above, and both ways are kept worki
   standing in where they don't reach, kept off their pixels by the stencil, and coarser ones for all of
   it when the fine are more than 16 or 260,000 triangles. Without Google's tiles, and on the street's
   photographs, the map has a plain ground.
+- `src/leaves.c`: leaves, with no xsdk call in it: the picture of leaves the trees' crowns are drawn with
+  (above), and the leaves that lie on the road about a driven car. 900 at the most, within 28 m of the
+  car, each the leaf of a square of 60 cm of the ground that the sums say has one, on a road or within
+  0.8 m of it (`minimap_road_away`, of the roads near the car, `minimap_near`), three in ten of the
+  squares along a kerb and a quarter of that down the road's middle; a square has one leaf at the most and
+  no other until that one is gone, so what the car blew away stays away. Once the field has filled, new
+  leaves lie only 20 m or more from the car. The car raises every leaf under it and some of those beside
+  and behind it, from 1.5 m/s; one in the air takes the speed of the air about it, which behind the car
+  goes along with it, rolls outward and rises, flutters as it turns over, falls at under a metre a second,
+  skips where it lands still going, falls back from a wall, and lies again; a breath of wind moves one
+  now and then. The ground is the road of the car's own map (`roadbed_road`) over Google's tiles, else
+  the land's heights. `src/leaves_draw.c` writes their corners to GPU memory every frame, twice over, and
+  draws them after the car with `src/shaders/litter.vert` and `litter.frag`: each a shape of four corners
+  cut to a leaf's outline, yellow to rust and a few green, one that lies drawn 20 cm nearer the camera
+  along the eye's own line, as the road the car is given is never quite where the ground is drawn. They
+  are objects of the app's own laid over the tiles, which Google's policies allow, and none on the
+  street's photographs. `tests/host_test.c` drives a car along a road through them.
 - `src/atlas.c`: the borders and the names, with no xsdk call in it: the file `tools/atlas.c` makes of Natural
   Earth's GeoJSON on GitHub's machine, built into the `.xex` (`src/atlas.h` has its format); each piece of a
   border as a ribbon of four vertices that hold both its ends, which `src/shaders/line.vert` widens across the

@@ -29,10 +29,19 @@ map's ground is those tiles seen from straight above, with the roads laid over t
 no map of somebody else's beside theirs.
 
 The **trees** of Google's tiles are lumps of the mesh with a photograph of leaves on them. From close by
-each has leaves drawn about it, three layers of them standing out of the crown, with gaps between that
-show the dark of the tree inside, and they sway and flutter in the wind. They are still Google's own
-mesh, where it is: Google's terms don't allow picking objects out of the tiles and putting models of
-one's own in their place.
+each has leaves drawn about it, three layers of them standing out of the crown, each leaf with its own
+outline, rib and lightness, with gaps between that show the dark of the tree inside, and they sway and
+flutter in the wind. They are still Google's own mesh, where it is: Google's terms don't allow picking
+objects out of the tiles and putting models of one's own in their place.
+
+The **roads** about the car are tidied as they are drawn. What stands on a road as a low lump, a parked
+car as the aeroplane saw it, is pressed down onto the road and painted the road's own grey; the road's
+plain tarmac is smoothed and its lines and kerbs made sharper. Where the roads are comes from
+OpenStreetMap, and the mesh stays Google's, every vertex of it. A car that is only a flat picture on the
+road stays unless it is red or blue, and so does one under a tree or against a wall.
+
+**Leaves** lie on the roads about the car, more of them along the kerbs. They rise as the car goes over
+and past them, are carried along in its wake, flutter down and settle again where they land.
 
 The ground's photographs are sharpened where they have an edge, a kerb or a line on the road, and
 smoothed where they are plain; what is bright glows a little; the colours are graded, warmer by day;
