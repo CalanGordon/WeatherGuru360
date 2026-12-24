@@ -194,6 +194,8 @@ typedef struct {
 	uint32_t entry_count;
 	float heights[TRAFFIC_HEIGHTS];
 	uint32_t heights_used;
+	// How many more pieces may have their heights asked for this frame.
+	uint32_t heights_left;
 	TrafficVehicle vehicles[TRAFFIC_VEHICLES_MAX];
 	TrafficWalker walkers[TRAFFIC_WALKERS_MAX];
 	TrafficModel models[TRAFFIC_MODELS_MAX];

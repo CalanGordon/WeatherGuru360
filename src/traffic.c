@@ -14,6 +14,8 @@ enum {
 	LOOK_STEPS = 4,
 	// A person's height is asked for every so many frames, each in a frame of their own.
 	WALKER_HEIGHT_EVERY = 8,
+	// The pieces whose heights are asked for in a frame, at the most.
+	HEIGHTS_A_STEP = 3,
 };
 
 // The grid's cells, metres, which cover the window and a little past it.
@@ -505,6 +507,10 @@ static bool edge_heights(Traffic *traffic, uint32_t index, TrafficGround ground,
 	// Where the ground wasn't known it is asked again in a second, not every frame.
 	if (traffic->clock - edge->heights_made < (edge->heights ? HEIGHTS_GOOD_S : 1.0f))
 		return edge->heights != 0;
+	// A few pieces a frame are asked about, as a long one is a hundred places.
+	if (traffic->heights_left == 0)
+		return edge->heights != 0;
+	traffic->heights_left--;
 	uint32_t count = (uint32_t)ceilf(edge->length / HEIGHT_STEP_M) + 1u;
 	count = count < 2 ? 2 : count > TRAFFIC_HEIGHTS_A_PIECE ? TRAFFIC_HEIGHTS_A_PIECE : count;
 	float raw[TRAFFIC_HEIGHTS_A_PIECE];
@@ -1059,6 +1065,7 @@ void traffic_step(Traffic *traffic, const TrafficAbout *about, float seconds, Tr
 	if (!traffic->known || traffic->edge_count == 0)
 		return;
 	traffic->clock += seconds;
+	traffic->heights_left = HEIGHTS_A_STEP;
 	// A place far from the last one is a view of somewhere else, where things may stand at once.
 	if (!traffic->about_known || away_of(traffic->about_before, about->at) > about->reach_m * 0.5f) {
 		traffic->filled = false;

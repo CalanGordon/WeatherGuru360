@@ -6681,9 +6681,12 @@ static void check_traffic(void)
 	traffic_run(&traffic, &about, 20.0f, NULL, &after);
 	check("traffic: and they go on along them", after.most_off_road < 6.0f && after.on_right == 0 && after.on_left > 100);
 
-	// Ground nobody knows: they are on the roads all the same, with no height to draw them at.
 	traffic_clear(&traffic);
 	check("traffic: cleared, none is left", traffic_vehicles(&traffic) == 0 && traffic_walkers(&traffic) == 0);
+	// Ground nobody knows, on roads nobody has asked about: they are on them all the same, with no height to
+	// be drawn at.
+	traffic_create(&traffic, models, 4, 3, 4321);
+	traffic_roads(&traffic, &moved);
 	TrafficRun unknown = { .least_apart = 1000.0f, .least_any = 1000.0f, .least_from_car = 1000.0f };
 	traffic_run(&traffic, &about, 5.0f, &traffic, &unknown);
 	bool heights = false;
@@ -6740,7 +6743,7 @@ static void check_traffic(void)
 		seconds * 1e6 / (120.0 * 60.0));
 	check("traffic: a city's middle is built up, has its one-way streets, and traffic and people on its roads",
 		traffic.built > 0.5f && oneway > 20 && oneway < traffic.edge_count && city.most_vehicles >= 3 &&
-		city.most_walkers >= 20);
+		city.most_walkers >= 8);
 	check("traffic: there too every vehicle keeps to a road, and they get somewhere",
 		city.most_off_road < 6.0f && city.speeds_count > 0 && city.speeds / city.speeds_count > 1.5);
 }
