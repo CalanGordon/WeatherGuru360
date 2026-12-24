@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "../src/aircraft.h"
+#include "../src/cams.h"
 #include "../src/app_log.h"
 #include "../src/atlas.h"
 #include "../src/camera.h"
@@ -6070,6 +6071,315 @@ static void check_aircraft(void)
 		strcmp(text, "JST501  B788  VH-VKA  36000 ft (11.0 km)  900 km/h  090\xC2\xB0") == 0);
 }
 
+// The cameras (src/cams.h): each server's list read from a text made up in its shape, the marks, which of them
+// are near the frame's middle, and the sums that fit a picture into its box.
+static void check_cams(void)
+{
+	Cams cams;
+	check("cams: a table is made", cams_create(&cams, 64, 8192));
+	static const char qld[] =
+		"{\"type\":\"FeatureCollection\",\"features\":["
+		"{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"crs\":{\"type\":\"name\"},"
+		"\"coordinates\":[153.01,-27.55]},\"properties\":{\"id\":1,\"description\":\"Testville - Main Rd - North\","
+		"\"direction\":\"North\",\"image_url\":\"https://cameras.example.test/Metro/testville.jpg\","
+		"\"image_sourced_from\":null}},"
+		"{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[146.8,-19.3]},"
+		"\"properties\":{\"id\":2,\"description\":\"A camera with no picture\",\"image_url\":null}},"
+		"{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[0,0]},"
+		"\"properties\":{\"id\":3,\"description\":\"A camera with no place\",\"image_url\":\"https://x.test/a.jpg\"}}"
+		"],\"published\":\"2026-12-24\",\"rights\":{\"owner\":\"made up\"}}";
+	uint32_t added = cams_read(&cams, CAMS_QLD, qld, sizeof qld - 1);
+	check("cams: Queensland's list gives the camera that has a place and a picture, and not the two that lack one",
+		added == 1 && cams.count == 1 && strcmp(cams_name(&cams, &cams.list[0]), "Testville - Main Rd - North") == 0 &&
+		strcmp(cams_still(&cams, &cams.list[0]), "https://cameras.example.test/Metro/testville.jpg") == 0 &&
+		cams_video(&cams, &cams.list[0])[0] == 0 && cams.list[0].source == CAMS_QLD &&
+		near(cams.list[0].lat, -27.55f * APP_DEGREES, 1e-6f) && near(cams.list[0].lon, 153.01f * APP_DEGREES, 1e-6f));
+	const Vec3 on_map = sphere_point(-27.55f * APP_DEGREES, 153.01f * APP_DEGREES);
+	const float squashed_lat = (float)earth_sphere_latitude((double)(-27.55f * APP_DEGREES));
+	const Vec3 on_tiles = sphere_point(squashed_lat, 153.01f * APP_DEGREES);
+	check("cams: a camera is on a map's sphere at its place, and on the sphere under Google's tiles at that one's",
+		added == 1 && near(cams.list[0].at[0], on_map.x, 1e-6f) && near(cams.list[0].at[1], on_map.y, 1e-6f) &&
+		near(cams.list[0].at[2], on_map.z, 1e-6f) && near(cams.list[0].squashed[0], on_tiles.x, 1e-6f) &&
+		near(cams.list[0].squashed[1], on_tiles.y, 1e-6f) && near(cams.list[0].squashed[2], on_tiles.z, 1e-6f) &&
+		fabsf(cams.list[0].squashed[1] - cams.list[0].at[1]) > 1e-4f);
+
+	static const char nsw[] =
+		"{\"type\":\"FeatureCollection\",\"rights\":{\"copyright\":\"made up\"},\"features\":["
+		"{\"type\":\"Feature\",\"id\":\"0-1\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[151.1,-34.0]},"
+		"\"properties\":{\"region\":\"SYD\",\"title\":\"5 Ways (Test)\",\"view\":\"Looking west.\",\"direction\":\"W\","
+		"\"href\":\"https://webcams.example.test/cameras/5_ways.jpeg\"}},"
+		"{\"type\":\"Feature\",\"id\":\"0-2\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[150.2,-33.6]},"
+		"\"properties\":{\"title\":\"A lookout's photograph\",\"href\":\"https://webcams.example.test/victoriapass_16.jpg\"}}"
+		"]}";
+	added = cams_read(&cams, CAMS_NSW, nsw, sizeof nsw - 1);
+	check("cams: New South Wales's list gives its camera, and not the photograph it lists among them",
+		added == 1 && cams.count == 2 && strcmp(cams_name(&cams, &cams.list[1]), "5 Ways (Test)") == 0 &&
+		strcmp(cams_still(&cams, &cams.list[1]), "https://webcams.example.test/cameras/5_ways.jpeg") == 0);
+
+	static const char maritime[] =
+		"{ \"type\" : \"FeatureCollection\", \"name\" : \"Maritime_Web_Camera\", \"features\" : [ { \"type\" : \"Feature\","
+		" \"geometry\" : { \"type\" : \"Point\", \"coordinates\" : [ 149.92, -36.89 ] }, \"properties\" : {"
+		" \"LOCATION\" : \"Test Bay\", \"LINK\" : \"https://example.test/web-cameras/testbay.html\","
+		" \"WEB_CAMERA_ID\" : 1, \"LIVE_FEED\" : \"https://widget.example.test/video/3d3a9ea9\" } } ] }";
+	added = cams_read(&cams, CAMS_NSW_MARITIME, maritime, sizeof maritime - 1);
+	check("cams: the waterways' list gives a camera whose stream is on a page, and no still",
+		added == 1 && cams.count == 3 && cams.list[2].page == 1 && cams.list[2].still == 0 &&
+		strcmp(cams_video(&cams, &cams.list[2]), "https://widget.example.test/video/3d3a9ea9") == 0 &&
+		strcmp(cams_name(&cams, &cams.list[2]), "Test Bay") == 0);
+	static const char page[] =
+		"<html><body><video id=\"v\" controls><source type=\"application/x-mpegURL\" "
+		"src=\"https://d1.example.test/cw/testbaycamera.stream/playlist.m3u8\"></video>"
+		"<script>var other = 'not an address.m3u8';</script></body></html>";
+	char address[CAMS_URL_MAX];
+	check("cams: a page's stream is the first address in it that ends as a playlist's does",
+		cams_page_stream(page, sizeof page - 1, address, sizeof address) &&
+		strcmp(address, "https://d1.example.test/cw/testbaycamera.stream/playlist.m3u8") == 0 &&
+		!cams_page_stream("<html>no stream here</html>", 27, address, sizeof address) && address[0] == 0 &&
+		!cams_page_stream(page, sizeof page - 1, address, 20) && !cams_page_stream(page, 120, address, sizeof address));
+
+	static const char iowa[] =
+		"{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"id\":1,\"geometry\":{\"type\":\"Point\","
+		"\"coordinates\":[-96.42,42.49]},\"properties\":{\"Desc_\":\"TC - I-29 @ MM 1.0 (Test Blvd)\","
+		"\"ImageURL\":\"https://snap.example.test/PUBLIC/tctv11hd.jpeg\","
+		"\"VideoURL\":\"https://video.example.test/hls/tc/tctv11lb/playlist.m3u8\",\"latitude\":42.49}},"
+		"{\"type\":\"Feature\",\"id\":2,\"geometry\":{\"type\":\"Point\",\"coordinates\":[-93.6,41.6]},"
+		"\"properties\":{\"Desc_\":\"TC - A still only\",\"ImageURL\":\"https://snap.example.test/PUBLIC/b.jpeg\","
+		"\"VideoURL\":null}}]}";
+	added = cams_read(&cams, CAMS_IOWA, iowa, sizeof iowa - 1);
+	check("cams: Iowa's list gives a camera with a still and a stream, and one with a still alone",
+		added == 2 && cams.count == 5 && cams.list[3].page == 0 &&
+		strcmp(cams_video(&cams, &cams.list[3]), "https://video.example.test/hls/tc/tctv11lb/playlist.m3u8") == 0 &&
+		strcmp(cams_still(&cams, &cams.list[3]), "https://snap.example.test/PUBLIC/tctv11hd.jpeg") == 0 &&
+		cams.list[4].video == 0 && cams.list[4].still != 0);
+
+	static const char finland[] =
+		"{ \"type\" : \"FeatureCollection\", \"features\" : [ { \"type\" : \"Feature\", \"id\" : \"C01503\","
+		" \"geometry\" : { \"type\" : \"Point\", \"coordinates\" : [ 23.99, 60.05, 0.0 ] }, \"properties\" : {"
+		" \"id\" : \"C01503\", \"name\" : \"kt51_Testi_Koe\", \"collectionStatus\" : \"GATHERING\", \"presets\" : ["
+		" { \"id\" : \"C0150301\", \"inCollection\" : false }, { \"id\" : \"C0150302\", \"inCollection\" : true } ],"
+		" \"state\" : null } }, { \"type\" : \"Feature\", \"id\" : \"C01504\", \"geometry\" : { \"type\" : \"Point\","
+		" \"coordinates\" : [ 24.2, 60.5, 0.0 ] }, \"properties\" : { \"name\" : \"vt2_Ei\", \"presets\" : [ ] } },"
+		" { \"type\" : \"Feature\", \"geometry\" : { \"type\" : \"Point\", \"coordinates\" : [ 25.0, 61.0, 0.0 ] },"
+		" \"properties\" : { \"name\" : \"vt3_Paha\", \"presets\" : [ { \"id\" : \"C1/../x\",
+		" \"inCollection\" : true } ] } } ] }";
+	added = cams_read(&cams, CAMS_FINLAND, finland, sizeof finland - 1);
+	check("cams: Finland's list gives a station by the first of its cameras in use, its name with spaces; none "
+		"for a station with no camera, nor for an id that isn't letters and digits",
+		added == 1 && cams.count == 6 && strcmp(cams_name(&cams, &cams.list[5]), "kt51 Testi Koe") == 0 &&
+		strcmp(cams_still(&cams, &cams.list[5]), "https://weathercam.digitraffic.fi/C0150302.jpg") == 0);
+
+	static const char london[] =
+		"[{\"$type\":\"Place\",\"id\":\"JamCams_1\",\"commonName\":\"A1 Test Rd\",\"placeType\":\"JamCam\","
+		"\"additionalProperties\":[{\"category\":\"payload\",\"key\":\"available\",\"value\":\"true\"},"
+		"{\"category\":\"payload\",\"key\":\"imageUrl\",\"value\":\"https://s3.example.test/jamcams/00001.jpg\"},"
+		"{\"category\":\"payload\",\"key\":\"videoUrl\",\"value\":\"https://s3.example.test/jamcams/00001.mp4\"}],"
+		"\"children\":[],\"lat\":51.6,\"lon\":-0.016},"
+		"{\"$type\":\"Place\",\"commonName\":\"One that is off\",\"additionalProperties\":["
+		"{\"key\":\"available\",\"value\":\"false\"},{\"key\":\"imageUrl\",\"value\":\"https://s3.example.test/2.jpg\"}],"
+		"\"lat\":51.5,\"lon\":-0.1}]";
+	added = cams_read(&cams, CAMS_LONDON, london, sizeof london - 1);
+	check("cams: London's list gives the camera that is available, its picture from among its properties",
+		added == 1 && cams.count == 7 && strcmp(cams_name(&cams, &cams.list[6]), "A1 Test Rd") == 0 &&
+		strcmp(cams_still(&cams, &cams.list[6]), "https://s3.example.test/jamcams/00001.jpg") == 0 &&
+		cams.list[6].video == 0 && near(cams.list[6].lon, -0.016f * APP_DEGREES, 1e-6f));
+
+	static const char caltrans[] =
+		"{ \"data\": [ { \"cctv\": { \"index\": \"1\", \"location\": { \"district\": \"7\", \"locationName\": "
+		"\"I-1 : (1) Test Off Ramp\", \"longitude\": \"-118.22\", \"latitude\": \"34.08\", \"direction\": \"South\" },"
+		" \"inService\": \"true\", \"imageData\": { \"imageDescription\": \"\", \"streamingVideoURL\": "
+		"\"https:\\/\\/wz.example.test\\/D7\\/CCTV-1.stream\\/playlist.m3u8\", \"static\": { "
+		"\"currentImageUpdateFrequency\": \"2\", \"currentImageURL\": "
+		"\"https:\\/\\/cw.example.test\\/data\\/d7\\/cctv\\/image\\/i1\\/i1.jpg\" } } } },"
+		" { \"cctv\": { \"location\": { \"locationName\": \"One out of service\", \"longitude\": \"-118.3\","
+		" \"latitude\": \"34.1\" }, \"inService\": \"false\", \"imageData\": { \"streamingVideoURL\": \"\", \"static\": {"
+		" \"currentImageURL\": \"https:\\/\\/cw.example.test\\/b.jpg\" } } } },"
+		" { \"cctv\": { \"location\": { \"locationName\": \"One with a still alone\", \"longitude\": \"-118.4\","
+		" \"latitude\": \"34.2\" }, \"inService\": \"true\", \"imageData\": { \"streamingVideoURL\": \"\", \"static\": {"
+		" \"currentImageURL\": \"https:\\/\\/cw.example.test\\/c.jpg\" } } } } ] }";
+	added = cams_read(&cams, CAMS_CALTRANS, caltrans, sizeof caltrans - 1);
+	check("cams: California's list gives the cameras in service, their numbers read from text and their "
+		"addresses with the slashes as they are",
+		added == 2 && cams.count == 9 && near(cams.list[7].lat, 34.08f * APP_DEGREES, 1e-6f) &&
+		near(cams.list[7].lon, -118.22f * APP_DEGREES, 1e-6f) &&
+		strcmp(cams_video(&cams, &cams.list[7]), "https://wz.example.test/D7/CCTV-1.stream/playlist.m3u8") == 0 &&
+		strcmp(cams_still(&cams, &cams.list[7]), "https://cw.example.test/data/d7/cctv/image/i1/i1.jpg") == 0 &&
+		cams.list[8].video == 0 && strcmp(cams_name(&cams, &cams.list[8]), "One with a still alone") == 0);
+
+	static const char hong_kong[] =
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<image-list>\n\t<image>\n\t\t<key>T001F</key>\n"
+		"\t\t<region>Test Island</region>\n\t\t<description>Test Road near Fish &amp; Chip Market [T001F]</description>\n"
+		"\t\t<easting>833549</easting>\n\t\t<latitude>22.24845</latitude>\n\t\t<longitude>114.1505</longitude>\n"
+		"\t\t<url>https://cctv.example.test/T001F.JPG</url>\n\t</image>\n\t<image>\n\t\t<key>T002F</key>\n"
+		"\t\t<description>One with no place</description>\n\t\t<url>https://cctv.example.test/T002F.JPG</url>\n"
+		"\t</image>\n\t<image>\n\t\t<description>One cut off</description>\n\t\t<latitude>22.3</latit";
+	added = cams_read(&cams, CAMS_HONG_KONG, hong_kong, sizeof hong_kong - 1);
+	check("cams: Hong Kong's list, which is XML, gives the camera that is whole, an ampersand as one",
+		added == 1 && cams.count == 10 &&
+		strcmp(cams_name(&cams, &cams.list[9]), "Test Road near Fish & Chip Market [T001F]") == 0 &&
+		strcmp(cams_still(&cams, &cams.list[9]), "https://cctv.example.test/T001F.JPG") == 0 &&
+		near(cams.list[9].lat, 22.24845f * APP_DEGREES, 1e-6f) && near(cams.list[9].lon, 114.1505f * APP_DEGREES, 1e-6f));
+
+	static const char bc[] =
+		"\xEF\xBB\xBF\"id\",\"cam_group\",\"camName\",\"links_camDetailsPage\",\"links_imageURL\",\"highway_number\","
+		"\"caption\",\"credit\",\"region_name\",\"orientation\",\"latitude\",\"longitude\",\"elevation\"\r\n"
+		"\"999\",\"998\",\"Test Bypass - SE\",\"https://www.example.test/cameras/999\","
+		"\"https://www.example.test/images/999.jpg\",\"7\",\"Highway 7, near \"\"River\"\" Road, looking southeast.\",\"\","
+		"\"Lower Mainland\",\"SE\",\"49.211874\",\"-122.602518\",\"15\"\r\n"
+		"\"1000\",\"998\",\"One with no place\",\"\",\"https://www.example.test/images/1000.jpg\",\"7\",\"\",\"\",\"\",\"\","
+		"\"\",\"\",\"\"\r\n"
+		"\"1001\",\"short row\"\r\n";
+	added = cams_read(&cams, CAMS_BC, bc, sizeof bc - 1);
+	check("cams: British Columbia's list, a table with its columns named, gives the camera that has a place, "
+		"a comma and a quote inside a field read as they are meant",
+		added == 1 && cams.count == 11 && strcmp(cams_name(&cams, &cams.list[10]), "Test Bypass - SE") == 0 &&
+		strcmp(cams_still(&cams, &cams.list[10]), "https://www.example.test/images/999.jpg") == 0 &&
+		near(cams.list[10].lat, 49.211874f * APP_DEGREES, 1e-6f) &&
+		near(cams.list[10].lon, -122.602518f * APP_DEGREES, 1e-6f));
+	check("cams: a text that is no list gives no camera, whoever's it is said to be",
+		cams_read(&cams, CAMS_QLD, "<html>Service unavailable</html>", 32) == 0 &&
+		cams_read(&cams, CAMS_LONDON, "{\"message\":\"no\"}", 16) == 0 && cams_read(&cams, CAMS_QLD, qld, 200) == 0 &&
+		cams_read(&cams, CAMS_BC, "\"a\",\"b\"\r\n\"1\",\"2\"\r\n", 18) == 0 &&
+		cams_read(&cams, CAMS_HONG_KONG, "<image-list></image-list>", 25) == 0 &&
+		cams_read(&cams, CAMS_CALTRANS, "{\"data\":7}", 10) == 0 && cams.count == 11);
+
+	// A table that fills takes no more, and loses nothing it had.
+	Cams small;
+	check("cams: a small table is made", cams_create(&small, 2, 200));
+	check("cams: a table with room for two cameras takes two of another's, and one with no room for a name none",
+		cams_append(&small, &cams) == 2 && small.count == 2 &&
+		strcmp(cams_name(&small, &small.list[1]), "5 Ways (Test)") == 0 &&
+		strcmp(cams_still(&small, &small.list[0]), cams_still(&cams, &cams.list[0])) == 0 &&
+		cams_read(&small, CAMS_IOWA, iowa, sizeof iowa - 1) == 0 && small.count == 2);
+	cams_free(&small);
+	check("cams: a table with too little text for a camera's addresses takes none of it",
+		cams_create(&small, 8, 40) && cams_read(&small, CAMS_QLD, qld, sizeof qld - 1) == 0 && small.count == 0 &&
+		small.text_used == 1);
+	cams_free(&small);
+
+	// Every source has its lists' addresses, and California twelve of them.
+	bool addresses = true;
+	uint32_t lists = 0;
+	for (uint32_t source = 0; source < CAMS_SOURCES; source++) {
+		const CamsSourceInfo *const info = cams_source((CamsSource)source);
+		addresses = addresses && info && info->name[0] && info->credit[0] && info->every_s >= 30;
+		for (uint32_t list = 0; info && list < info->lists; list++, lists++)
+			addresses = addresses && cams_list_address((CamsSource)source, list, address, sizeof address) &&
+				strncmp(address, "https://", 8) == 0;
+		addresses = addresses && info && !cams_list_address((CamsSource)source, info->lists, address, sizeof address);
+	}
+	check("cams: every source has a name, a line of credit and its lists' addresses, 21 lists in all",
+		addresses && lists == 21 && cams_list_address(CAMS_CALTRANS, 6, address, sizeof address) &&
+		strcmp(address, "https://cwwp2.dot.ca.gov/data/d7/cctv/cctvStatusD07.json") == 0 &&
+		cams_list_address(CAMS_CALTRANS, 11, address, sizeof address) && strstr(address, "/d12/cctv/cctvStatusD12.json") &&
+		!cams_list_address(CAMS_QLD, 0, address, 10) && !cams_source(CAMS_SOURCES));
+
+	static const uint8_t jpeg[4] = { 0xFF, 0xD8, 0xFF, 0xE0 };
+	static const uint8_t png[4] = { 0x89, 'P', 'N', 'G' };
+	check("cams: a JPEG and a PNG are pictures, and a page that says there is none isn't",
+		cams_is_picture(jpeg, 4) && cams_is_picture(png, 4) && !cams_is_picture((const uint8_t *)"<html>", 6) &&
+		!cams_is_picture(jpeg, 3));
+
+	// The marks.
+	check("cams: all of the cameras are drawn from near, a twentieth from an Earth's radius out, fewer the higher",
+		cams_share(0.001f) == 1.0f && cams_share(0.078f) == 1.0f && near(cams_share(1.0f), 0.05f, 1e-5f) &&
+		near(cams_share(5.0f), 0.05f, 1e-5f) && cams_share(0.3f) < cams_share(0.15f) && cams_share(0.3f) > 0.05f);
+	check("cams: a mark is 9 pixels by half from near and 4 from far out",
+		near(cams_least_px(0.001f), 9.0f, 1e-4f) && near(cams_least_px(2.0f), 4.0f, 1e-4f) &&
+		cams_least_px(0.2f) < cams_least_px(0.1f));
+	float vertices[4 * AIRCRAFT_VERTEX_FLOATS];
+	cams_vertices(&cams.list[0], false, vertices);
+	bool corners = true;
+	for (uint32_t corner = 0; corner < 4; corner++) {
+		const float *const vertex = vertices + corner * AIRCRAFT_VERTEX_FLOATS;
+		corners = corners && vertex[0] == cams.list[0].at[0] && vertex[1] == cams.list[0].at[1] &&
+			vertex[2] == cams.list[0].at[2] && vertex[6] > 0.0f && vertex[6] < 1e-5f &&
+			vertex[7] == -(float)cams.list[0].rank / 65536.0f && vertex[7] <= 0.0f && vertex[7] > -1.0f &&
+			vertex[8] == (corner & 1 ? 1.0f : -1.0f) && vertex[9] == (corner & 2 ? 1.0f : -1.0f);
+	}
+	// Its way is north there, and so slow that it stands still: a millimetre in a week.
+	const float way = sqrtf(vertices[3] * vertices[3] + vertices[4] * vertices[4] + vertices[5] * vertices[5]);
+	const float out = vertices[3] * vertices[0] + vertices[4] * vertices[1] + vertices[5] * vertices[2];
+	check("cams: a mark's four corners are at its camera's place, a little over the ground, its time its rank, and "
+		"it faces north and stands still", corners && way > 0.0f && way < 2e-9f && fabsf(out) < 1e-14f &&
+		vertices[4] > 0.0f);
+	cams_vertices(&cams.list[0], true, vertices);
+	check("cams: under Google's tiles a mark is on that sphere", vertices[1] == cams.list[0].squashed[1]);
+
+	// Which marks are near the frame's middle: a view from 300 km over the first camera.
+	const float width = 1280.0f;
+	const float height = 720.0f;
+	Camera camera = { .lat = -27.55f * APP_DEGREES, .lon = 153.01f * APP_DEGREES, .altitude = 0.047f };
+	camera_update(&camera, width / height);
+	CamsSpot spots[CAMS_SPOTS_MAX];
+	uint32_t found = cams_spots(&cams, cams.count, &camera, false, width, height, 300.0f, spots, CAMS_SPOTS_MAX);
+	check("cams: the camera the view looks at is at the frame's middle, and none on the Earth's far side is found",
+		found == 1 && spots[0].index == 0 && spots[0].away < 1.0f && near(spots[0].x, width / 2.0f, 1.0f) &&
+		near(spots[0].y, height / 2.0f, 1.0f));
+	check("cams: only the cameras that have arrived are looked among, and only within the distance asked",
+		cams_spots(&cams, 0, &camera, false, width, height, 300.0f, spots, CAMS_SPOTS_MAX) == 0);
+	// From 3,000 km a third of them are drawn: of thirty cameras about a place, those whose rank is under that.
+	static char grid[8192];
+	size_t grid_used = (size_t)snprintf(grid, sizeof grid, "{\"features\":[");
+	for (uint32_t i = 0; i < 30; i++)
+		grid_used += (size_t)snprintf(grid + grid_used, sizeof grid - grid_used,
+			"%s{\"geometry\":{\"coordinates\":[%.3f,%.3f]},\"properties\":{\"description\":\"Grid %u\","
+			"\"image_url\":\"https://x.test/%u.jpg\"}}", i ? "," : "", 153.01 + 0.1 * (double)(i % 6) - 0.25,
+			-27.55 + 0.1 * (double)(i / 6) - 0.2, (unsigned)i, (unsigned)i);
+	grid_used += (size_t)snprintf(grid + grid_used, sizeof grid - grid_used, "]}");
+	Cams about;
+	check("cams: thirty cameras about a place are read", cams_create(&about, 64, 8192) &&
+		cams_read(&about, CAMS_QLD, grid, grid_used) == 30);
+	CamsSpot many[32];
+	found = cams_spots(&about, about.count, &camera, false, width, height, 300.0f, many, 32);
+	bool all_ordered = found == 30;
+	for (uint32_t i = 1; i < found; i++)
+		all_ordered = all_ordered && many[i].away >= many[i - 1].away;
+	check("cams: from near all of them are found, the nearest the frame's middle first, and no more than "
+		"there is room for, which are then the nearest", all_ordered &&
+		cams_spots(&about, about.count, &camera, false, width, height, 300.0f, spots, CAMS_SPOTS_MAX) ==
+		CAMS_SPOTS_MAX && spots[0].index == many[0].index && spots[5].away == many[5].away &&
+		cams_spots(&about, 10, &camera, false, width, height, 300.0f, many, 32) == 10);
+	camera.altitude = 0.47f;
+	camera_update(&camera, width / height);
+	uint32_t in_share = 0;
+	for (uint32_t i = 0; i < about.count; i++)
+		in_share += (float)about.list[i].rank / 65536.0f <= cams_share(camera.height);
+	found = cams_spots(&about, about.count, &camera, false, width, height, 300.0f, many, 32);
+	bool ordered = found == in_share;
+	for (uint32_t i = 0; i < found; i++)
+		ordered = ordered && (float)about.list[many[i].index].rank / 65536.0f <= cams_share(camera.height) &&
+			(i == 0 || many[i].away >= many[i - 1].away);
+	check("cams: from higher up only the share of them that is drawn is found, a third or so from 3,000 km",
+		ordered && in_share >= 4 && in_share <= 16 &&
+		cams_spots(&about, about.count, &camera, false, width, height, 0.0f, many, 32) == 0);
+	cams_free(&about);
+	float constants[AIRCRAFT_VERTEX_CONSTANTS];
+	cams_vertex_constants(&camera, width, height, constants);
+	check("cams: the marks' shader is told the share drawn, their size, and that they have none of their own",
+		constants[16 + 3] == 0.0f && constants[16 + 7] == cams_share(camera.height) &&
+		constants[16 + 10] == cams_least_px(camera.height) && constants[16 + 11] == 0.0f && constants[16 + 12] > 1.2f &&
+		constants[16 + 8] == width / 2.0f);
+	float colours[CAMS_PIXEL_CONSTANTS];
+	cams_pixel_constants(0.5f, colours);
+	check("cams: a mark's colours are times how much of it shows", near(colours[3], 0.5f, 1e-6f) &&
+		near(colours[7], 0.5f, 1e-6f) && colours[11] < 0.5f && colours[2] > colours[0] && colours[4] > 0.4f);
+
+	// A picture in its box.
+	float fit_width = 0.0f;
+	float fit_height = 0.0f;
+	cams_fit(320, 256, 384.0f, 216.0f, &fit_width, &fit_height);
+	const bool narrow = fit_width == 270.0f && fit_height == 216.0f;
+	cams_fit(1280, 720, 384.0f, 216.0f, &fit_width, &fit_height);
+	const bool same = fit_width == 384.0f && fit_height == 216.0f;
+	cams_fit(0, 0, 384.0f, 216.0f, &fit_width, &fit_height);
+	check("cams: a picture is fitted whole into its box, its shape kept, and no picture has no size",
+		narrow && same && fit_width == 0.0f && fit_height == 0.0f);
+	check("cams: a picture larger than is kept is halved until it fits",
+		cams_halvings(1280, 720) == 0 && cams_halvings(320, 256) == 0 && cams_halvings(1920, 1080) == 1 &&
+		cams_halvings(2560, 1440) == 1 && cams_halvings(5388, 3592) == 3 && cams_halvings(1281, 100) == 1);
+	cams_free(&cams);
+}
+
 int main(void)
 {
 	check_axes();
@@ -6112,6 +6422,7 @@ int main(void)
 	check_roadway();
 	check_leaves();
 	check_aircraft();
+	check_cams();
 	app_log_checks();
 	return failed ? 1 : 0;
 }

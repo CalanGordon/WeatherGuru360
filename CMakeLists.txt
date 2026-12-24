@@ -35,6 +35,9 @@ add_executable(app
 	src/aircraft.c
 	src/aircraft_draw.c
 	src/aircraft_loader.c
+	src/cams.c
+	src/cams_draw.c
+	src/cams_loader.c
 	src/atlas.c
 	src/camera.c
 	src/car.c
@@ -114,12 +117,14 @@ xsdk_add_shaders(app
 	src/shaders/panel.frag
 	src/shaders/plane.frag
 	src/shaders/plane.vert
+	src/shaders/spot.frag
 	src/shaders/city.frag
 	src/shaders/city.vert
 	src/shaders/cloud.frag
 	src/shaders/earth.frag
 	src/shaders/earth.vert
 	src/shaders/earth_road.vert
+	src/shaders/feed.frag
 	src/shaders/globe.frag
 	src/shaders/leaf.frag
 	src/shaders/leaf.vert

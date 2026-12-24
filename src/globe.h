@@ -12,6 +12,7 @@
 #include "camera.h"
 #include "car_draw.h"
 #include "aircraft_draw.h"
+#include "cams_draw.h"
 #include "roads_draw.h"
 #include "street_draw.h"
 #include "city_draw.h"
@@ -79,6 +80,7 @@ typedef struct {
 	XsdkShader vignette_pixel;
 	XsdkShader timeline_pixel;
 	XsdkShader panel_pixel;
+	XsdkShader feed_pixel;
 	XsdkShader line_vertex;
 	XsdkShader line_pixel;
 	XsdkShader road_vertex;
@@ -196,6 +198,8 @@ typedef struct {
 	MinimapDraw minimap;
 	// The aircraft in the air now (aircraft_draw.h).
 	AircraftDraw aircraft;
+	// The cameras' marks and the picture of the one watched (cams_draw.h).
+	CamsDraw cams;
 	// The leaves that lie on the road about the car (leaves_draw.h).
 	LeavesDraw fallen;
 	XsdkTexture logos[EARTH_LOGOS];
@@ -241,6 +245,9 @@ typedef struct {
 	// The panels of the app's own that lie under its text, drawn in this order, or none.
 	const GlobePanel *panels;
 	uint32_t panel_count;
+	// And those drawn after a camera's picture, over it.
+	const GlobePanel *panels_over;
+	uint32_t panel_over_count;
 	// Where the timeline's bar is drawn, as the legend's is, none with no width; the hours it spans and the
 	// hours between its marks; and where along it now is, 0 to 1, where the moment shown is, how far either
 	// side of now the clouds are the satellites' picture, and 1 if the model's are held for the other hours.
@@ -269,6 +276,11 @@ typedef struct {
 	// How much of the aircraft shows, 0 to 1, and the true moment they are drawn at, seconds since 1970.
 	float aircraft;
 	double aircraft_now;
+	// How much of the cameras' marks shows, 0 to 1; where the picture of the camera watched is drawn, as the
+	// legend's bar is, none with no width; and how much of it shows.
+	float cams;
+	float feed[4];
+	float feed_shown;
 	// How much of the borders shows, 0 to 1: the app's to turn off.
 	float borders;
 	// The little map of the roads about the car, or NULL for none: where in the frame it is, and how its

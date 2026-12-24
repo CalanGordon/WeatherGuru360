@@ -67,6 +67,18 @@ While it runs, the app fetches:
   License 1.0, or from adsb.fi (https://adsb.fi) if that fails, whose open data is for personal use that earns
   nothing. All three are heard by volunteers' receivers. Nothing of them is kept on disk, and the app names all
   three on screen while aircraft show.
+- the public cameras by the road and the water, each a mark on the globe where its owner says it is, and the
+  picture of the one looked at, fetched from its owner as it is asked for and named on screen with it:
+  Queensland's traffic and flood cameras (https://data.qldtraffic.qld.gov.au), © State of Queensland
+  (Department of Transport and Main Roads), the flood cameras also its councils', CC BY 4.0; New South
+  Wales's traffic cameras (https://opendata.transport.nsw.gov.au, Live Traffic NSW) and its waterways'
+  cameras (Maritime), Transport for NSW, CC BY 4.0; Hong Kong's traffic snapshots, Transport Department,
+  through DATA.GOV.HK, under its terms of use; London's JamCams, Powered by TfL Open Data, under the Open
+  Government Licence v2.0 as Transport for London applies it; Finland's road weather cameras, Fintraffic /
+  digitraffic.fi, CC BY 4.0; British Columbia's highway cameras (DriveBC), which contain information
+  licensed under the Open Government Licence - British Columbia; Iowa's, the Iowa Department of
+  Transportation, in the public domain (CC0); and California's, Caltrans, the State's own and free to use.
+  The pictures are as the cameras took them, only made smaller to fit. Nothing of them is kept on disk.
 - the forecast, from PacIOOS's ERDDAP server (https://pae-paha.pacioos.hawaii.edu/erddap), its dataset `ncep_global`:
   NOAA/NCEP's Global Forecast System (GFS) model, the air's temperature and relative humidity at 2 m and the rate of
   precipitation, every three hours from now to 48 hours on, on a grid a degree apart. Data provided by PacIOOS

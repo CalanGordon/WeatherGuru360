@@ -262,7 +262,7 @@ jobs:
           set -euo pipefail
           cc -std=gnu17 -O2 -w -Ithird_party/stb -c src/stb_impl.c -o "$RUNNER_TEMP/stb_impl.o"
           cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tests/host_test.c src/app_log.c \
-            src/aircraft.c \
+            src/aircraft.c src/cams.c \
             src/atlas.c src/camera.c src/car.c src/city.c src/cloudcast.c src/clouds.c src/earth.c src/files.c \
             src/forecast.c \
             src/guard.c src/gzip.c src/image.c src/json.c src/leaves.c src/mesh.c src/minimap.c src/roadbed.c \
