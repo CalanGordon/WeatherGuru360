@@ -63,7 +63,7 @@ enum {
 	CHECK_BLOCK = 9,
 	CHECK_TOLERANCE = 40,
 	CHECK_DISTINCT = 60,
-	TEXT_LINE_MAX = 128,
+	TEXT_LINE_MAX = 160,
 	CREDITS_MAX = 8,
 	// The room for the names of whose pictures Google's tiles in view are: a line of the screen.
 	OWNERS_MAX = 100,

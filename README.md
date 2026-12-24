@@ -67,10 +67,25 @@ and the frame's corners are a little darker than its middle, as a lens leaves th
 | LB and RB | go through the forecast's fields painted over the globe: temperature, humidity, rain, and none |
 | Start | play the hours, from where the clock stands to 48 hours on and round again from 12 hours back; Start or the D-pad stops it |
 | D-pad left and right | move the clock back and on, and the sun, the night and the forecast with it; up puts it back to now |
-| D-pad down | hide the countries' borders and the names of places, or show them again |
+| D-pad down | the layers: everything; the borders and names without the aircraft; none of them |
 | X | the display: the text; the text with how each source stands and the frame rate; no text |
 | Y | take a screenshot (`mac/shots.sh` fetches them) |
 | Back | leave, as Xbox Home in the Guide does |
+
+The **aircraft** in the air now are on it, the whole world's: each a small yellow aeroplane that points the
+way it flies and flies on along it between one word of it and the next. The world's come from the OpenSky
+Network every three minutes; from under 2,500 km those about the place looked at come from adsb.lol, or
+adsb.fi, every eight seconds, with each one's type and registration. The ones nearest the middle of the
+screen are named, and the one under the **cross** at the screen's middle has a ring about it and its
+flight, type, registration, height, speed and heading written beside it. They are of this minute, so they
+show for no other hour of the timeline. All three sources are volunteers' receivers, and give their data
+for use that earns nothing: OpenSky's terms and adsb.fi's say so, and adsb.lol's is under the Open
+Database License.
+
+**The screen.** At the top left a card has the app's name, the place looked at, the moment shown and what
+the forecast says there; at the bottom left two lines say what the buttons do, the pad's four as dots of
+their colours, over the lines of whose pictures and data are on screen. X goes from that to the same with
+how each source stands and the frame rate, for when something doesn't arrive, to no text at all.
 
 If the app ever stops, a fault in it or a picture that stands still for ten seconds, it starts itself again
 where it was, the view and the car with it, and says so in the corner for a while; `guard.log` beside the
@@ -87,7 +102,7 @@ forecast is NOAA's GFS, a new run a day, through PacIOOS; the land's heights are
 Amazon; the buildings, the woods and the parks are OpenStreetMap's, through
 OpenFreeMap's tiles; the borders and the names are Natural Earth's, built into the app; the car is Khronos's
 "Car Concept" by Eric Chadwick of Darmstadt Graphics Group, built into the app too; the time is asked of
-Open-Meteo (`assets/README.md`).
+Open-Meteo; the aircraft are the OpenSky Network's, adsb.lol's and adsb.fi's (`assets/README.md`).
 
 The tiles it fetches are kept in `Hdd1:\Apps\WeatherGuru360\cache\`, so a place seen once comes back at once, and
 without a network; the forecast is kept there too, 13 MB of it, and shown from there until a newer one arrives. The
