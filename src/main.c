@@ -82,9 +82,8 @@ enum {
 	// many pieces have their ribbons written a frame, and how often the nearest photograph to the car is looked
 	// for, in frames.
 	LINES_NEAR_MAX = 48,
-	// The meshes of Google's near a place the traffic asks the height of, and the looks a person can have.
+	// The meshes of Google's near a place the traffic asks the height of.
 	TRAFFIC_NEAR_MAX = 48,
-	TRAFFIC_LOOKS = 4,
 	LINES_PIECES_A_FRAME = 320,
 	HINT_EVERY_FRAMES = 12,
 	EARTH_RADIUS_KM = 6371,
@@ -2792,7 +2791,7 @@ static void traffic_update(App *app, float seconds, bool checking)
 	if (!app->traffic_made) {
 		TrafficModel models[FLEET_MODELS_MAX];
 		const uint32_t count = fleet_traffic_models(&app->globe.traffic.fleet, models);
-		traffic_create(&app->traffic, models, count, TRAFFIC_LOOKS, (uint32_t)shown_time(app));
+		traffic_create(&app->traffic, models, count, FLEET_WALKER_LOOKS, (uint32_t)shown_time(app));
 		app->traffic_made = true;
 		app->traffic_has_roads = false;
 	}
@@ -2853,15 +2852,19 @@ static void traffic_update(App *app, float seconds, bool checking)
 			standing += app->traffic.vehicles[i].alive && app->traffic.vehicles[i].height_known;
 		app_log("traffic: %.0f s of it in, %u vehicles and %u people on %u pieces of road, %u of the vehicles on "
 			"ground whose height is known; %u and %u at the most; the place is %.2f built up and the hour's share "
-			"is %.2f; they drive on the %s; %u vehicles were drawn a frame at the most, in %u frames",
+			"is %.2f; they drive on the %s; %u vehicles and %u people were drawn a frame at the most, in %u frames",
 			(double)app->traffic_seconds, (unsigned)vehicles, (unsigned)walkers, (unsigned)app->traffic.edge_count,
 			(unsigned)standing, (unsigned)app->traffic_vehicles_most, (unsigned)app->traffic_walkers_most,
 			(double)app->traffic.built, (double)about.busy, app->traffic.left ? "left" : "right",
-			(unsigned)app->globe.traffic.vehicles_most, (unsigned)app->globe.traffic.frames_drawn);
+			(unsigned)app->globe.traffic.vehicles_most, (unsigned)app->globe.traffic.walkers_most,
+			(unsigned)app->globe.traffic.frames_drawn);
 		app_check("traffic: vehicles are on the roads about the place (a place with no road, or at night far from "
 			"a town, has none)", app->traffic_vehicles_most > 0);
 		app_check("traffic: vehicles were drawn where the road's height is known (none where no fine mesh is held)",
 			app->globe.traffic.vehicles_most > 0);
+		app_check("traffic: where people walk, they were drawn too (none where no fine mesh is held)",
+			app->traffic_walkers_most == 0 || app->globe.traffic.vehicles_most == 0 ||
+				app->globe.traffic.walkers_most > 0);
 	}
 }
 

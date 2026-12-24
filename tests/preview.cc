@@ -1540,6 +1540,9 @@ struct CarDrawn {
 	double green;
 	double blue;
 	float brightest;
+	double walker_worst;
+	uint32_t walker_in_frame;
+	uint32_t walker_pixels;
 };
 
 // Draws the triangle's part in rows row_from to row_to with car.frag, where it is no further than what `depth`
@@ -2189,9 +2192,18 @@ struct FleetPlaced {
 	bool braking;
 };
 
+// Somebody on foot in a frame: which look, how far through a stride, and where they stand and which way they
+// walk.
+struct WalkerPlaced {
+	uint32_t look;
+	float stride;
+	FleetStand stand;
+};
+
 // What came of drawing them: how far, in pixels, the worst of their vertices in the frame is from where its
 // vehicle's place and axes have it, worked out another way; how many were in the frame; the pixels the first
-// vehicle covers and the sum of their colours; and the brightest pixel of any.
+// vehicle covers and the sum of their colours; the brightest pixel of any; and the same of the people on foot:
+// the worst of their vertices, how many were in the frame, and the pixels they cover.
 struct FleetDrawn {
 	double worst_pixels;
 	uint32_t in_frame;
@@ -2392,10 +2404,10 @@ static void fleet_from_eye(const FleetGround &ground, const FleetModel &model, u
 }
 
 static FleetDrawn draw_fleet(const Fleet &fleet, const std::vector<std::vector<Level>> &pictures,
-	const FleetGround &ground, const std::vector<FleetPlaced> &placed, const Camera &camera, Vec3 sun,
-	std::vector<vec3> &colour, std::vector<float> &depth)
+	const FleetGround &ground, const std::vector<FleetPlaced> &placed, const std::vector<WalkerPlaced> &walkers,
+	const Camera &camera, Vec3 sun, std::vector<vec3> &colour, std::vector<float> &depth)
 {
-	FleetDrawn drawn = { 0.0, 0, 0, 0.0, 0.0, 0.0, 0.0f };
+	FleetDrawn drawn = { 0.0, 0, 0, 0.0, 0.0, 0.0, 0.0f, 0.0, 0, 0 };
 	const float to_sun[3] = { sun.x, sun.y, sun.z };
 	const float no_paint[3] = { 0.93f, 0.93f, 0.92f };
 	std::vector<uint8_t> covered(colour.size(), 0);
@@ -2498,10 +2510,98 @@ static FleetDrawn draw_fleet(const Fleet &fleet, const std::vector<std::vector<L
 				colour, depth, covered);
 		}
 	}
+
+	// The people on foot, as the console draws them: the dark under each, then the pose their stride has come
+	// to, in their own colours and at their own height.
+	const FleetWalker &walker = fleet.walker;
+	for (size_t w = 0; w < walkers.size() && walker.pose_count > 0; w++) {
+		const WalkerPlaced &one = walkers[w];
+		FleetLook look;
+		fleet_walker_look(one.look, &look);
+		{
+			using namespace glsl::fleet_vert;
+			float constants[FLEET_VERTEX_CONSTANTS];
+			fleet_walker_constants(&ground, &walker, &one.stand, look.scale, camera.eye_exact, constants);
+			memcpy(&pc, camera.ground_projection.m, sizeof camera.ground_projection.m);
+			memcpy((char *)&pc + sizeof camera.ground_projection.m, constants, sizeof constants);
+		}
+		double towards[3];
+		fleet_towards(&ground, one.stand.east, one.stand.north, towards);
+		float light[FLEET_PIXEL_CONSTANTS];
+		const std::vector<Level> &picture = pictures[walker.picture];
+		{
+			static uint32_t words[FLEET_SHADOW_VERTICES][FLEET_VERTEX_WORDS];
+			static uint16_t sheet[FLEET_SHADOW_INDICES];
+			fleet_walker_shadow(&walker, words, sheet);
+			std::vector<FleetCorner> corners(FLEET_SHADOW_VERTICES);
+			for (uint32_t i = 0; i < FLEET_SHADOW_VERTICES; i++)
+				corners[i] = fleet_corner(words[i]);
+			const std::vector<uint32_t> indices(sheet, sheet + FLEET_SHADOW_INDICES);
+			fleet_walker_pixel_constants(towards, to_sun, &look, 1.0f, true, light);
+			fill_fleet_triangles(corners, indices, light, picture, pictures[walker.marks], 0.0f, false, 0, colour, depth,
+				covered);
+		}
+		fleet_walker_pixel_constants(towards, to_sun, &look, 1.0f, false, light);
+		const double lift = 1.0 + (double)one.stand.height / ground.radius_m;
+		double away = 0.0;
+		for (int axis = 0; axis < 3; axis++) {
+			const double step = towards[axis] * lift - camera.eye_exact[axis];
+			away += step * step;
+		}
+		// The picture is laid over somebody at a third of a centimetre a texel or so.
+		const double pixel_m = sqrt(away) * ground.radius_m * 2.0 * (double)camera.tan_half_fov_y / (double)HEIGHT;
+		const double texel_m = (double)walker.height_m * 1.0 / (double)picture[0].width;
+		const float level = glsl::clamp((float)std::log2(pixel_m / texel_m), 0.0f, (float)(picture.size() - 1));
+		const uint32_t pose = fleet_walker_pose(&walker, one.stride);
+		std::vector<FleetCorner> corners(walker.vertex_count);
+		for (uint32_t i = 0; i < walker.vertex_count; i++) {
+			uint32_t words[FLEET_VERTEX_WORDS];
+			for (uint32_t word = 0; word < FLEET_VERTEX_WORDS; word++)
+				words[word] = fleet_word(&fleet, walker.first_vertex[pose] + i, word);
+			corners[i] = fleet_corner(words);
+
+			// Where the vertex is, worked out apart: its place in metres, as much larger as the walker is, along
+			// the axes of somebody who stands upright where they are and faces the way they walk.
+			float place_m[3];
+			float normal[3];
+			float coords[2];
+			fleet_walker_place(&walker, words, place_m, normal, coords);
+			for (int axis = 0; axis < 3; axis++)
+				place_m[axis] *= look.scale;
+			FleetStand upright = {};
+			upright.east = one.stand.east;
+			upright.north = one.stand.north;
+			upright.height = one.stand.height;
+			upright.heading = one.stand.heading;
+			double from_eye[3];
+			fleet_from_eye(ground, fleet.models[0], FLEET_BODY, false, upright, place_m, camera.eye_exact, from_eye);
+			const double clip_x = m[0] * from_eye[0] + m[4] * from_eye[1] + m[8] * from_eye[2] + m[12];
+			const double clip_y = m[1] * from_eye[0] + m[5] * from_eye[1] + m[9] * from_eye[2] + m[13];
+			const double clip_w = m[3] * from_eye[0] + m[7] * from_eye[1] + m[11] * from_eye[2] + m[15];
+			if (clip_w > 0.0 && std::fabs(clip_x) <= clip_w && std::fabs(clip_y) <= clip_w) {
+				const vec4 &clip = corners[i].clip;
+				const double across = ((double)clip.x / (double)clip.w - clip_x / clip_w) * 0.5 * (double)WIDTH;
+				const double down = ((double)clip.y / (double)clip.w - clip_y / clip_w) * 0.5 * (double)HEIGHT;
+				const double off = sqrt(across * across + down * down);
+				if (!(off <= drawn.walker_worst))
+					drawn.walker_worst = off == off ? off : 1e9;
+				drawn.walker_in_frame++;
+			}
+		}
+		std::vector<uint32_t> indices(walker.index_count);
+		for (uint32_t i = 0; i < walker.index_count; i++)
+			indices[i] = fleet_index(&fleet, walker.first_index + i);
+		fill_fleet_triangles(corners, indices, light, picture, pictures[walker.marks], level, true, (uint8_t)(100 + w),
+			colour, depth, covered);
+	}
 	for (size_t at = 0; at < covered.size(); at++) {
 		if (!covered[at])
 			continue;
 		const vec3 &pixel = colour[at];
+		if (covered[at] >= 100) {
+			drawn.walker_pixels++;
+			continue;
+		}
 		drawn.brightest = std::fmax(drawn.brightest, std::fmax(pixel.r, std::fmax(pixel.g, pixel.b)));
 		if (covered[at] != 1)
 			continue;
@@ -2523,9 +2623,11 @@ struct FleetView {
 	float east;
 	float north;
 	float hours;
-	// Whether the sun is up, so that paint shows as it is; and whether it is night, with the lamps lit.
+	// Whether the sun is up, so that paint shows as it is; whether it is night, with the lamps lit; and whether
+	// it is a view of the people on foot, which need show no vehicle.
 	bool by_day;
 	bool lamps;
+	bool people;
 };
 
 // A frame of a street of the traffic's vehicles on level ground under an empty sky, both the colours
@@ -2574,6 +2676,28 @@ static FleetDrawn draw_fleet_frame(const Fleet &fleet, const std::vector<std::ve
 		{ 1, 2, stand(1.8f, 34.0f, back, 0.0f, 1.3f), false },
 		{ 0, 11, stand(5.6f, 1.0f, back, 0.0f, 0.0f), false },
 	};
+	// And people on the footpaths either side, some toward the camera and some away, one crossing.
+	const auto on_foot = [](float at_east, float at_north, float heading) {
+		FleetStand one = {};
+		one.east = at_east;
+		one.north = at_north;
+		one.height = CAR_GROUND_M;
+		one.heading = heading;
+		return one;
+	};
+	const std::vector<WalkerPlaced> walkers = {
+		{ 3, 0.00f, on_foot(-5.6f, 2.0f, 0.0f) },
+		{ 17, 0.21f, on_foot(-6.3f, 4.2f, back) },
+		{ 42, 0.47f, on_foot(-5.4f, 7.5f, 0.0f) },
+		{ 77, 0.63f, on_foot(-6.0f, 11.0f, 0.0f) },
+		{ 101, 0.85f, on_foot(-5.7f, -3.0f, back) },
+		{ 128, 0.33f, on_foot(-6.4f, -6.5f, 0.0f) },
+		{ 150, 0.10f, on_foot(8.2f, 3.0f, back) },
+		{ 173, 0.55f, on_foot(8.8f, 9.0f, 0.0f) },
+		{ 199, 0.75f, on_foot(8.0f, 15.0f, back) },
+		{ 222, 0.92f, on_foot(-5.8f, 16.0f, 0.4f) },
+		{ 9, 0.40f, on_foot(-4.6f, 21.0f, 1.57f) },
+	};
 
 	Camera camera = {};
 	camera.lat = lat + (double)view.north / radius_m;
@@ -2607,7 +2731,7 @@ static FleetDrawn draw_fleet_frame(const Fleet &fleet, const std::vector<std::ve
 			colour[(size_t)y * WIDTH + x] = lift < 0.0f ? floor : glsl::mix(low, high, glsl::clamp(lift, 0.0f, 1.0f));
 		}
 	}
-	const FleetDrawn drawn = draw_fleet(fleet, pictures, ground, placed, camera, sun, colour, depth);
+	const FleetDrawn drawn = draw_fleet(fleet, pictures, ground, placed, walkers, camera, sun, colour, depth);
 
 	std::vector<uint8_t> frame((size_t)WIDTH * HEIGHT * 3);
 	for (size_t at = 0; at < colour.size(); at++) {
@@ -2623,9 +2747,11 @@ static FleetDrawn draw_fleet_frame(const Fleet &fleet, const std::vector<std::ve
 	fclose(file);
 	const double pixels = drawn.pixels > 0 ? (double)drawn.pixels : 1.0;
 	printf("%s: %s: the red hatchback covers %u pixels, its colour %.2f %.2f %.2f on average; the brightest pixel "
-		"of any vehicle is %.2f; %u of their vertices are in the frame, the worst %.3f pixels from its place\n", path,
+		"of any vehicle is %.2f; %u of their vertices are in the frame, the worst %.3f pixels from its place; of "
+		"the people on foot %u vertices, the worst %.3f pixels from its place, and they cover %u pixels\n", path,
 		view.name, (unsigned)drawn.pixels, drawn.red / pixels, drawn.green / pixels, drawn.blue / pixels,
-		(double)drawn.brightest, (unsigned)drawn.in_frame, drawn.worst_pixels);
+		(double)drawn.brightest, (unsigned)drawn.in_frame, drawn.worst_pixels, (unsigned)drawn.walker_in_frame,
+		drawn.walker_worst, (unsigned)drawn.walker_pixels);
 	return drawn;
 }
 
@@ -3373,20 +3499,35 @@ int main(int argc, char **argv)
 		for (uint32_t i = 0; i < fleet.picture_count; i++)
 			pictures[i] = fleet_levels(fleet, i);
 		const FleetView fleet_views[] = {
-			{ "a street of them by day, from behind", 0.0f, 74.0f, 17.0f, 0.0f, 6.0f, 1.5f, true, false },
-			{ "from above, as a driven car's camera has it", 20.0f, 28.0f, 48.0f, 0.0f, 10.0f, 1.5f, true, false },
-			{ "the red hatchback and the SUV from their left, close", 78.0f, 80.0f, 9.0f, -1.8f, 4.0f, 1.5f, true, false },
-			{ "the truck, the van and the cars from the front, low", 205.0f, 82.0f, 15.0f, 0.0f, -2.0f, -1.0f, true, false },
-			{ "the coach's side at dusk", 250.0f, 80.0f, 15.0f, 2.0f, 19.0f, 5.6f, false, false },
-			{ "by night, from behind: rear lights, and a brake's", 0.0f, 74.0f, 17.0f, 0.0f, 6.0f, 10.0f, false, true },
-			{ "by night, from the front: headlights", 180.0f, 78.0f, 18.0f, 0.0f, 14.0f, 10.0f, false, true },
-			{ "from 160 m up", 0.0f, 12.0f, 160.0f, 0.0f, 12.0f, 1.5f, true, false },
+			{ "a street of them by day, from behind", 0.0f, 74.0f, 17.0f, 0.0f, 6.0f, 1.5f, true, false, false },
+			{ "from above, as a driven car's camera has it", 20.0f, 28.0f, 48.0f, 0.0f, 10.0f, 1.5f, true, false, false },
+			{ "the red hatchback and the SUV from their left, close", 78.0f, 80.0f, 9.0f, -1.8f, 4.0f, 1.5f, true, false,
+				false },
+			{ "the truck, the van and the cars from the front, low", 205.0f, 82.0f, 15.0f, 0.0f, -2.0f, -1.0f, true,
+				false, false },
+			{ "the coach's side at dusk", 250.0f, 80.0f, 15.0f, 2.0f, 19.0f, 5.6f, false, false, false },
+			{ "by night, from behind: rear lights, and a brake's", 0.0f, 74.0f, 17.0f, 0.0f, 6.0f, 10.0f, false, true, false },
+			{ "by night, from the front: headlights", 180.0f, 78.0f, 18.0f, 0.0f, 14.0f, 10.0f, false, true, false },
+			{ "from 160 m up", 0.0f, 12.0f, 160.0f, 0.0f, 12.0f, 1.5f, true, false, false },
+			{ "people on the footpath by day, from beside them", 100.0f, 80.0f, 6.0f, -5.8f, 3.5f, 1.5f, true, false, true },
+			{ "people walking toward the camera", 180.0f, 80.0f, 7.0f, -5.8f, 6.0f, 1.5f, true, false, true },
+			{ "people from above, as a driven car's camera has them", 20.0f, 28.0f, 30.0f, -4.0f, 5.0f, 1.5f, true, false,
+				true },
+			{ "people on the other footpath at dusk", 260.0f, 80.0f, 6.0f, 8.3f, 6.0f, 5.6f, false, false, true },
 		};
 		for (size_t i = 0; i < sizeof fleet_views / sizeof fleet_views[0]; i++) {
 			char path[512];
 			snprintf(path, sizeof path, "%s/preview_traffic_%u.jpg", folder, (unsigned)i);
 			const FleetView &view = fleet_views[i];
 			const FleetDrawn drawn = draw_fleet_frame(fleet, pictures, view, path);
+			// The people on foot, in every frame that has any of them, and enough of them in a frame that is of them.
+			const bool walking = drawn.walker_worst < 0.5 &&
+				(!view.people || (drawn.walker_in_frame > 1500 && drawn.walker_pixels > 1200));
+			printf("%s: preview: fleet.vert puts the vertices of the people on foot where they stand, as tall as each "
+				"is, and a frame of them shows them: %s\n", walking ? "PASS" : "FAIL", view.name);
+			failed = failed || !walking;
+			if (view.people)
+				continue;
 			const bool placed = drawn.in_frame > 1500 && drawn.worst_pixels < 0.5;
 			printf("%s: preview: fleet.vert puts the vehicles' vertices where their places and their axes have them, "
 				"a turned wheel's as it has rolled and is steered: %s\n", placed ? "PASS" : "FAIL", view.name);

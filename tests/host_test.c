@@ -4773,6 +4773,167 @@ static void check_fleet(void)
 	check("fleet: a vehicle's light has its paint and how much of it shows, and its brake and its shadow each "
 		"change it", lit[24] == paint[0] && lit[25] == paint[1] && lit[26] == paint[2] && lit[27] == 0.75f &&
 			memcmp(lit, braking, sizeof lit) != 0 && memcmp(lit, shadow, sizeof lit) != 0);
+
+	// Somebody on foot: the poses of a stride, each the same mesh as it stands at a moment of it.
+	const FleetWalker *const walker = &fleet.walker;
+	check("fleet: the file has somebody on foot, in the poses of a stride",
+		walker->pose_count >= 8 && walker->vertex_count > 500 && walker->index_count >= 3000);
+	if (walker->pose_count < 8) {
+		free(file);
+		return;
+	}
+	enum { WALKER_VERTICES_MAX = 65536 };
+	static float first_place[WALKER_VERTICES_MAX][3];
+	static float last_place[WALKER_VERTICES_MAX][3];
+	static float least_ahead[WALKER_VERTICES_MAX];
+	static float most_ahead[WALKER_VERTICES_MAX];
+	uint32_t walker_outside = 0;
+	uint32_t walker_normals = 0;
+	uint32_t walker_coords = 0;
+	float off_ground = 0.0f;
+	float step_most = 0.0f;
+	// What the marks say each vertex of the first pose is of, and how many of each are as high up a person as a
+	// shirt, hair and shorts are.
+	const FleetPicture *const worn = &fleet.pictures[walker->marks];
+	uint32_t of_kind[3] = { 0, 0, 0 };
+	uint32_t in_place[3] = { 0, 0, 0 };
+	static const float FROM[3] = { 0.45f, 0.84f, 0.25f };
+	static const float UP_TO[3] = { 0.93f, 1.01f, 0.64f };
+	for (uint32_t pose = 0; pose < walker->pose_count; pose++) {
+		float lowest = 1e9f;
+		for (uint32_t v = 0; v < walker->vertex_count; v++) {
+			uint32_t words[FLEET_VERTEX_WORDS];
+			for (uint32_t word = 0; word < FLEET_VERTEX_WORDS; word++)
+				words[word] = fleet_word(&fleet, walker->first_vertex[pose] + v, word);
+			float place[3];
+			float normal[3];
+			float coords[2];
+			fleet_walker_place(walker, words, place, normal, coords);
+			walker_outside += fabsf(place[0]) > walker->width_m * 0.5f + 0.01f || place[1] < -0.01f ||
+				place[1] > walker->height_m + 0.01f || fabsf(place[2]) > walker->reach_m;
+			const float length = sqrtf(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+			walker_normals += !near(length, 1.0f, 0.06f);
+			walker_coords += coords[0] < 0.0f || coords[0] > 1.0f || coords[1] < 0.0f || coords[1] > 1.0f;
+			lowest = fminf(lowest, place[1]);
+			if (pose == 0) {
+				memcpy(first_place[v], place, sizeof place);
+				least_ahead[v] = most_ahead[v] = place[2];
+				const uint32_t x = (uint32_t)fminf(coords[0] * (float)worn->width, (float)(worn->width - 1));
+				const uint32_t y = (uint32_t)fminf(coords[1] * (float)worn->height, (float)(worn->height - 1));
+				uint16_t block[4];
+				for (uint32_t k = 0; k < 4; k++)
+					block[k] = fleet_picture_word(&fleet, worn->first_word + ((y / 4) * (worn->width / 4) + x / 4) * 4 + k);
+				const uint32_t mark = image_dxt1_pixel(block, x % 4, y % 4);
+				for (uint32_t kind = 0; kind < 3; kind++) {
+					if (((mark >> (16 - kind * 8)) & 0xFFu) < 160)
+						continue;
+					of_kind[kind]++;
+					in_place[kind] += place[1] >= FROM[kind] * walker->height_m && place[1] <= UP_TO[kind] * walker->height_m;
+				}
+			} else {
+				step_most = fmaxf(step_most, hypotf(hypotf(place[0] - last_place[v][0], place[1] - last_place[v][1]),
+					place[2] - last_place[v][2]));
+				least_ahead[v] = fminf(least_ahead[v], place[2]);
+				most_ahead[v] = fmaxf(most_ahead[v], place[2]);
+			}
+			memcpy(last_place[v], place, sizeof place);
+		}
+		off_ground = fmaxf(off_ground, fabsf(lowest));
+	}
+	float wrap_most = 0.0f;
+	float swing_most = 0.0f;
+	for (uint32_t v = 0; v < walker->vertex_count; v++) {
+		wrap_most = fmaxf(wrap_most, hypotf(hypotf(first_place[v][0] - last_place[v][0],
+			first_place[v][1] - last_place[v][1]), first_place[v][2] - last_place[v][2]));
+		swing_most = fmaxf(swing_most, most_ahead[v] - least_ahead[v]);
+	}
+	printf("fleet: somebody on foot is %.2f m tall and %.2f wide, a stride takes them %.2f m, in %u poses of %u "
+		"vertices and %u triangles; the lowest of a pose is %.4f m off the ground at the most; %u vertices outside "
+		"their box, %u normals not a unit long, %u picture coordinates off the picture\n", (double)walker->height_m,
+		(double)walker->width_m, (double)walker->stride_m, (unsigned)walker->pose_count, (unsigned)walker->vertex_count,
+		(unsigned)(walker->index_count / 3), (double)off_ground, (unsigned)walker_outside, (unsigned)walker_normals,
+		(unsigned)walker_coords);
+	printf("fleet: from a pose to the next a vertex of theirs goes %.3f m at the most, from the last to the first "
+		"%.3f, and through the stride one goes %.2f m ahead and back; %u vertices are of a shirt, %u of them as high "
+		"as one is, %u of hair, %u as high, and %u of shorts, %u as high\n", (double)step_most, (double)wrap_most,
+		(double)swing_most, (unsigned)of_kind[0], (unsigned)in_place[0], (unsigned)of_kind[1], (unsigned)in_place[1],
+		(unsigned)of_kind[2], (unsigned)in_place[2]);
+	check("fleet: somebody on foot is as tall as a person, narrower than that, with a stride of a person's length",
+		walker->height_m > 1.5f && walker->height_m < 2.05f && walker->width_m > 0.3f && walker->width_m < 1.1f &&
+			walker->reach_m >= walker->height_m && walker->stride_m > 0.9f && walker->stride_m < 2.2f);
+	check("fleet: every pose stands on the ground, within the walker's box, its normals a unit long and its "
+		"picture's places on the picture",
+		off_ground < 0.005f && walker_outside == 0 && walker_normals == 0 && walker_coords == 0);
+	check("fleet: from a pose to the next nothing of the walker jumps, nor from the last to the first, and through "
+		"the stride their feet go half a metre and more", step_most < 0.30f && wrap_most < 0.30f && swing_most > 0.5f);
+	check("fleet: the marks say what is a shirt, what hair and what shorts, each where on a person it is",
+		of_kind[0] > 40 && of_kind[1] > 20 && of_kind[2] > 20 && in_place[0] * 100 >= of_kind[0] * 85 &&
+			in_place[1] * 100 >= of_kind[1] * 85 && in_place[2] * 100 >= of_kind[2] * 85);
+	bool in_turn = fleet_walker_pose(walker, 0.0f) == 0 && fleet_walker_pose(walker, 1.0f) == 0 &&
+		fleet_walker_pose(walker, 0.9999f) == walker->pose_count - 1 &&
+		fleet_walker_pose(walker, 2.5f) == walker->pose_count / 2;
+	for (uint32_t i = 1; i < 400; i++) {
+		const uint32_t before = fleet_walker_pose(walker, (float)(i - 1) / 400.0f);
+		const uint32_t now = fleet_walker_pose(walker, (float)i / 400.0f);
+		in_turn = in_turn && now >= before && now <= before + 1;
+	}
+	check("fleet: a stride goes through the poses in turn, each of them, and round again", in_turn);
+
+	// Their looks: many, each the same every time it is asked for, and none taller or shorter than people are.
+	uint32_t shirts = 0;
+	uint32_t heads = 0;
+	uint32_t skins = 0;
+	bool looks_right = true;
+	static FleetLook looks[FLEET_WALKER_LOOKS];
+	for (uint32_t i = 0; i < FLEET_WALKER_LOOKS; i++) {
+		FleetLook again;
+		fleet_walker_look(i, &looks[i]);
+		fleet_walker_look(i, &again);
+		looks_right = looks_right && memcmp(&again, &looks[i], sizeof again) == 0 && looks[i].scale >= 0.88f &&
+			looks[i].scale <= 1.08f;
+		bool new_shirt = true;
+		bool new_head = true;
+		bool new_skin = true;
+		for (uint32_t k = 0; k < i; k++) {
+			new_shirt = new_shirt && memcmp(looks[k].shirt, looks[i].shirt, sizeof looks[i].shirt) != 0;
+			new_head = new_head && memcmp(looks[k].hair, looks[i].hair, sizeof looks[i].hair) != 0;
+			new_skin = new_skin && memcmp(looks[k].skin, looks[i].skin, sizeof looks[i].skin) != 0;
+		}
+		shirts += new_shirt;
+		heads += new_head;
+		skins += new_skin;
+	}
+	printf("fleet: %u looks have %u shirts, %u heads of hair and %u skins among them\n", (unsigned)FLEET_WALKER_LOOKS,
+		(unsigned)shirts, (unsigned)heads, (unsigned)skins);
+	check("fleet: people on foot have many looks, each the same whenever it is asked for",
+		looks_right && shirts >= 10 && heads >= 5 && skins >= 4);
+
+	// A walker a little taller than the model: the top of their head is drawn that much higher, over where they
+	// stand; and they are lit in their own colours, as somebody and not as a vehicle.
+	const FleetStand walking = { .east = -20.0f, .north = 15.0f, .height = 12.0f, .heading = 2.1f };
+	fleet_axes(&ground, &walking, towards, left, up, ahead);
+	const double walker_eye[3] = { towards[0] * 1.000004, towards[1] * 1.000004 + 1e-6, towards[2] * 1.000004 };
+	fleet_walker_constants(&ground, walker, &walking, 1.05f, walker_eye, constants);
+	double head_off = 0.0;
+	for (int axis = 0; axis < 3; axis++) {
+		const double drawn = (double)constants[axis] + (double)constants[8 + axis] * (double)walker->height_m /
+			(double)walker->reach_m;
+		const double is = towards[axis] * (1.0 + (double)walking.height / radius_m) - walker_eye[axis] +
+			(double)up[axis] * (double)walker->height_m * 1.05 / radius_m;
+		head_off = fmax(head_off, fabs(drawn - is) * radius_m);
+	}
+	float person_lit[FLEET_PIXEL_CONSTANTS];
+	fleet_walker_pixel_constants(ground.middle, sun, &looks[7], 0.5f, false, person_lit);
+	printf("fleet: the top of a walker's head is drawn %.4f m from where it is\n", head_off);
+	check("fleet: a walker's constants put the top of their head as high as they are tall, over where they stand",
+		head_off < 0.01);
+	check("fleet: a walker's light has their shirt, their shorts, their hair and their skin, and says they are "
+		"somebody; a vehicle's says it is none, with its picture as it is",
+		memcmp(person_lit + 24, looks[7].shirt, sizeof looks[7].shirt) == 0 && person_lit[27] == 0.5f &&
+			memcmp(person_lit + 28, looks[7].shorts, sizeof looks[7].shorts) == 0 && person_lit[31] == 1.0f &&
+			memcmp(person_lit + 32, looks[7].hair, sizeof looks[7].hair) == 0 &&
+			memcmp(person_lit + 36, looks[7].skin, sizeof looks[7].skin) == 0 && lit[31] == 0.0f && lit[36] == 1.0f &&
+			lit[37] == 1.0f && lit[38] == 1.0f);
 	free(file);
 }
 

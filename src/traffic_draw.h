@@ -1,5 +1,6 @@
-// The traffic on the GPU (src/traffic.h, src/fleet.h): the vehicles' models and their pictures in memory of
-// their own, and a frame's drawing of them, the shadows under them first, then each with its wheels.
+// The traffic on the GPU (src/traffic.h, src/fleet.h): the vehicles' models, the poses of whoever is on foot
+// and their pictures in memory of their own, and a frame's drawing of them, the shadows under them first,
+// then each vehicle with its wheels, then the people.
 #ifndef APP_TRAFFIC_DRAW_H
 #define APP_TRAFFIC_DRAW_H
 
@@ -25,7 +26,8 @@ typedef struct {
 	XsdkSamplerState sampler;
 	XsdkTexture pictures[FLEET_PICTURES_MAX];
 	uint32_t picture_count;
-	// The models' vertices, a shadow's sheet for each after them, then the models' indices and a sheet's.
+	// The models' vertices and the poses', a shadow's sheet for each model after them and one for somebody on
+	// foot, then the indices and a sheet's.
 	volatile uint32_t *memory;
 	uint32_t vertices_address;
 	uint32_t indices_address;
@@ -34,6 +36,9 @@ typedef struct {
 	uint32_t vehicles_drawn;
 	uint32_t triangles_drawn;
 	uint32_t vehicles_most;
+	// The same of the people on foot.
+	uint32_t walkers_drawn;
+	uint32_t walkers_most;
 	uint32_t frames_drawn;
 } TrafficDraw;
 

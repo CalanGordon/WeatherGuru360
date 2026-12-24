@@ -18,6 +18,8 @@ enum {
 // 90 m, and are as its model has them from further off, where nobody can tell.
 static const double SHOWN_WITHIN = 0.000314;
 static const double WHEELS_TURN_WITHIN = 0.0000141;
+// Somebody on foot shows from within 450 m: further off they are two pixels.
+static const double WALKERS_WITHIN = 0.0000706;
 // What a model that has no paint of its own is given: the white its picture is.
 static const float NO_PAINT[3] = { 0.93f, 0.93f, 0.92f };
 
@@ -93,7 +95,8 @@ void traffic_draw_create(TrafficDraw *draw)
 		draw->picture_count = i + 1;
 		picture_bytes += draw->pictures[i].size_bytes;
 	}
-	const uint32_t shadow_vertices = fleet->model_count * FLEET_SHADOW_VERTICES;
+	// A sheet for each model, and one more for whoever is on foot.
+	const uint32_t shadow_vertices = (fleet->model_count + 1) * FLEET_SHADOW_VERTICES;
 	const uint32_t vertex_words = (fleet->vertex_count + shadow_vertices) * FLEET_VERTEX_WORDS;
 	const uint32_t index_words = (fleet->index_count + 1) / 2 + (FLEET_SHADOW_INDICES + 1) / 2;
 	draw->memory = xsdk_gpu_alloc((vertex_words + index_words) * 4);
@@ -116,6 +119,11 @@ void traffic_draw_create(TrafficDraw *draw)
 			for (uint32_t word = 0; word < FLEET_VERTEX_WORDS; word++)
 				*at++ = shadow[vertex][word];
 	}
+	if (fleet->walker.pose_count > 0)
+		fleet_walker_shadow(&fleet->walker, shadow, shadow_indices);
+	for (uint32_t vertex = 0; vertex < FLEET_SHADOW_VERTICES; vertex++)
+		for (uint32_t word = 0; word < FLEET_VERTEX_WORDS; word++)
+			*at++ = shadow[vertex][word];
 	// Two indices to a word, the first in its upper half. Every sheet has the same triangles.
 	for (uint32_t index = 0; index < fleet->index_count; index += 2)
 		*at++ = fleet_index(fleet, index) << 16 | (index + 1 < fleet->index_count ? fleet_index(fleet, index + 1) : 0u);
@@ -170,9 +178,11 @@ void traffic_draw_create(TrafficDraw *draw)
 	for (uint32_t model = 0; model < fleet->model_count; model++)
 		for (uint32_t part = 0; part < FLEET_PARTS; part++)
 			triangles += fleet->models[model].parts[part].index_count / 3;
-	app_log("traffic: %u models of %u triangles and %u vertices, %u KB on the GPU, and %u pictures, %u KB",
-		(unsigned)fleet->model_count, (unsigned)triangles, (unsigned)fleet->vertex_count,
-		(unsigned)((vertex_words + index_words) / 256), (unsigned)fleet->picture_count, (unsigned)(picture_bytes / 1024));
+	app_log("traffic: %u models of %u triangles and somebody on foot of %u in %u poses, %u vertices, %u KB on the "
+		"GPU, and %u pictures, %u KB", (unsigned)fleet->model_count, (unsigned)triangles,
+		(unsigned)(fleet->walker.index_count / 3), (unsigned)fleet->walker.pose_count, (unsigned)fleet->vertex_count,
+		(unsigned)((vertex_words + index_words) / 256), (unsigned)fleet->picture_count,
+		(unsigned)(picture_bytes / 1024));
 }
 
 void traffic_draw_destroy(TrafficDraw *draw)
@@ -184,6 +194,13 @@ void traffic_draw_destroy(TrafficDraw *draw)
 	memset(draw, 0, sizeof *draw);
 }
 
+// What of somebody on foot a frame needs to draw them.
+typedef struct {
+	uint8_t index;
+	uint8_t pose;
+	FleetStand stand;
+} Walking;
+
 // What of a vehicle a frame needs to draw it.
 typedef struct {
 	uint8_t index;
@@ -194,6 +211,7 @@ typedef struct {
 void traffic_draw(TrafficDraw *draw, const TrafficFrame *frame, const Camera *camera, Vec3 sun)
 {
 	draw->vehicles_drawn = 0;
+	draw->walkers_drawn = 0;
 	draw->triangles_drawn = 0;
 	if (!draw->ready || !frame || !frame->traffic || !frame->traffic->known || frame->shown <= 0.0f)
 		return;
@@ -228,7 +246,32 @@ void traffic_draw(TrafficDraw *draw, const TrafficFrame *frame, const Camera *ca
 		one->stand = (FleetStand){ .east = vehicle->at[0], .north = vehicle->at[1], .height = vehicle->height,
 			.heading = vehicle->heading, .pitch = vehicle->pitch, .steer = vehicle->steer, .rolled = vehicle->rolled };
 	}
-	if (seen_count == 0)
+	// And the people: alive, where the ground's height is known, nearer than a vehicle need be, in the view.
+	static Walking walking[TRAFFIC_WALKERS_MAX];
+	uint32_t walking_count = 0;
+	for (uint32_t i = 0; i < TRAFFIC_WALKERS_MAX && fleet->walker.pose_count > 0; i++) {
+		const TrafficWalker *const who = &traffic->walkers[i];
+		if (!who->alive || !who->height_known || who->shown <= 0.0f)
+			continue;
+		double towards[3];
+		fleet_towards(&frame->ground, who->at[0], who->at[1], towards);
+		const double lift = 1.0 + (double)who->height / frame->ground.radius_m;
+		const Vec3 away = { (float)(towards[0] * lift - camera->eye_exact[0]),
+			(float)(towards[1] * lift - camera->eye_exact[1]), (float)(towards[2] * lift - camera->eye_exact[2]) };
+		if (sqrt((double)vec3_dot(away, away)) > WALKERS_WITHIN)
+			continue;
+		const float reach = (float)((double)fleet->walker.reach_m * 1.1 / frame->ground.radius_m);
+		const float ahead = vec3_dot(away, camera->forward);
+		if (ahead < -reach || fabsf(vec3_dot(away, camera->right)) > (ahead + reach) * camera->tan_half_fov_x + reach ||
+			fabsf(vec3_dot(away, camera->up)) > (ahead + reach) * camera->tan_half_fov_y + reach)
+			continue;
+		Walking *const one = &walking[walking_count++];
+		one->index = (uint8_t)i;
+		one->pose = (uint8_t)fleet_walker_pose(&fleet->walker, who->stride);
+		one->stand = (FleetStand){ .east = who->at[0], .north = who->at[1], .height = who->height,
+			.heading = who->heading };
+	}
+	if (seen_count == 0 && walking_count == 0)
 		return;
 
 	float pixel_constants[FLEET_PIXEL_CONSTANTS];
@@ -334,7 +377,52 @@ void traffic_draw(TrafficDraw *draw, const TrafficFrame *frame, const Camera *ca
 			}
 		}
 	}
+
+	// The people on foot, after the vehicles: the dark under each, then each as the pose their stride has come
+	// to, a pose after another so that its vertices are set once for all who are at it.
+	const FleetWalker *const walker = &fleet->walker;
+	if (walking_count > 0) {
+		xsdk_gpu_set_texture(FLEET_FRAG_SAMPLER_0_0, &draw->pictures[walker->picture], &draw->sampler);
+		xsdk_gpu_set_texture(FLEET_FRAG_SAMPLER_0_1, &draw->pictures[walker->marks], &draw->sampler);
+		xsdk_gpu_set_depth_stencil(&draw->depth_read);
+		xsdk_gpu_set_vertices(0, sheets_address + fleet->model_count * FLEET_SHADOW_VERTICES * FLEET_VERTEX_BYTES,
+			FLEET_SHADOW_VERTICES * FLEET_VERTEX_BYTES);
+		for (uint32_t pass = 0; pass <= walker->pose_count; pass++) {
+			// The first pass is the sheets', the others a pose's each.
+			if (pass == 1)
+				xsdk_gpu_set_depth_stencil(&draw->depth_on);
+			bool set = pass == 0;
+			for (uint32_t k = 0; k < walking_count; k++) {
+				const Walking *const one = &walking[k];
+				if (pass > 0 && one->pose != pass - 1)
+					continue;
+				if (!set) {
+					xsdk_gpu_set_vertices(0, draw->vertices_address + walker->first_vertex[pass - 1] * FLEET_VERTEX_BYTES,
+						walker->vertex_count * FLEET_VERTEX_BYTES);
+					set = true;
+				}
+				const TrafficWalker *const who = &traffic->walkers[one->index];
+				FleetLook look;
+				fleet_walker_look(who->look, &look);
+				double towards[3];
+				fleet_towards(&frame->ground, who->at[0], who->at[1], towards);
+				fleet_walker_pixel_constants(towards, to_sun, &look, who->shown * frame->shown, pass == 0, pixel_constants);
+				xsdk_gpu_set_pixel_constants(FLEET_FRAG_PUSH, pixel_constants, FLEET_FRAG_PUSH_REGISTERS);
+				fleet_walker_constants(&frame->ground, walker, &one->stand, look.scale, camera->eye_exact, constants);
+				xsdk_gpu_set_vertex_constants(FLEET_VERT_PUSH + MATRIX_REGISTERS, constants, FLEET_VERTEX_CONSTANTS / 4);
+				if (pass == 0) {
+					xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, sheet_indices_address, FLEET_SHADOW_INDICES, false);
+				} else {
+					xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, draw->indices_address + walker->first_index * 2,
+						walker->index_count, false);
+					draw->walkers_drawn++;
+					draw->triangles_drawn += walker->index_count / 3;
+				}
+			}
+		}
+	}
 	xsdk_gpu_set_depth_stencil(&draw->depth_off);
 	draw->vehicles_most = draw->vehicles_drawn > draw->vehicles_most ? draw->vehicles_drawn : draw->vehicles_most;
+	draw->walkers_most = draw->walkers_drawn > draw->walkers_most ? draw->walkers_drawn : draw->walkers_most;
 	draw->frames_drawn++;
 }

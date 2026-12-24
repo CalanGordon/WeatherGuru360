@@ -323,18 +323,20 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/fleet-models
-          key: fleet-models-${{ env.FLEET_MODELS_SHA }}-1
+          key: fleet-models-${{ env.FLEET_MODELS_SHA }}-2
 
       - name: Make the traffic's vehicles
         run: |
           # A hatchback, an SUV and a coach (Open Source Robotics Foundation, github.com/osrf/gazebo_models, CC BY
           # 3.0, Copyright 2012 Nathan Koenig) and a box truck (Open Robotics, "TruckBox", CC BY 4.0, from
-          # fuel.gazebosim.org): each a mesh and its pictures, kept in the cache from a build to the next and held
+          # fuel.gazebosim.org), and somebody to walk beside them (Open Robotics, "Male visitor", CC0, from there
+          # too): each a mesh and its pictures, kept in the cache from a build to the next and held
           # to its SHA-256 (tools/fleet.sha256), made into the one file the app has built in (tools/fleet.c,
           # src/fleet.h).
           set -euo pipefail
           gazebo="https://raw.githubusercontent.com/osrf/gazebo_models/$FLEET_MODELS_SHA"
           fuel="https://fuel.gazebosim.org/1.0/OpenRobotics/models/TruckBox/2/files/meshes"
+          visitor="https://fuel.gazebosim.org/1.0/OpenRobotics/models/Male%20visitor/2/files"
           mkdir -p "$RUNNER_TEMP/fleet-models" "$XSDK_HOME/cache/atlas"
           while read -r name from; do
             file="$RUNNER_TEMP/fleet-models/$name"
@@ -353,6 +355,8 @@ jobs:
           bus.png $gazebo/bus/materials/textures/bus.png
           truck.obj $fuel/truck.obj
           truck.png $fuel/TruckBox_Diffuse.png
+          walker.dae $visitor/meshes/MaleVisitorWalk.dae
+          walker.png $visitor/materials/textures/MaleVisitor.png
           LIST
           (cd "$RUNNER_TEMP/fleet-models" && sha256sum -c --quiet "$GITHUB_WORKSPACE/tools/fleet.sha256")
           cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tools/fleet.c src/image.c src/app_log.c \

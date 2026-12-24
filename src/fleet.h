@@ -1,9 +1,14 @@
-// The traffic's vehicles: the models that drive the roads (src/traffic.h), with no xsdk call in it. They are
-// the Open Source Robotics Foundation's, made for its simulator Gazebo: a hatchback, an SUV and a coach (CC BY
-// 3.0) and a box truck (Open Robotics, CC BY 4.0), each a mesh of a thousand triangles or two with a picture
-// laid on it, which tools/fleet.c makes into fleet.bin on GitHub's machine and the build puts into the .xex.
-// This is that file's format and what the GPU is given to draw a vehicle (src/traffic_draw.c,
-// src/shaders/fleet.vert and fleet.frag).
+// The traffic's vehicles and the people who walk beside them (src/traffic.h), with no xsdk call in it. The
+// vehicles are the Open Source Robotics Foundation's, made for its simulator Gazebo: a hatchback, an SUV and
+// a coach (CC BY 3.0) and a box truck (Open Robotics, CC BY 4.0), each a mesh of a thousand triangles or two
+// with a picture laid on it, which tools/fleet.c makes into fleet.bin on GitHub's machine and the build puts
+// into the .xex. This is that file's format and what the GPU is given to draw a vehicle
+// (src/traffic_draw.c, src/shaders/fleet.vert and fleet.frag).
+//
+// The people are one man, Open Robotics's "Male visitor" (CC0), whose file has him walk a stride on a
+// skeleton. The app has no skeletons: tools/fleet.c makes the stride into poses, each the whole mesh as it
+// stands at one moment of it, and a walker is drawn as the pose their stride has come to, in a shirt, shorts,
+// hair and skin of their own colours and at their own height, so a street of him is a street of people.
 #ifndef APP_FLEET_H
 #define APP_FLEET_H
 
@@ -15,13 +20,19 @@
 
 // fleet.bin, every number big-endian:
 //
-//     "WGF1"
-//     u32 models, u32 pictures, u32 vertices, u32 indices, u32 words of pictures
+//     "WGF2"
+//     u32 models, u32 pictures, u32 vertices, u32 indices, u32 words of pictures, u32 poses of the walker
 //     models x {
 //         u32 kind (a TrafficClass), u32 painted, u32 first vertex, u32 vertices
 //         i32 x 6: its length, width and height, what a vertex's shares are of, and its wheels' radius, all
 //             in hundredths of a millimetre, and how many of a thousand of its kind it is
 //         parts x 4 { u32 first index, u32 indices, u32 picture, u32 marks, i32 x 3 its middle, likewise }
+//     }
+//     the walker {
+//         u32 first index, u32 indices, u32 picture, u32 marks, u32 vertices of a pose
+//         i32 x 4: its height, its width, what a vertex's shares are of and how far a stride takes it,
+//             in hundredths of a millimetre
+//         poses x u32: each pose's first vertex
 //     }
 //     pictures x { u32 width, u32 height, u32 levels, u32 first word, u32 words }
 //     vertices x 5 words, as the GPU takes them (below)
@@ -36,12 +47,17 @@
 // red where the picture is paint, which takes a vehicle's colour, green where it is glass and blue where it
 // is a rear light.
 //
+// The walker's axes are a vehicle's: x to their left, y up, z the way they walk, from the ground under them.
+// Every pose has the same triangles and its own vertices, as many as any other. The walker's marks say what
+// they wear: red where the picture is a shirt, green where it is hair and blue where it is shorts, each kept
+// in the picture as light and shade with no colour, as paint is.
+//
 // A vertex's five words, a component after the first in the bits above it (xsdk's vertex formats):
 //     two words of four 16-bit numbers: x, y, z as shares of the model's reach, -32767 to 32767, and 0
 //     two words of four 16-bit numbers, of 32767: across and down the picture; how much it is of a
 //         headlight; and, of the shadow's sheet, how dark the shadow is there
 //     four signed bytes: the normal's x, y, z, of 127, and 0
-#define FLEET_MAGIC "WGF1"
+#define FLEET_MAGIC "WGF2"
 
 enum {
 	FLEET_BODY,
@@ -51,7 +67,12 @@ enum {
 	FLEET_PARTS,
 	FLEET_MODELS_MAX = TRAFFIC_MODELS_MAX,
 	FLEET_PICTURES_MAX = 32,
-	FLEET_HEADER_BYTES = 4 + 5 * 4,
+	FLEET_POSES_MAX = 32,
+	FLEET_HEADER_BYTES = 4 + 6 * 4,
+	// The walker's record, without its poses' first vertices.
+	FLEET_WALKER_BYTES = 9 * 4,
+	// How many looks somebody on foot can have (fleet_walker_look).
+	FLEET_WALKER_LOOKS = 240,
 	FLEET_PART_BYTES = 7 * 4,
 	FLEET_MODEL_BYTES = 10 * 4 + FLEET_PARTS * FLEET_PART_BYTES,
 	FLEET_PICTURE_BYTES = 5 * 4,
@@ -64,7 +85,7 @@ enum {
 	FLEET_SHADOW_INDICES = (FLEET_SHADOW_ACROSS - 1) * (FLEET_SHADOW_ALONG - 1) * 6,
 	// Floats of constants a part is drawn with: fleet.vert's, after the camera's matrix, and fleet.frag's.
 	FLEET_VERTEX_CONSTANTS = 16,
-	FLEET_PIXEL_CONSTANTS = 28,
+	FLEET_PIXEL_CONSTANTS = 40,
 };
 
 typedef struct {
@@ -98,6 +119,31 @@ typedef struct {
 	uint32_t word_count;
 } FleetPicture;
 
+// Somebody on foot: the poses of a stride, one after another. `pose_count` is 0 for a file with nobody.
+typedef struct {
+	uint32_t pose_count;
+	uint32_t first_vertex[FLEET_POSES_MAX];
+	uint32_t vertex_count;
+	uint32_t first_index;
+	uint32_t index_count;
+	uint32_t picture;
+	uint32_t marks;
+	float height_m;
+	float width_m;
+	float reach_m;
+	float stride_m;
+} FleetWalker;
+
+// What a walker looks like: the colours of their shirt, their shorts and their hair, what the rest of the
+// picture, which is mostly skin, is multiplied by, and how tall they are beside the model.
+typedef struct {
+	float shirt[3];
+	float shorts[3];
+	float hair[3];
+	float skin[3];
+	float scale;
+} FleetLook;
+
 // The fleet, as the file holds it: it points into the file.
 typedef struct {
 	const uint8_t *vertices;
@@ -109,6 +155,7 @@ typedef struct {
 	uint32_t index_count;
 	uint32_t word_count;
 	FleetModel models[FLEET_MODELS_MAX];
+	FleetWalker walker;
 	FleetPicture pictures[FLEET_PICTURES_MAX];
 } Fleet;
 
@@ -128,6 +175,17 @@ uint32_t fleet_traffic_models(const Fleet *fleet, TrafficModel models[FLEET_MODE
 // The shadow's sheet under a model, as vertices of the fleet's kind, and its triangles' indices.
 void fleet_shadow(const FleetModel *model, uint32_t words[FLEET_SHADOW_VERTICES][FLEET_VERTEX_WORDS],
 	uint16_t indices[FLEET_SHADOW_INDICES]);
+
+// The shadow's sheet under somebody on foot, likewise: a small one.
+void fleet_walker_shadow(const FleetWalker *walker, uint32_t words[FLEET_SHADOW_VERTICES][FLEET_VERTEX_WORDS],
+	uint16_t indices[FLEET_SHADOW_INDICES]);
+// A vertex of a pose's, as fleet_vertex_place gives a model's.
+void fleet_walker_place(const FleetWalker *walker, const uint32_t words[FLEET_VERTEX_WORDS], float place[3],
+	float normal[3], float coords[2]);
+// Which pose a walker is drawn as, by how far through a stride they are, 0 to 1 (TrafficWalker.stride).
+uint32_t fleet_walker_pose(const FleetWalker *walker, float stride);
+// What the walker of a look, 0 to FLEET_WALKER_LOOKS - 1, looks like: the same every time.
+void fleet_walker_look(uint32_t look, FleetLook *out);
 
 // Where a window of roads lies on the sphere that is drawn (src/minimap.h): the window's middle, a unit
 // vector from the Earth's centre, and what a metre east and a metre north of it are there, in Earth radii.
@@ -164,9 +222,17 @@ void fleet_axes(const FleetGround *ground, const FleetStand *stand, double towar
 // model has them, which is for a vehicle too far off for anyone to tell. `eye` is the camera's place.
 void fleet_part_constants(const FleetGround *ground, const FleetModel *model, uint32_t part, const FleetStand *stand,
 	bool turned, const double eye[3], float constants[FLEET_VERTEX_CONSTANTS]);
+// What a walker is drawn with, as fleet_part_constants gives a part's: only the place, the height and the
+// heading of `stand` are theirs, and `scale` is how tall they are beside the model.
+void fleet_walker_constants(const FleetGround *ground, const FleetWalker *walker, const FleetStand *stand,
+	float scale, const double eye[3], float constants[FLEET_VERTEX_CONSTANTS]);
 // What fleet.frag lights a vehicle with, as the car is lit (car_pixel_constants in src/car.h), and besides:
 // its paint, how much of it shows, and whether its brake is on. `shadow` is for the sheet under it.
 void fleet_pixel_constants(const double towards[3], const float sun[3], const float paint[3], float shown,
 	bool braking, bool shadow, float constants[FLEET_PIXEL_CONSTANTS]);
+
+// The same for somebody on foot, in the colours of their look. A walker has no lamps and mirrors nothing.
+void fleet_walker_pixel_constants(const double towards[3], const float sun[3], const FleetLook *look,
+	float shown, bool shadow, float constants[FLEET_PIXEL_CONSTANTS]);
 
 #endif

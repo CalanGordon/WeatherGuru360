@@ -3,12 +3,15 @@
 // own shape painted in, so the sun's is laid on more gently than on the car's plain colours (car.frag); what
 // the marks say is paint takes the vehicle's colour and a coat that mirrors the sky, what they say is glass
 // mirrors it more, and its lamps are lit: the rear ones by the brake and by night, the front ones by night.
+// Somebody on foot is drawn with it too (src/fleet.h): their marks say what they wear instead, red a shirt,
+// which takes the paint, green their hair and blue their shorts, each a colour of their own, and what is
+// left of the picture, most of it skin, is darkened to theirs. Cloth and skin mirror next to nothing.
 layout(location = 0) in vec3 v_normal;
 layout(location = 1) in vec3 v_from_eye;
 layout(location = 2) in vec4 v_coords;
 layout(location = 0) out vec4 o_color;
 layout(set = 0, binding = 0) uniform sampler2D u_picture;
-// r: how much it is paint. g: glass. b: a rear light.
+// r: how much it is paint. g: glass. b: a rear light. Of somebody on foot: a shirt, hair, shorts.
 layout(set = 0, binding = 1) uniform sampler2D u_marks;
 layout(push_constant) uniform Push {
 	// xyz: the unit vector to the light: the sun by day, and by night the moon, taken as overhead.
@@ -25,6 +28,13 @@ layout(push_constant) uniform Push {
 	vec4 light;
 	// rgb: the vehicle's paint. w: how much of the vehicle shows, as it comes and goes.
 	vec4 paint;
+	// rgb: the shorts of somebody on foot. w: 1 for them, 0 for a vehicle.
+	vec4 shorts;
+	// rgb: their hair.
+	vec4 hair;
+	// rgb: what the picture is multiplied by where it is none of those: their skin's shade, and 1 for a
+	// vehicle.
+	vec4 skin;
 } pc;
 
 void main()
@@ -42,12 +52,17 @@ void main()
 
 	vec4 marks = texture(u_marks, v_coords.xy);
 	vec3 picture = texture(u_picture, v_coords.xy).rgb;
+	float person = pc.shorts.w;
 	float painted = marks.r;
-	float glass = marks.g;
+	float glass = marks.g * (1.0 - person);
+	float lamp = marks.b * (1.0 - person);
 	// Paint is grey in the picture, as light as the shape's own shade leaves it.
 	vec3 coat = pc.paint.rgb;
-	vec3 base = mix(picture, coat * (picture.g * 1.08), painted);
-	float gloss = 0.10 + 0.50 * painted + 0.55 * glass;
+	float grey = picture.g * 1.08;
+	vec3 base = mix(picture * pc.skin.rgb, coat * grey, painted);
+	base = mix(base, pc.hair.rgb * grey, marks.g * person);
+	base = mix(base, pc.shorts.rgb * grey, marks.b * person);
+	float gloss = (0.10 + 0.50 * painted + 0.55 * glass) * (1.0 - 0.85 * person);
 
 	float rim = pow(1.0 - towards, 5.0);
 	float mirror = 0.04 + 0.96 * rim;
@@ -60,7 +75,7 @@ void main()
 
 	// A rear light is what is red; a headlight is what is bright and no paint, at the front.
 	float bright = smoothstep(0.50, 0.80, picture.g) * (1.0 - painted);
-	vec3 lit = picture * (marks.b * pc.low.w * 1.5 + v_coords.z * bright * pc.high.w * 2.4);
+	vec3 lit = picture * (lamp * pc.low.w * 1.5 + v_coords.z * bright * pc.high.w * 2.4);
 	vec3 color = matte + shine + lit;
 	// Glass shows what it mirrors over a little of what the picture has of it.
 	vec3 pane = around * (0.10 + 0.90 * rim) + pc.light.rgb * glint + matte * 0.35;
