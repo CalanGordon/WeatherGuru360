@@ -123,6 +123,39 @@ place a number at each vertex; its other pictures aren't used, nor the Khronos l
 wheel, which that licence doesn't cover; and the app lights it with a shader of its own. The app names the
 car, its maker and the licence on screen while there is a car.
 
+The traffic's vehicles are models the Open Source Robotics Foundation made for its simulator Gazebo. Three
+are from https://github.com/osrf/gazebo_models (at the commit `.github/workflows/build.yml` names), its
+"Hatchback", "SUV" and "Bus", under the Creative Commons Attribution 3.0 Unported licence
+(https://creativecommons.org/licenses/by/3.0/), Copyright 2012 Nathan Koenig; the fourth is Open Robotics's
+"TruckBox", version 2, from https://fuel.gazebosim.org (`OpenRobotics/models/TruckBox`), under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). The build fetches them, each file held to its SHA-256
+(`tools/fleet.sha256`), and `tools/fleet.c` makes of them the one file the app has built in; none of them is
+in the repository. They are changed: each is turned to stand on its wheels at the size a vehicle of its kind
+is, its wheels apart from its body so they can turn; its pictures are made smaller and packed for the GPU;
+where a picture is paint its colour is taken out, so that a vehicle can be given one of twelve; the makers'
+badges on the wheels are painted over; the box truck is drawn at two sizes, as a van and as a truck; and the
+app lights them with a shader of its own. The app names the Foundation, Nathan Koenig, Open Robotics and both
+licences on screen while traffic shows.
+
+The people who walk are one model, Open Robotics's "Male visitor", version 2, from https://fuel.gazebosim.org
+(`OpenRobotics/models/Male visitor`, by Wan Yi Seow), which its makers gave to the public domain: Creative
+Commons Zero v1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/). The build fetches its mesh
+and its picture, held to their SHA-256 likewise, and `tools/fleet.c` makes its walk of one stride into the
+poses the app shows one after another; where its picture is a shirt, shorts or hair the colour is taken out,
+so that each walker can be given their own, and the rest, which is mostly skin, is darkened for some. The app
+names Open Robotics on screen with the vehicles' makers.
+
+A camera's live video is decoded by FFmpeg (https://ffmpeg.org; https://github.com/FFmpeg/FFmpeg at the tag
+and commit `.github/workflows/build.yml` names), of which the build takes the H.264 decoder alone, libavcodec
+and libavutil configured as `deps/ffmpeg.sh` has it, under the GNU Lesser General Public License, version 2.1
+or later. The build compiles it from FFmpeg's own source, unchanged, and links it into the `.xex`; its
+licence is in `NOTICES.txt` beside the `.xex` on every release, and this repository has everything needed to
+build the app again with another FFmpeg: change the tag in `build.yml` and push. `tests/video/` holds a few
+seconds of two public cameras' streams as their servers sent them, Iowa's Department of Transportation's and
+Caltrans's, for the build's checks (`tests/video/README.md` says which and under what terms), and the two
+seconds of Iowa's are built into the app, which decodes them as it starts and checks the pictures against
+the build's.
+
 The street photographs and their meshes are Mapillary's (https://www.mapillary.com), contributed by its users
 under the Creative Commons Attribution-ShareAlike licence (CC BY-SA 4.0,
 https://creativecommons.org/licenses/by-sa/4.0/), and fetched while the app runs with the user's own Mapillary

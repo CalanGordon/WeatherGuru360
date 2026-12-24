@@ -4797,8 +4797,11 @@ static void check_fleet(void)
 	const FleetPicture *const worn = &fleet.pictures[walker->marks];
 	uint32_t of_kind[3] = { 0, 0, 0 };
 	uint32_t in_place[3] = { 0, 0, 0 };
-	static const float FROM[3] = { 0.45f, 0.84f, 0.25f };
-	static const float UP_TO[3] = { 0.93f, 1.01f, 0.64f };
+	// The model's shorts reach under the knee: standing, their hem is at a fifth of its height.
+	static const float FROM[3] = { 0.45f, 0.84f, 0.15f };
+	static const float UP_TO[3] = { 0.93f, 1.01f, 0.62f };
+	float kind_lowest[3] = { 1e9f, 1e9f, 1e9f };
+	float kind_highest[3] = { 0.0f, 0.0f, 0.0f };
 	for (uint32_t pose = 0; pose < walker->pose_count; pose++) {
 		float lowest = 1e9f;
 		for (uint32_t v = 0; v < walker->vertex_count; v++) {
@@ -4828,6 +4831,8 @@ static void check_fleet(void)
 					if (((mark >> (16 - kind * 8)) & 0xFFu) < 160)
 						continue;
 					of_kind[kind]++;
+					kind_lowest[kind] = fminf(kind_lowest[kind], place[1] / walker->height_m);
+					kind_highest[kind] = fmaxf(kind_highest[kind], place[1] / walker->height_m);
 					in_place[kind] += place[1] >= FROM[kind] * walker->height_m && place[1] <= UP_TO[kind] * walker->height_m;
 				}
 			} else {
@@ -4878,6 +4883,12 @@ static void check_fleet(void)
 		in_turn = in_turn && now >= before && now <= before + 1;
 	}
 	check("fleet: a stride goes through the poses in turn, each of them, and round again", in_turn);
+	printf("fleet: of the walker's height, its shirt is from %.2f to %.2f, its hair from %.2f to %.2f and its shorts "
+		"from %.2f to %.2f; the traffic takes a stride for %.2f m\n", (double)kind_lowest[0], (double)kind_highest[0],
+		(double)kind_lowest[1], (double)kind_highest[1], (double)kind_lowest[2], (double)kind_highest[2],
+		(double)TRAFFIC_STRIDE_M);
+	check("fleet: the traffic takes a stride to be as long as the walker's is, or their feet would slide",
+		fabsf(walker->stride_m - TRAFFIC_STRIDE_M) < 0.08f);
 
 	// Their looks: many, each the same every time it is asked for, and none taller or shorter than people are.
 	uint32_t shirts = 0;
@@ -7059,6 +7070,9 @@ static void check_traffic(void)
 	static MinimapWindow window;
 	const double brisbane[2] = { -27.47 * degrees, 153.02 * degrees };
 	traffic_create(&traffic, models, 4, 3, 1234);
+	// Three looks, each with a stride of its own length.
+	static const float strides[3] = { 1.0f, 1.2f, 0.9f };
+	traffic_set_strides(&traffic, strides, 3);
 	TrafficAbout about = { .at = { 0.0f, 0.0f }, .reach_m = 200.0f, .busy = 1.0f };
 	traffic_step(&traffic, &about, 1.0f, traffic_slope, NULL);
 	check("traffic: with no roads there is none", traffic_vehicles(&traffic) == 0 && traffic_walkers(&traffic) == 0);
@@ -7074,6 +7088,36 @@ static void check_traffic(void)
 
 	TrafficRun run = { .least_apart = 1000.0f, .least_any = 1000.0f, .least_from_car = 1000.0f };
 	traffic_run(&traffic, &about, 90.0f, NULL, &run);
+	{
+		// A stride is as long as a look has it: each of them goes through theirs in that far, at a walk's pace.
+		static float before[TRAFFIC_WALKERS_MAX];
+		static bool walked[TRAFFIC_WALKERS_MAX];
+		for (uint32_t i = 0; i < TRAFFIC_WALKERS_MAX; i++) {
+			before[i] = traffic.walkers[i].stride;
+			walked[i] = traffic.walkers[i].alive;
+		}
+		traffic_step(&traffic, &about, 0.1f, traffic_slope, NULL);
+		uint32_t paced = 0;
+		uint32_t out_of_step = 0;
+		float slowest = 1e9f;
+		float fastest = 0.0f;
+		for (uint32_t i = 0; i < TRAFFIC_WALKERS_MAX; i++) {
+			const TrafficWalker *const walker = &traffic.walkers[i];
+			if (!walker->alive || !walked[i])
+				continue;
+			float through = walker->stride - before[i];
+			through -= floorf(through);
+			const float pace = walker->speed / strides[walker->look];
+			paced++;
+			slowest = fminf(slowest, walker->speed);
+			fastest = fmaxf(fastest, walker->speed);
+			out_of_step += !near(through, pace * 0.1f, 1e-3f) || pace < 0.84f || pace > 1.21f;
+		}
+		printf("traffic: %u people walk %.2f to %.2f m/s, %u of them out of step with their own stride\n",
+			(unsigned)paced, (double)slowest, (double)fastest, (unsigned)out_of_step);
+		check("traffic: somebody goes through a stride in as far as their look's stride is long, at a walk's pace",
+			paced >= 3 && out_of_step == 0);
+	}
 	app_log("traffic: a crossroads for 90 s: %u vehicles and %u people at the most of %.1f and %.1f wanted, built up "
 		"%.2f; %u appeared and %u left; the least two in a lane were apart %.1f m; the furthest off a road's line "
 		"%.1f m, a person %.1f m; any two %.1f m; %u seen on the left and %u on the right, %u the wrong way; they "

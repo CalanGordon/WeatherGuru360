@@ -1026,8 +1026,10 @@ static void make_walker_pictures(const char *folder, const char *name, uint32_t 
 				of = OF_SHIRT;
 			else if (across > 0.58f && down > 0.41f && most - least < 0.05f)
 				of = OF_HAIR;
+			// A hand's fingers lie in the shorts' part of the picture, and at their edge skin is as dark as cloth:
+			// but skin is redder over its green than khaki is, however dark.
 			else if (across > 0.845f && down > 0.215f && down < 0.64f && most - least >= 0.05f && red < 0.66f &&
-				most > 0.10f)
+				most > 0.10f && red - green < 0.24f * red)
 				of = OF_SHORTS;
 			kind[i] = of;
 			sum[of] += (double)(red * 0.30f + green * 0.59f + blue * 0.11f);

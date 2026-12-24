@@ -427,6 +427,74 @@ meshes. Without the token it is as described above, and both ways are kept worki
   along the eye's own line, as the road the car is given is never quite where the ground is drawn. They
   are objects of the app's own laid over the tiles, which Google's policies allow, and none on the
   street's photographs. `tests/host_test.c` drives a car along a road through them.
+- `src/cams.c`: the public cameras by the road and the water, with no xsdk call in it: each owner's list as
+  its server sends it, every one in its own shape (Queensland's roads and floods, New South Wales's roads
+  and waterways, Hong Kong, London, Finland, British Columbia, Iowa, California's twelve districts), read
+  into one table of 12,000 at the most, each a place, a name and the address of a still, of a stream, or
+  of both; the marks as corners for `plane.vert`, which draws the aircraft too, with `spot.frag`; which
+  marks are near the frame's middle; and the sums that fit a picture into a box. `src/cams_loader.c` has
+  three threads: one fetches the lists, Australia's first; one keeps the picture of the one camera
+  watched, its still asked for again as often as its owner makes a new one, and where the camera has a
+  stream, that (below); the third decodes. `src/cams_draw.c` holds the marks and the picture as a texture,
+  twice over, written to the one no queued frame reads; `src/globe.c` draws the picture with
+  `feed.frag`. `src/main.c` (`cams_frame`): the cross at the frame's middle resting 0.3 s on a mark opens
+  its picture at the bottom right; A holds it, A again fills the frame with it, B goes back a step; the
+  owner is named with the picture, as each asks. Nothing of any camera is kept on disk.
+- **A camera's live video** is HTTP Live Streaming of H.264, where an owner streams openly: Iowa's and
+  California's cameras and New South Wales's waterways', most of the last down at any time. No open list
+  of live video of Australia's roads was found, only of stills, so most of Australia's cameras are stills
+  that their owners make anew every minute or few. `src/hls.c`, with no xsdk call and no library in it,
+  reads the playlists (a stream's variants, then a variant's last few segments) and takes a segment apart,
+  an MPEG transport stream or a fragment of an MP4, into the access units it holds, every length held
+  against what is left of the file. `src/video.c` is FFmpeg's H.264 decoder behind the few calls the app
+  needs (`video_decode`, `video_to_argb`, `video_sum`); `src/video_port.c` gives FFmpeg the `times`
+  that xsdk's C library lacks. In `src/cams_loader.c` the picture's thread follows the stream (the page,
+  the playlists, then each new segment, joining two before the newest, four pieces or 8 MB queued at the
+  most) and the third thread, on hardware thread 3, decodes and shows each picture when the stream's own
+  clock has it due; over three seconds behind it decodes key frames only. The still shows first, and
+  again when a stream has stalled for eight seconds, has ended, is encrypted or is refused. **What it
+  doesn't take:** byte ranges, discontinuities, a changing init file, low-latency parts, sound, anything
+  but H.264. As it starts the app decodes two seconds of an Iowa camera that are built in
+  (`tests/video/iowa_*.mp4`) and checks the pictures' sum against the build machine's
+  (`VIDEO_SAMPLE_SUM`): read that check's line and `video:` and `cams: video from ...` in the log before
+  anything else about video. `tests/video_test.c` runs the same code on GitHub's machine, plain and
+  under the sanitizers, on Iowa's and Caltrans's samples.
+- `src/traffic.c`: the traffic, with no xsdk call in it: cars, vans, trucks and buses on the roads about
+  a place and people beside them, 56 vehicles and 72 people at the most. None of it is anybody's data:
+  the roads are the little map's window of OpenStreetMap's (`src/minimap.h`), and what goes along them is
+  made up, the same each time for a seed. A vehicle keeps to its side of a road's line, the left where
+  the country drives on the left, goes as fast as the road's kind, slows for a corner and for whatever is
+  before it, the driven car too, stops behind it, and is gone at a road's end; people keep a little past
+  a road's edge on either side and turn back at its end; there are more by day and in a town. Its
+  heights come from a callback: over Google's tiles the road of the car's own map or the finest mesh's
+  grid, else the land's. `src/main.c` (`traffic_update`) shows all of it about a driven car and, about
+  the place looked at, from under 600 m; none on the street's photographs.
+- `src/fleet.c`: the vehicles and the walker as the build made them, `fleet.bin` (`src/fleet.h` has the
+  format, "WGF2"), with no xsdk call in it. `tools/fleet.c` makes it on GitHub's machine from the Open
+  Source Robotics Foundation's Gazebo models, a hatchback, an SUV and a coach (CC BY 3.0), and Open
+  Robotics's box truck (CC BY 4.0), which is drawn at two sizes as a van and a truck: each turned to the
+  car's axes at its kind's size, its body, its two front wheels and its rear wheels apart, a vertex five
+  words, its pictures DXT1 with marks beside them, red where a picture is paint (kept grey, to take one
+  of twelve colours), green glass, blue a rear light. **The people are one man,** Open Robotics's "Male
+  visitor" (CC0): a COLLADA mesh of 1,470 polygons on a skeleton of 31 joints with a walk of one stride
+  and no way forward in it. The app has no skeletons, so the tool reads the file (the mesh, the skin's
+  weights, the joints' matrices at 27 moments), works the mesh out at 24 moments of the stride, each
+  standing on its lowest point, with normals of its own, and those 24 poses go into the file, the same
+  triangles for each; it measures the stride by a foot that is flat on the ground, 1.09 m, which the
+  traffic is told for each look at its height (`traffic_set_strides`) so that nobody's feet slide, and
+  a walker goes 0.85 to 1.2 strides a second; and it fails the build
+  if what it read isn't somebody upright who walks along z. The walker's marks are what they wear: red
+  the shirt, green the hair, blue the shorts, found by where in the picture they are and by colour, each
+  kept grey. `fleet_walker_look` gives each of 240 looks a shirt, shorts, hair, a shade of skin and a
+  height, 0.90 to 1.06 of the model's. `src/traffic_draw.c` holds all of it in GPU memory and draws with
+  `src/shaders/fleet.vert` and `fleet.frag`: the shadows' sheets, then each model's bodies and wheels
+  (turned and steered within 90 m), then the people from within 450 m, each as the pose their stride has
+  come to (`fleet_walker_pose`), a pose's vertices set once for all who are at it. `fleet.frag` is told
+  by a constant that it draws somebody: cloth and skin mirror next to nothing and have no lamps. They
+  are overlays of the app's own on Google's tiles, credited on a line apart, which stays when X hides
+  the text. **What it can't do:** over Google's tiles a vehicle or a walker shows only where a fine
+  mesh's height is known; everybody is the same man in other colours, all in long shorts; a pose follows
+  the last with no blend between, 24 to a stride; and nobody waits to cross a road.
 - `src/atlas.c`: the borders and the names, with no xsdk call in it: the file `tools/atlas.c` makes of Natural
   Earth's GeoJSON on GitHub's machine, built into the `.xex` (`src/atlas.h` has its format); each piece of a
   border as a ribbon of four vertices that hold both its ends, which `src/shaders/line.vert` widens across the
@@ -533,9 +601,14 @@ meshes. Without the token it is as described above, and both ways are kept worki
   across, a piece that goes behind the camera cut off and not put away, and every depth a little nearer
   than the ground's. The aircraft it draws through `plane.vert` and `plane.frag`, a made-up sky of 7,000
   (`preview_air_<n>.jpg`), and fails the build unless each picture's middle is where its aircraft has flown
-  on to, its nose the way it goes, and only those the Earth hides are put away. The shaders it takes, `cloud.frag`,
+  on to, its nose the way it goes, and only those the Earth hides are put away. The traffic it draws through
+  `fleet.vert` and `fleet.frag`, a street of the vehicles with people on its footpaths
+  (`preview_traffic_<n>.jpg`), and fails the build unless every vertex of a vehicle, a turned wheel's too, and
+  of a walker at their own height is where its place and axes have it, a red car is red by day and the
+  lamps are lit by night. The shaders it takes, `cloud.frag`,
   `globe.frag`, `atmo.frag`, `over.frag`, `tile.vert`, `city.vert`, `city.frag`, `line.vert`, `line.frag`,
-  `car.vert`, `car.frag`, `street.vert`, `street.frag`, `road.vert`, `plane.vert` and `plane.frag`,
+  `car.vert`, `car.frag`, `street.vert`, `street.frag`, `road.vert`, `plane.vert`, `plane.frag`, `fleet.vert`
+  and `fleet.frag`,
   keep to what GLSL and C++
   both take:
   of swizzles only `.xy`, `.zw`, `.xyz` and `.rgb`, read and never stored to.
@@ -560,6 +633,17 @@ The template's toolchain release holds neither glslang nor an HTTPS library, and
   the Actions cache, made into one file by `tools/car.c`, compiled and run there, beside `atlas.bin`. The
   tool fails the build if what comes out isn't a car. Nothing of the model is in the repository, and its
   pictures of the Khronos logo, which its licence leaves out, are never fetched.
+- **The traffic's vehicles and the walker**, `fleet.bin`: three models of one commit of
+  `github.com/osrf/gazebo_models` (`FLEET_MODELS_SHA`) and two of fuel.gazebosim.org, each file held to its
+  SHA-256 (`tools/fleet.sha256`) and kept in the Actions cache, whose key's last number goes up when a file
+  is added; made into one file by `tools/fleet.c`, compiled and run there, beside `atlas.bin`. Nothing of
+  the models is in the repository.
+- **FFmpeg's H.264 decoder**, for the cameras' video: FFmpeg at the tag and commit in `build.yml`'s `env`,
+  built by `deps/ffmpeg.sh` twice, for the console (`/opt/xsdk/cache/video`, which `CMakeLists.txt` takes
+  as `APP_VIDEO`) and for GitHub's machine, which tests it; the decoder alone, no threads, LGPL 2.1 or
+  later, its licence in `NOTICES.txt`. `FFMPEG_ALTIVEC` is `disable`: FFmpeg's AltiVec code has the
+  instructions that multiply and sum whole numbers, which xsdk's compiler has as ones the console's CPU
+  lacks, so the decoder is plain C until a run has shown the other to work.
 - **The heights of the land the previews show**, a few megabytes of Terrain Tiles fetched from Amazon as the
   app fetches them, and kept in the Actions cache from one build to the next.
 
@@ -705,6 +789,11 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   (Map Tiles, Street View Tiles: 512-pixel tiles of a panorama at six levels), which wants a key of a project
   with billing on, which the user's demo key isn't, and has no mesh to it.
 
+- **Nothing of the cameras' video, the traffic or the people has run on the console yet** as this is
+  written: builds from `1f089d6` to the one that added the people were checked on GitHub's machine and in
+  the previews only. How long the console takes over a picture of video in plain C isn't known (GitHub's
+  machine takes 0.5 ms at 480 by 270 and 1 ms at 720p); `fleet.frag` is the first shader here to read two
+  DXT1 pictures at once; and a walker is 2,900 triangles, 72 of them at the most.
 - **There is no satellite picture of another hour.** nowCOAST keeps its last five hourly mosaics, so
   playing the hours moved the sun and the forecast and never the clouds. NOAA's own OPeNDAP server
   (NOMADS) is retired, and PacIOOS's copy of the GFS has no cloud cover; UCAR's THREDDS has it, by step

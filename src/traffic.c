@@ -61,8 +61,10 @@ static const float APPEAR_OFF_CAR_M = 35.0f;
 // A piece's heights are asked for every so many metres along it, and again after this long.
 static const float HEIGHT_STEP_M = 9.0f;
 static const float HEIGHTS_GOOD_S = 9.0f;
-// A person's stride, both steps of it, metres.
-static const float STRIDE_M = 1.45f;
+// How many strides a second somebody takes, the slowest and how much more the fastest: two steps a stride, so
+// 1.7 to 2.4 steps a second.
+static const float STRIDES_A_SECOND = 0.85f;
+static const float STRIDES_MORE = 0.35f;
 
 static uint32_t rnd(uint32_t *seed)
 {
@@ -165,9 +167,17 @@ void traffic_create(Traffic *traffic, const TrafficModel *models, uint32_t model
 	traffic->model_count = model_count < TRAFFIC_MODELS_MAX ? model_count : TRAFFIC_MODELS_MAX;
 	if (traffic->model_count)
 		memcpy(traffic->models, models, traffic->model_count * sizeof models[0]);
-	traffic->looks = looks ? looks : 1;
+	traffic->looks = looks ? (looks < TRAFFIC_LOOKS_MAX ? looks : TRAFFIC_LOOKS_MAX) : 1;
+	for (uint32_t look = 0; look < TRAFFIC_LOOKS_MAX; look++)
+		traffic->strides[look] = TRAFFIC_STRIDE_M;
 	traffic->seed = seed | 1u;
 	traffic->counted_at = -1e9f;
+}
+
+void traffic_set_strides(Traffic *traffic, const float *metres, uint32_t count)
+{
+	for (uint32_t look = 0; look < count && look < TRAFFIC_LOOKS_MAX; look++)
+		traffic->strides[look] = metres[look] > 0.2f ? metres[look] : TRAFFIC_STRIDE_M;
 }
 
 void traffic_clear(Traffic *traffic)
@@ -738,7 +748,8 @@ static void walker_appear(Traffic *traffic, const TrafficAbout *about)
 		float way[2];
 		path_spot(traffic, &walker->path, walker->at, way);
 		walker->heading = atan2f(way[0], way[1]);
-		walker->speed = 1.05f + 0.6f * rnd_unit(&seed);
+		// As fast as their own stride takes them at a pace of their own.
+		walker->speed = traffic->strides[walker->look] * (STRIDES_A_SECOND + STRIDES_MORE * rnd_unit(&seed));
 		walker->stride = rnd_unit(&seed);
 		walker->seed = seed;
 		traffic->walkers_appeared++;
@@ -1040,7 +1051,7 @@ static void walker_step(Traffic *traffic, uint32_t index, const TrafficAbout *ab
 	float turn = atan2f(way[0], way[1]) - walker->heading;
 	turn -= 2.0f * APP_PI * floorf(turn / (2.0f * APP_PI) + 0.5f);
 	walker->heading += turn * fminf(seconds * 6.0f, 1.0f);
-	walker->stride += went / STRIDE_M;
+	walker->stride += went / traffic->strides[walker->look];
 	walker->stride -= floorf(walker->stride);
 	if (walker->height_known && (frame + index) % WALKER_HEIGHT_EVERY != 0)
 		return;

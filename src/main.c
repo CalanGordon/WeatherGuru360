@@ -2792,6 +2792,14 @@ static void traffic_update(App *app, float seconds, bool checking)
 		TrafficModel models[FLEET_MODELS_MAX];
 		const uint32_t count = fleet_traffic_models(&app->globe.traffic.fleet, models);
 		traffic_create(&app->traffic, models, count, FLEET_WALKER_LOOKS, (uint32_t)shown_time(app));
+		// Each look is of a height of its own, and its stride as long as that makes the walker's.
+		static float strides[FLEET_WALKER_LOOKS];
+		for (uint32_t look = 0; look < FLEET_WALKER_LOOKS; look++) {
+			FleetLook worn;
+			fleet_walker_look(look, &worn);
+			strides[look] = app->globe.traffic.fleet.walker.stride_m * worn.scale;
+		}
+		traffic_set_strides(&app->traffic, strides, FLEET_WALKER_LOOKS);
 		app->traffic_made = true;
 		app->traffic_has_roads = false;
 	}

@@ -23,6 +23,8 @@ enum {
 	TRAFFIC_NODE_EDGES = 6,
 	TRAFFIC_VEHICLES_MAX = 56,
 	TRAFFIC_WALKERS_MAX = 72,
+	// The looks a person can have, at the most.
+	TRAFFIC_LOOKS_MAX = 256,
 	TRAFFIC_MODELS_MAX = 12,
 	TRAFFIC_COLOURS = 12,
 	// A piece's heights along it, of all the pieces that have been asked about.
@@ -37,6 +39,9 @@ enum {
 };
 
 // What a model is, which says where it goes and how it is driven.
+// A stride of the walker the build makes, both steps of it, as its tool measures it (tools/fleet.c), metres.
+#define TRAFFIC_STRIDE_M 1.09f
+
 typedef enum { TRAFFIC_CAR, TRAFFIC_VAN, TRAFFIC_TRUCK, TRAFFIC_BUS, TRAFFIC_CLASSES } TrafficClass;
 
 typedef struct {
@@ -201,6 +206,8 @@ typedef struct {
 	TrafficModel models[TRAFFIC_MODELS_MAX];
 	uint32_t model_count;
 	uint32_t looks;
+	// How far a stride, both steps of it, takes somebody of each look, metres.
+	float strides[TRAFFIC_LOOKS_MAX];
 	uint32_t seed;
 	// Seconds since it was made; how many vehicles and people the roads about the place are good for; and
 	// whether the first of them stand, after which new ones appear only far off.
@@ -231,6 +238,9 @@ void traffic_colour(uint32_t colour, float rgb[3]);
 
 // With the models there are, and how many looks a person can have. Nothing on the roads yet.
 void traffic_create(Traffic *traffic, const TrafficModel *models, uint32_t model_count, uint32_t looks, uint32_t seed);
+// How far a stride takes somebody of each of the first `count` looks, metres, as the model that is drawn for them
+// walks: somebody goes through a stride in that far, or their feet would slide. Until told, TRAFFIC_STRIDE_M.
+void traffic_set_strides(Traffic *traffic, const float *metres, uint32_t count);
 // Takes a window's roads: a graph of them, and everything that was on the old ones moved to its road in these.
 void traffic_roads(Traffic *traffic, const MinimapWindow *window);
 // Takes every vehicle and person off.
