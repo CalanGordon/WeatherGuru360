@@ -17,7 +17,7 @@ permissions:
 
 # One build at a time, the newest: they all publish to the one release.
 concurrency:
-  group: build
+  group: build-${{ github.ref_name }}
   cancel-in-progress: true
 
 env:
@@ -419,6 +419,7 @@ jobs:
           } > out/notes.md
 
       - name: Publish on the release "latest"
+        if: github.ref_name != 'video-libs'
         run: |
           set -euo pipefail
           if gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
