@@ -23,5 +23,8 @@ extern const Asset asset_ca_roots;
 extern const Asset asset_atlas;
 // The car, as the build makes it of Khronos's sample model (src/car.h, tools/car.c).
 extern const Asset asset_car;
+// The traffic's vehicles, as the build makes them of the Open Source Robotics Foundation's models
+// (src/fleet.h, tools/fleet.c).
+extern const Asset asset_fleet;
 
 #endif

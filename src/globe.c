@@ -605,6 +605,7 @@ bool globe_create(Globe *globe, bool with_earth, bool with_street)
 		return false;
 	make_borders(globe);
 	car_draw_create(&globe->car);
+	traffic_draw_create(&globe->traffic);
 	minimap_draw_create(&globe->minimap);
 	leaves_draw_create(&globe->fallen);
 	// Before Google's blocks are taken, which take what memory is left over (earth_draw.c).
@@ -1497,10 +1498,13 @@ void globe_prepare(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 // 200,000 triangles all the same.
 static const float CAR_SHOWN_WITHIN = 0.000125f;
 
-// The car, over the ground and whatever stands on it, which hide what of it is behind them. From further off
-// than it shows as more than a few pixels it isn't drawn.
+// The traffic and the car, over the ground and whatever stands on it, which hide what of them is behind
+// it. From further off than it shows as more than a few pixels the car isn't drawn. The traffic is drawn
+// first, so the car's glass has it behind it; on the street's photographs there is none.
 static void draw_car(Globe *globe, const Camera *camera, Vec3 sun, const GlobeFrame *frame)
 {
+	if (frame->traffic && !globe->street_drawn)
+		traffic_draw(&globe->traffic, frame->traffic, camera, sun);
 	if (!frame->car || !frame->car->placed)
 		return;
 	// The car is as far from the centre as its ground is high.
@@ -1863,6 +1867,7 @@ void globe_destroy(Globe *globe)
 	roads_draw_free(&globe->roads);
 	city_draw_destroy(&globe->city);
 	car_draw_destroy(&globe->car);
+	traffic_draw_destroy(&globe->traffic);
 	minimap_draw_destroy(&globe->minimap);
 	leaves_draw_destroy(&globe->fallen);
 	aircraft_draw_destroy(&globe->aircraft);

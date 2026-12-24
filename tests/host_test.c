@@ -28,6 +28,7 @@
 #include "../src/clouds.h"
 #include "../src/earth.h"
 #include "../src/files.h"
+#include "../src/fleet.h"
 #include "../src/forecast.h"
 #include "../src/guard.h"
 #include "../src/roadbed.h"
@@ -4475,6 +4476,306 @@ static bool car_test_ground(void *context, const double towards[3], float *metre
 	return true;
 }
 
+// The traffic's vehicles (src/fleet.h): the file the build made of the models (tools/fleet.c), and the sums a
+// vehicle is drawn with. The build says where the file is; without it the first check fails saying so.
+static void check_fleet(void)
+{
+	const char *const folder = getenv("APP_ATLAS");
+	char path[512];
+	(void)snprintf(path, sizeof path, "%s/fleet.bin", folder ? folder : ".");
+	size_t size_bytes = 0;
+	uint8_t *const file = read_file(path, &size_bytes);
+	static Fleet fleet;
+	const bool opened = file && fleet_open(&fleet, file, size_bytes);
+	check("fleet: the file the build made of the vehicles' models is read", opened);
+	if (!opened) {
+		free(file);
+		return;
+	}
+	static Fleet cut;
+	check("fleet: a file cut short, one with another name and none at all are refused",
+		!fleet_open(&cut, file, size_bytes - 1) && !fleet_open(&cut, file + 1, size_bytes - 1) &&
+			!fleet_open(&cut, NULL, 0) && !fleet_open(&cut, file, FLEET_HEADER_BYTES));
+
+	// Each model: a vehicle of its kind's size, its vertices within its own box, its wheels where wheels are.
+	uint32_t of_class[TRAFFIC_CLASSES] = { 0 };
+	uint32_t outside = 0;
+	uint32_t odd_normals = 0;
+	uint32_t off_picture = 0;
+	uint32_t triangles = 0;
+	uint32_t headlights = 0;
+	bool sized = true;
+	bool wheels_stand = true;
+	bool parts_follow = true;
+	bool pictures_right = true;
+	uint32_t painted = 0;
+	for (uint32_t m = 0; m < fleet.model_count; m++) {
+		const FleetModel *const model = &fleet.models[m];
+		of_class[model->kind]++;
+		painted += model->painted;
+		static const float least_m[TRAFFIC_CLASSES] = { 3.2f, 4.4f, 5.8f, 9.0f };
+		static const float most_m[TRAFFIC_CLASSES] = { 5.4f, 6.2f, 12.5f, 15.0f };
+		sized = sized && model->length_m >= least_m[model->kind] && model->length_m <= most_m[model->kind] &&
+			model->width_m > 1.4f && model->width_m < 3.2f && model->height_m > 1.2f && model->height_m < 4.2f &&
+			model->reach_m >= model->length_m * 0.5f + 0.8f && model->reach_m >= model->height_m;
+		uint32_t model_heads = 0;
+		for (uint32_t i = 0; i < model->vertex_count; i++) {
+			uint32_t words[FLEET_VERTEX_WORDS];
+			for (uint32_t word = 0; word < FLEET_VERTEX_WORDS; word++)
+				words[word] = fleet_word(&fleet, model->first_vertex + i, word);
+			float place[3];
+			float normal[3];
+			float coords[2];
+			fleet_vertex_place(model, words, place, normal, coords);
+			outside += fabsf(place[0]) > model->width_m * 0.5f + 0.02f || place[1] < -0.02f ||
+				place[1] > model->height_m + 0.02f || fabsf(place[2]) > model->length_m * 0.5f + 0.02f;
+			const float length = sqrtf(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+			odd_normals += !near(length, 1.0f, 0.06f);
+			off_picture += coords[0] < 0.0f || coords[0] > 1.0f || coords[1] < 0.0f || coords[1] > 1.0f;
+			// A headlight is at the vehicle's front, between a bumper's height and a bonnet's.
+			if ((words[3] & 0xFFFFu) != 0) {
+				model_heads++;
+				outside += place[2] < model->length_m * 0.3f || place[1] < 0.3f || place[1] > 1.3f;
+			}
+		}
+		headlights += model_heads > 0;
+		uint32_t next_index = model->parts[FLEET_BODY].first_index;
+		for (uint32_t part = 0; part < FLEET_PARTS; part++) {
+			const FleetPart *const one = &model->parts[part];
+			triangles += one->index_count / 3;
+			// A part's indices follow the one before's, with a triangle of no size between at the most.
+			parts_follow = parts_follow && one->first_index % 2 == 0 &&
+				(one->first_index == next_index || one->first_index == next_index + 3);
+			next_index = one->first_index + one->index_count;
+			const FleetPicture *const picture = &fleet.pictures[one->picture];
+			const FleetPicture *const marks = &fleet.pictures[one->marks];
+			pictures_right = pictures_right && picture->width == picture->height && picture->width >= 256 &&
+				picture->width <= 512 && picture->levels == 3 && marks->width == marks->height && marks->width >= 64 &&
+				picture->word_count == image_dxt1_words(picture->width, picture->height, picture->levels) &&
+				marks->word_count == image_dxt1_words(marks->width, marks->height, marks->levels);
+		}
+		const FleetPart *const front_left = &model->parts[FLEET_WHEEL_FRONT_LEFT];
+		const FleetPart *const front_right = &model->parts[FLEET_WHEEL_FRONT_RIGHT];
+		const FleetPart *const rear = &model->parts[FLEET_WHEELS_REAR];
+		if (front_left->index_count + front_right->index_count + rear->index_count > 0)
+			wheels_stand = wheels_stand && front_left->index_count > 0 && front_right->index_count > 0 &&
+				rear->index_count > 0 && model->wheel_radius > 0.22f && model->wheel_radius < 0.7f &&
+				near(front_left->middle[1], model->wheel_radius, 0.08f) &&
+				near(front_right->middle[1], model->wheel_radius, 0.08f) && near(rear->middle[1], model->wheel_radius, 0.12f) &&
+				front_left->middle[0] * front_right->middle[0] < -0.25f && near(rear->middle[0], 0.0f, 0.001f) &&
+				front_left->middle[2] > 0.6f && rear->middle[2] < -0.6f &&
+				near(front_left->middle[2], front_right->middle[2], 0.05f);
+		printf("fleet: model %u is of kind %u, %.2f m long, %.2f wide and %.2f high, %u vertices, a wheel of %.2f m, "
+			"%u vertices of headlights\n", (unsigned)m, (unsigned)model->kind, (double)model->length_m,
+			(double)model->width_m, (double)model->height_m, (unsigned)model->vertex_count, (double)model->wheel_radius,
+			(unsigned)model_heads);
+	}
+	printf("fleet: %u models of %u triangles and %u vertices, %u pictures; %u vertices outside their model's box, %u "
+		"normals not a unit long, %u picture coordinates off the picture\n", (unsigned)fleet.model_count,
+		(unsigned)triangles, (unsigned)fleet.vertex_count, (unsigned)fleet.picture_count, (unsigned)outside,
+		(unsigned)odd_normals, (unsigned)off_picture);
+	check("fleet: there are cars, a van, a truck and a bus, two of the cars or more, each the size its kind is",
+		of_class[TRAFFIC_CAR] >= 2 && of_class[TRAFFIC_VAN] >= 1 && of_class[TRAFFIC_TRUCK] >= 1 &&
+			of_class[TRAFFIC_BUS] >= 1 && sized);
+	check("fleet: every vertex is within its model's box, its normal a unit long and its picture's place on the "
+		"picture", outside == 0 && odd_normals == 0 && off_picture == 0);
+	check("fleet: a model whose wheels are apart has them on the ground, one front one to either side and ahead of "
+		"the rear ones, which turn about the vehicle's middle line", wheels_stand);
+	check("fleet: a model's parts follow one another, so its wheels can be drawn as one, and each has a picture "
+		"with its halvings and a picture of marks", parts_follow && pictures_right);
+	check("fleet: every model has headlights, and some take the traffic's paints and some keep their own",
+		headlights == fleet.model_count && painted > 0 && painted < fleet.model_count);
+
+	// What the traffic is told of them.
+	TrafficModel told[FLEET_MODELS_MAX];
+	const uint32_t told_count = fleet_traffic_models(&fleet, told);
+	bool told_right = told_count == fleet.model_count;
+	float car_shares = 0.0f;
+	for (uint32_t m = 0; m < told_count; m++) {
+		told_right = told_right && told[m].type == fleet.models[m].kind && told[m].length_m == fleet.models[m].length_m &&
+			told[m].width_m == fleet.models[m].width_m && told[m].painted == fleet.models[m].painted && told[m].share > 0.0f;
+		car_shares += told[m].type == TRAFFIC_CAR ? told[m].share : 0.0f;
+	}
+	check("fleet: the traffic is told each model's kind, size and share, and the cars' shares come to 1",
+		told_right && near(car_shares, 1.0f, 0.001f));
+
+	// The shadow's sheet: past the vehicle's outline all round, dark under it and gone at its edge.
+	const FleetModel *const first = &fleet.models[0];
+	static uint32_t sheet[FLEET_SHADOW_VERTICES][FLEET_VERTEX_WORDS];
+	static uint16_t sheet_indices[FLEET_SHADOW_INDICES];
+	fleet_shadow(first, sheet, sheet_indices);
+	float sheet_low[3] = { 1e9f, 1e9f, 1e9f };
+	float sheet_high[3] = { -1e9f, -1e9f, -1e9f };
+	float edge_dark = 0.0f;
+	float middle_dark = 0.0f;
+	for (uint32_t i = 0; i < FLEET_SHADOW_VERTICES; i++) {
+		float place[3];
+		float normal[3];
+		float coords[2];
+		fleet_vertex_place(first, sheet[i], place, normal, coords);
+		for (int axis = 0; axis < 3; axis++) {
+			sheet_low[axis] = fminf(sheet_low[axis], place[axis]);
+			sheet_high[axis] = fmaxf(sheet_high[axis], place[axis]);
+		}
+		const float dark = (float)(int16_t)(sheet[i][3] >> 16) / 32767.0f;
+		const uint32_t across = i % FLEET_SHADOW_ACROSS;
+		const uint32_t along = i / FLEET_SHADOW_ACROSS;
+		if (across == 0 || along == 0 || across == FLEET_SHADOW_ACROSS - 1 || along == FLEET_SHADOW_ALONG - 1)
+			edge_dark = fmaxf(edge_dark, dark);
+		if (across == FLEET_SHADOW_ACROSS / 2 && along == FLEET_SHADOW_ALONG / 2)
+			middle_dark = dark;
+	}
+	bool sheet_indexed = true;
+	for (uint32_t i = 0; i < FLEET_SHADOW_INDICES; i++)
+		sheet_indexed = sheet_indexed && sheet_indices[i] < FLEET_SHADOW_VERTICES;
+	check("fleet: a vehicle's shadow is a sheet just over the road that reaches past it all round, dark under its "
+		"middle and gone at its edge",
+		sheet_indexed && sheet_low[0] < -first->width_m * 0.5f - 0.4f && sheet_high[0] > first->width_m * 0.5f + 0.4f &&
+			sheet_low[2] < -first->length_m * 0.5f - 0.4f && sheet_high[2] > first->length_m * 0.5f + 0.4f &&
+			sheet_low[1] > 0.0f && sheet_high[1] < 0.2f && edge_dark == 0.0f && middle_dark > 0.4f);
+
+	// A window of roads somewhere on the sphere, and a vehicle in it: the constants its body and a front wheel
+	// are drawn with, against the same worked out here.
+	const double lat = 0.61;
+	const double lon = 2.53;
+	const double radius_m = 6371000.0;
+	const FleetGround ground = {
+		.middle = { cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon) },
+		.east = { cos(lon) / radius_m, 0.0, -sin(lon) / radius_m },
+		.north = { -sin(lat) * sin(lon) / radius_m, cos(lat) / radius_m, -sin(lat) * cos(lon) / radius_m },
+		.radius_m = radius_m,
+	};
+	const double east[3] = { cos(lon), 0.0, -sin(lon) };
+	const double north[3] = { -sin(lat) * sin(lon), cos(lat), -sin(lat) * cos(lon) };
+	double towards[3];
+	fleet_towards(&ground, 120.0f, -80.0f, towards);
+	double off_sphere = -1.0;
+	double moved[2] = { 0.0, 0.0 };
+	for (int axis = 0; axis < 3; axis++) {
+		off_sphere += towards[axis] * towards[axis];
+		moved[0] += (towards[axis] - ground.middle[axis]) * east[axis] * radius_m;
+		moved[1] += (towards[axis] - ground.middle[axis]) * north[axis] * radius_m;
+	}
+	check("fleet: a place of a window is on the sphere, as far east and north of the window's middle as it says",
+		fabs(off_sphere) < 1e-12 && fabs(moved[0] - 120.0) < 0.01 && fabs(moved[1] + 80.0) < 0.01);
+
+	float left[3];
+	float up[3];
+	float ahead[3];
+	const FleetStand north_bound = { .east = 0.0f, .north = 0.0f };
+	fleet_axes(&ground, &north_bound, towards, left, up, ahead);
+	double faces_north = 0.0;
+	double left_west = 0.0;
+	double up_out = 0.0;
+	for (int axis = 0; axis < 3; axis++) {
+		faces_north += (double)ahead[axis] * north[axis];
+		left_west -= (double)left[axis] * east[axis];
+		up_out += (double)up[axis] * ground.middle[axis];
+	}
+	const FleetStand east_bound = { .east = 0.0f, .north = 0.0f, .heading = 1.5707963f, .pitch = 0.1f };
+	fleet_axes(&ground, &east_bound, towards, left, up, ahead);
+	double faces_east = 0.0;
+	double left_north = 0.0;
+	double nose_up = 0.0;
+	for (int axis = 0; axis < 3; axis++) {
+		faces_east += (double)ahead[axis] * east[axis];
+		left_north += (double)left[axis] * north[axis];
+		nose_up += (double)ahead[axis] * ground.middle[axis];
+	}
+	printf("fleet: a vehicle that heads north faces north by %.5f, its left west by %.5f and its up out by %.5f; one "
+		"that heads east, nose up by 0.1, faces east by %.5f, its left north by %.5f, its nose up by %.5f\n", faces_north,
+		left_west, up_out, faces_east, left_north, nose_up);
+	check("fleet: a vehicle's heading is clockwise from north, its left is to its left and its pitch lifts its nose",
+		fabs(faces_north - 1.0) < 1e-5 && fabs(left_west - 1.0) < 1e-5 && fabs(up_out - 1.0) < 1e-5 &&
+			fabs(faces_east - cos(0.1)) < 1e-5 && fabs(left_north - 1.0) < 1e-5 && fabs(nose_up - sin(0.1)) < 1e-5);
+
+	// A model with wheels of its own.
+	const FleetModel *wheeled = NULL;
+	for (uint32_t m = 0; m < fleet.model_count && !wheeled; m++)
+		if (fleet.models[m].parts[FLEET_WHEEL_FRONT_LEFT].index_count > 0)
+			wheeled = &fleet.models[m];
+	if (!wheeled) {
+		check("fleet: a model has wheels of its own", false);
+		free(file);
+		return;
+	}
+	const FleetStand stand = { .east = 37.0f, .north = -12.0f, .height = 41.5f, .heading = 0.7f, .pitch = 0.05f,
+		.steer = 0.3f, .rolled = (float)(0.25 * 2.0 * 3.14159265358979 * (double)wheeled->wheel_radius) };
+	fleet_axes(&ground, &stand, towards, left, up, ahead);
+	const double eye[3] = { towards[0] * 1.00001, towards[1] * 1.00001 + 2e-6, towards[2] * 1.00001 };
+	float constants[FLEET_VERTEX_CONSTANTS];
+	fleet_part_constants(&ground, wheeled, FLEET_BODY, &stand, true, eye, constants);
+	// A place of the body, in metres of the vehicle's axes, where the shader puts it and where it is.
+	const float body_place[3] = { 0.6f, 1.1f, -1.4f };
+	double worst = 0.0;
+	for (int axis = 0; axis < 3; axis++) {
+		const double drawn = (double)constants[axis] + ((double)constants[4 + axis] * body_place[0] +
+			(double)constants[8 + axis] * body_place[1] + (double)constants[12 + axis] * body_place[2]) / wheeled->reach_m;
+		const double is = towards[axis] * (1.0 + (double)stand.height / radius_m) - eye[axis] +
+			((double)left[axis] * body_place[0] + (double)up[axis] * body_place[1] + (double)ahead[axis] * body_place[2]) /
+				radius_m;
+		worst = fmax(worst, fabs(drawn - is) * radius_m);
+	}
+	const double axis_length = sqrt((double)constants[4] * constants[4] + (double)constants[5] * constants[5] +
+		(double)constants[6] * constants[6]) * (double)constants[3];
+	printf("fleet: a place of a vehicle's body is drawn %.4f m from where it is, and an axis by 1 over the reach is "
+		"%.6f long\n", worst, axis_length);
+	check("fleet: a body's constants put a place of it where the vehicle stands, at its height, by its axes, to "
+		"a few millimetres, from a camera some tens of metres off", worst < 0.01 && fabs(axis_length - 1.0) < 1e-4);
+
+	// A front wheel, rolled a quarter turn and steered to the right: its middle stays, its top has gone ahead
+	// and, being steered right, to the right; a far vehicle's wheel is as the model has it.
+	const FleetPart *const wheel = &wheeled->parts[FLEET_WHEEL_FRONT_LEFT];
+	fleet_part_constants(&ground, wheeled, FLEET_WHEEL_FRONT_LEFT, &stand, true, eye, constants);
+	const float radius = wheeled->wheel_radius;
+	const float top[3] = { wheel->middle[0], wheel->middle[1] + radius, wheel->middle[2] };
+	double middle_moved = 0.0;
+	double top_ahead = 0.0;
+	double top_left = 0.0;
+	double top_up = 0.0;
+	for (int axis = 0; axis < 3; axis++) {
+		const double middle_drawn = (double)constants[axis] + ((double)constants[4 + axis] * wheel->middle[0] +
+			(double)constants[8 + axis] * wheel->middle[1] + (double)constants[12 + axis] * wheel->middle[2]) /
+				wheeled->reach_m;
+		const double middle_is = towards[axis] * (1.0 + (double)stand.height / radius_m) - eye[axis] +
+			((double)left[axis] * wheel->middle[0] + (double)up[axis] * wheel->middle[1] +
+				(double)ahead[axis] * wheel->middle[2]) / radius_m;
+		const double top_drawn = (double)constants[axis] + ((double)constants[4 + axis] * top[0] +
+			(double)constants[8 + axis] * top[1] + (double)constants[12 + axis] * top[2]) / wheeled->reach_m;
+		middle_moved = fmax(middle_moved, fabs(middle_drawn - middle_is) * radius_m);
+		const double from_middle = (top_drawn - middle_drawn) * radius_m;
+		top_ahead += from_middle * (double)ahead[axis];
+		top_left += from_middle * (double)left[axis];
+		top_up += from_middle * (double)up[axis];
+	}
+	printf("fleet: a front wheel rolled a quarter turn and steered 0.3 to the right keeps its middle to %.4f m; its "
+		"top is %.3f m ahead of that, %.3f to the left and %.3f up, of a radius of %.3f\n", middle_moved, top_ahead,
+		top_left, top_up, (double)radius);
+	check("fleet: a wheel turns about its own middle: rolled a quarter turn forward its top is ahead, and steered "
+		"to the right, to the right",
+		middle_moved < 0.01 && fabs(top_ahead - (double)radius * cos(0.3)) < 0.01 &&
+			fabs(top_left + (double)radius * sin(0.3)) < 0.01 && fabs(top_up) < 0.01);
+	fleet_part_constants(&ground, wheeled, FLEET_WHEEL_FRONT_LEFT, &stand, false, eye, constants);
+	float body_constants[FLEET_VERTEX_CONSTANTS];
+	fleet_part_constants(&ground, wheeled, FLEET_BODY, &stand, false, eye, body_constants);
+	check("fleet: a wheel that isn't turned is drawn with the body's constants, so all the wheels go in one draw",
+		memcmp(constants, body_constants, sizeof constants) == 0);
+
+	// What a vehicle is lit with: the car's light, and its own paint, how much of it shows, and its brake.
+	const float sun[3] = { (float)ground.middle[0], (float)ground.middle[1], (float)ground.middle[2] };
+	const float paint[3] = { 0.21f, 0.43f, 0.65f };
+	float lit[FLEET_PIXEL_CONSTANTS];
+	float braking[FLEET_PIXEL_CONSTANTS];
+	float shadow[FLEET_PIXEL_CONSTANTS];
+	fleet_pixel_constants(ground.middle, sun, paint, 0.75f, false, false, lit);
+	fleet_pixel_constants(ground.middle, sun, paint, 0.75f, true, false, braking);
+	fleet_pixel_constants(ground.middle, sun, paint, 0.75f, false, true, shadow);
+	check("fleet: a vehicle's light has its paint and how much of it shows, and its brake and its shadow each "
+		"change it", lit[24] == paint[0] && lit[25] == paint[1] && lit[26] == paint[2] && lit[27] == 0.75f &&
+			memcmp(lit, braking, sizeof lit) != 0 && memcmp(lit, shadow, sizeof lit) != 0);
+	free(file);
+}
+
 // The car (src/car.h): the model the build made of Khronos's (tools/car.c), and its driving. The build says
 // where the file is; without that there is nothing to check and the check fails saying so.
 static void check_car(void)
@@ -6792,6 +7093,7 @@ int main(void)
 	check_aircraft();
 	check_cams();
 	check_traffic();
+	check_fleet();
 	app_log_checks();
 	return failed ? 1 : 0;
 }

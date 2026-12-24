@@ -40,6 +40,10 @@ env:
   # The car the app has built in, which tools/car.c makes of Khronos's sample model "Car Concept": one commit
   # of github.com/KhronosGroup/glTF-Sample-Assets.
   CAR_MODEL_SHA: 7d4ba189827916452eeadc82d4b712dbc6280a6f
+  # The traffic's vehicles, which tools/fleet.c makes of models the Open Source Robotics Foundation made for
+  # its simulator Gazebo: one commit of github.com/osrf/gazebo_models, and one version of a model at
+  # fuel.gazebosim.org, each file held to its SHA-256.
+  FLEET_MODELS_SHA: 8163eb4b5e7e21985c6591d1c0bfb56468c0093f
 
 jobs:
   build:
@@ -253,6 +257,47 @@ jobs:
           "$RUNNER_TEMP/car" "$RUNNER_TEMP/car-model" "$XSDK_HOME/cache/atlas/car.bin"
           echo "car.bin: $(stat -c %s "$XSDK_HOME/cache/atlas/car.bin") bytes"
 
+      - name: Look for the traffic's models in the cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/fleet-models
+          key: fleet-models-${{ env.FLEET_MODELS_SHA }}-1
+
+      - name: Make the traffic's vehicles
+        run: |
+          # A hatchback, an SUV and a coach (Open Source Robotics Foundation, github.com/osrf/gazebo_models, CC BY
+          # 3.0, Copyright 2012 Nathan Koenig) and a box truck (Open Robotics, "TruckBox", CC BY 4.0, from
+          # fuel.gazebosim.org): each a mesh and its pictures, kept in the cache from a build to the next and held
+          # to its SHA-256 (tools/fleet.sha256), made into the one file the app has built in (tools/fleet.c,
+          # src/fleet.h).
+          set -euo pipefail
+          gazebo="https://raw.githubusercontent.com/osrf/gazebo_models/$FLEET_MODELS_SHA"
+          fuel="https://fuel.gazebosim.org/1.0/OpenRobotics/models/TruckBox/2/files/meshes"
+          mkdir -p "$RUNNER_TEMP/fleet-models" "$XSDK_HOME/cache/atlas"
+          while read -r name from; do
+            file="$RUNNER_TEMP/fleet-models/$name"
+            if [ ! -s "$file" ]; then
+              curl -sSfL --retry 3 --max-time 300 -o "$file.part" "$from"
+              mv "$file.part" "$file"
+            fi
+          done <<LIST
+          hatchback.obj $gazebo/hatchback/meshes/hatchback.obj
+          hatchback.png $gazebo/hatchback/materials/textures/hatchback.png
+          wheels3.png $gazebo/hatchback/materials/textures/wheels3.png
+          suv.obj $gazebo/suv/meshes/suv.obj
+          suv.png $gazebo/suv/materials/textures/suv.png
+          wheels_01.png $gazebo/suv/materials/textures/wheels_01.png
+          bus.obj $gazebo/bus/meshes/bus.obj
+          bus.png $gazebo/bus/materials/textures/bus.png
+          truck.obj $fuel/truck.obj
+          truck.png $fuel/TruckBox_Diffuse.png
+          LIST
+          (cd "$RUNNER_TEMP/fleet-models" && sha256sum -c --quiet "$GITHUB_WORKSPACE/tools/fleet.sha256")
+          cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tools/fleet.c src/image.c src/app_log.c \
+            "$RUNNER_TEMP/car_stb.o" -lm -pthread -o "$RUNNER_TEMP/fleet"
+          "$RUNNER_TEMP/fleet" "$RUNNER_TEMP/fleet-models" "$XSDK_HOME/cache/atlas/fleet.bin"
+          echo "fleet.bin: $(stat -c %s "$XSDK_HOME/cache/atlas/fleet.bin") bytes"
+
       - name: Test what runs anywhere
         env:
           APP_ATLAS: /opt/xsdk/cache/atlas
@@ -262,7 +307,7 @@ jobs:
           set -euo pipefail
           cc -std=gnu17 -O2 -w -Ithird_party/stb -c src/stb_impl.c -o "$RUNNER_TEMP/stb_impl.o"
           cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tests/host_test.c src/app_log.c \
-            src/aircraft.c src/cams.c src/traffic.c \
+            src/aircraft.c src/cams.c src/fleet.c src/traffic.c \
             src/atlas.c src/camera.c src/car.c src/city.c src/cloudcast.c src/clouds.c src/earth.c src/files.c \
             src/forecast.c \
             src/guard.c src/gzip.c src/image.c src/json.c src/leaves.c src/mesh.c src/minimap.c src/roadbed.c \

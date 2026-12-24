@@ -81,6 +81,9 @@ enum {
 	// many pieces have their ribbons written a frame, and how often the nearest photograph to the car is looked
 	// for, in frames.
 	LINES_NEAR_MAX = 48,
+	// The meshes of Google's near a place the traffic asks the height of, and the looks a person can have.
+	TRAFFIC_NEAR_MAX = 48,
+	TRAFFIC_LOOKS = 4,
 	LINES_PIECES_A_FRAME = 320,
 	HINT_EVERY_FRAMES = 12,
 	EARTH_RADIUS_KM = 6371,
@@ -181,6 +184,20 @@ static const float MAP_SIDE_PX = 216.0f;
 static const float MAP_HALF_M = 150.0f;
 static const float MAP_STREET_REACH_M = 30.0f;
 static const float MAP_CHECK_AFTER_S = 20.0f;
+// The traffic shows about a driven car, and about the place looked at while the camera is within this of the
+// land under it, in Earth radii, more of it the lower: from higher a car is a few pixels. It is within so
+// many metres of that place, which a window of roads reaches.
+static const float TRAFFIC_UNDER = 600.0f / 6371000.0f;
+static const float TRAFFIC_FADE = 0.35f;
+static const float TRAFFIC_REACH_M = 210.0f;
+// A metre east and a metre north on the sphere are worked out from places this far from a window's middle.
+static const float TRAFFIC_AXIS_M = 100.0f;
+// On Google's meshes a road's height is a mesh's whose grid has cells this wide at the most, metres; the
+// meshes near a place are those that reach within so far of it, and are found again for one this far off.
+static const double TRAFFIC_CELL_M = 3.5;
+static const double TRAFFIC_NEAR_REACH_M = 60.0;
+static const float TRAFFIC_NEAR_MOVE_M = 40.0f;
+static const float TRAFFIC_CHECK_AFTER_S = 20.0f;
 enum { MINIMAP_NO_STREET = 0xFF };
 static const float NAMES_CLEAR_RIGHT = 620.0f;
 static const float NAMES_CLEAR_LOGOS = 300.0f;
@@ -374,6 +391,23 @@ typedef struct {
 	MinimapNear fallen_near;
 	bool fallen_shown;
 	uint32_t fallen_most;
+	// The traffic on the roads of the little map's window (traffic.h): whether it has been made of the fleet's
+	// models, whether a frame shows it, the window its roads are of, what the frame is told of it, and the
+	// meshes of Google's near the place it last asked the height of.
+	Traffic traffic;
+	TrafficFrame traffic_frame;
+	bool traffic_made;
+	bool traffic_on;
+	bool traffic_has_roads;
+	uint32_t traffic_roads_number;
+	uint16_t traffic_near[TRAFFIC_NEAR_MAX];
+	uint32_t traffic_near_count;
+	float traffic_near_at[2];
+	bool traffic_near_known;
+	float traffic_seconds;
+	bool traffic_checked;
+	uint32_t traffic_vehicles_most;
+	uint32_t traffic_walkers_most;
 	MinimapWindow map_window;
 	uint32_t map_number;
 	bool map_shown;
@@ -2650,20 +2684,186 @@ static void fallen_update(App *app, float seconds, bool checking)
 	app->fallen_most = app->fallen.flying > app->fallen_most ? app->fallen.flying : app->fallen_most;
 }
 
+// The traffic (traffic.h): how much of it shows. All of it about a driven car; about the place looked at
+// from low down, more the lower; none on the street's photographs, which have their own, nor while the first
+// frames are checked.
+static float traffic_amount(const App *app, bool checking)
+{
+	if (!app->globe.traffic.ready || checking || app->street_view)
+		return 0.0f;
+	if (app->driving && app->car.placed)
+		return 1.0f;
+	return fminf(fmaxf((TRAFFIC_UNDER - app->camera.clear) / (TRAFFIC_UNDER * TRAFFIC_FADE), 0.0f), 1.0f);
+}
+
+// A place of the window of roads on the sphere that is drawn: a unit vector.
+static void window_towards(const App *app, float east, float north, double towards[3])
+{
+	double lat = 0.0;
+	double lon = 0.0;
+	minimap_unplace(&app->map_window, east, north, &lat, &lon);
+	if (app->earth_view)
+		lat = earth_sphere_latitude(lat);
+	towards[0] = cos(lat) * sin(lon);
+	towards[1] = sin(lat);
+	towards[2] = cos(lat) * cos(lon);
+}
+
+// How high the road is at a place of the window, for the traffic. On Google's meshes the road of the map
+// about a driven car where that reaches, as the car is on it; else the skin of a mesh fine enough to tell a
+// street from the houses beside it, of which the traffic takes the least about a place and takes off what is
+// narrow, a parked car or a lamp post; and nothing where no such mesh is held yet, where a vehicle then
+// doesn't show. On the app's own ground, the land's heights.
+static bool traffic_ground(void *context, float east, float north, float *metres)
+{
+	App *const app = context;
+	if (!app->earth_view) {
+		double lat = 0.0;
+		double lon = 0.0;
+		minimap_unplace(&app->map_window, east, north, &lat, &lon);
+		*metres = terrain_loader_height(lat, lon);
+		return true;
+	}
+	double towards[3];
+	fleet_towards(&app->traffic_frame.ground, east, north, towards);
+	if (app->driving && roadbed_road(&app->roadbed, towards, metres))
+		return true;
+	// The meshes near the place, found again when a place far from the last is asked about: a piece of road
+	// is asked about from one end to the other.
+	const EarthDraw *const earth = &app->globe.earth;
+	const float moved[2] = { east - app->traffic_near_at[0], north - app->traffic_near_at[1] };
+	const float moved_squared = moved[0] * moved[0] + moved[1] * moved[1];
+	if (!app->traffic_near_known || moved_squared > TRAFFIC_NEAR_MOVE_M * TRAFFIC_NEAR_MOVE_M) {
+		app->traffic_near_count = earth_draw_near(earth, towards, (float)(TRAFFIC_NEAR_REACH_M / EARTH_RADIUS_M),
+			app->traffic_near, TRAFFIC_NEAR_MAX);
+		app->traffic_near_at[0] = east;
+		app->traffic_near_at[1] = north;
+		app->traffic_near_known = true;
+	}
+	// The finest are first, and a grid of cells wider than a lane has the roofs beside a street in its
+	// street's cells.
+	for (uint32_t i = 0; i < app->traffic_near_count; i++) {
+		const EarthHeld *const held = &earth->held[app->traffic_near[i]];
+		if (held->node == EARTH_NONE || held->dying || !held->grid)
+			continue;
+		if (held->grid->cells_per[0] < (float)(EARTH_RADIUS_M / TRAFFIC_CELL_M))
+			break;
+		float height = 0.0f;
+		if (earth_grid_height(held->grid, towards, &height)) {
+			*metres = height * (float)EARTH_RADIUS_M;
+			return true;
+		}
+	}
+	return false;
+}
+
+// The traffic through a frame's time: its roads are the little map's window, which map_update keeps about the
+// car or the place looked at; its vehicles and people go on, and the frame is told where the window lies on
+// the sphere drawn.
+static void traffic_update(App *app, float seconds, bool checking)
+{
+	const float amount = traffic_amount(app, checking);
+	const MinimapWindow *const window = &app->map_window;
+	app->traffic_on = amount > 0.0f && window->known;
+	if (!app->traffic_on) {
+		if (app->traffic_made && traffic_vehicles(&app->traffic) + traffic_walkers(&app->traffic) > 0)
+			traffic_clear(&app->traffic);
+		return;
+	}
+	if (!app->traffic_made) {
+		TrafficModel models[FLEET_MODELS_MAX];
+		const uint32_t count = fleet_traffic_models(&app->globe.traffic.fleet, models);
+		traffic_create(&app->traffic, models, count, TRAFFIC_LOOKS, (uint32_t)shown_time(app));
+		app->traffic_made = true;
+		app->traffic_has_roads = false;
+	}
+	if (!app->traffic_has_roads || app->traffic_roads_number != app->map_number) {
+		traffic_roads(&app->traffic, window);
+		app->traffic_has_roads = true;
+		app->traffic_roads_number = app->map_number;
+	}
+	// Where the window's middle is on the sphere, and what a metre east and a metre north of it are there:
+	// by the places a hundred metres off, so the traffic's roads are where everything else has them.
+	FleetGround *const ground = &app->traffic_frame.ground;
+	double east[3];
+	double north[3];
+	window_towards(app, 0.0f, 0.0f, ground->middle);
+	window_towards(app, TRAFFIC_AXIS_M, 0.0f, east);
+	window_towards(app, 0.0f, TRAFFIC_AXIS_M, north);
+	for (uint32_t axis = 0; axis < 3; axis++) {
+		ground->east[axis] = (east[axis] - ground->middle[axis]) / (double)TRAFFIC_AXIS_M;
+		ground->north[axis] = (north[axis] - ground->middle[axis]) / (double)TRAFFIC_AXIS_M;
+	}
+	ground->radius_m = sphere_radius_m(app);
+
+	const bool driven = app->driving && app->car.placed;
+	double lat = map_latitude(app);
+	double lon = app->camera.lon;
+	TrafficAbout about = { .reach_m = TRAFFIC_REACH_M };
+	if (app->car.placed) {
+		double car_lat = 0.0;
+		double car_lon = 0.0;
+		car_on_map(app, &car_lat, &car_lon);
+		about.car = true;
+		minimap_place(window, car_lat, car_lon, &about.car_at[0], &about.car_at[1]);
+		about.car_heading = app->car.heading;
+		about.car_speed = app->driving ? app->car.speed : 0.0f;
+		if (driven) {
+			lat = car_lat;
+			lon = car_lon;
+		}
+	}
+	minimap_place(window, lat, lon, &about.at[0], &about.at[1]);
+	const time_t utc = shown_time(app);
+	about.busy = traffic_hour_share((double)(utc % 86400), lon);
+	// The meshes held are others after every frame's choosing, so those near a place are found afresh.
+	app->traffic_near_known = false;
+	traffic_step(&app->traffic, &about, seconds, traffic_ground, app);
+	app->traffic_frame.traffic = &app->traffic;
+	app->traffic_frame.shown = amount;
+
+	const uint32_t vehicles = traffic_vehicles(&app->traffic);
+	const uint32_t walkers = traffic_walkers(&app->traffic);
+	app->traffic_vehicles_most = vehicles > app->traffic_vehicles_most ? vehicles : app->traffic_vehicles_most;
+	app->traffic_walkers_most = walkers > app->traffic_walkers_most ? walkers : app->traffic_walkers_most;
+	app->traffic_seconds += seconds;
+	if (!app->traffic_checked && app->traffic_seconds > TRAFFIC_CHECK_AFTER_S) {
+		app->traffic_checked = true;
+		uint32_t standing = 0;
+		for (uint32_t i = 0; i < TRAFFIC_VEHICLES_MAX; i++)
+			standing += app->traffic.vehicles[i].alive && app->traffic.vehicles[i].height_known;
+		app_log("traffic: %.0f s of it in, %u vehicles and %u people on %u pieces of road, %u of the vehicles on "
+			"ground whose height is known; %u and %u at the most; the place is %.2f built up and the hour's share "
+			"is %.2f; they drive on the %s; %u vehicles were drawn a frame at the most, in %u frames",
+			(double)app->traffic_seconds, (unsigned)vehicles, (unsigned)walkers, (unsigned)app->traffic.edge_count,
+			(unsigned)standing, (unsigned)app->traffic_vehicles_most, (unsigned)app->traffic_walkers_most,
+			(double)app->traffic.built, (double)about.busy, app->traffic.left ? "left" : "right",
+			(unsigned)app->globe.traffic.vehicles_most, (unsigned)app->globe.traffic.frames_drawn);
+		app_check("traffic: vehicles are on the roads about the place (a place with no road, or at night far from "
+			"a town, has none)", app->traffic_vehicles_most > 0);
+		app_check("traffic: vehicles were drawn where the road's height is known (none where no fine mesh is held)",
+			app->globe.traffic.vehicles_most > 0);
+	}
+}
+
 // The little map while the car is driven (minimap.h): asks for the roads about the car, takes a new window of
 // them when one has been made, and works out where the map is in the frame, which road the car is on and
 // which names are written on the map.
 static void map_update(App *app, float seconds, bool checking)
 {
-	const bool wanted = app->driving && app->car.placed && !checking;
-	double lat = 0.0;
-	double lon = 0.0;
-	if (wanted)
+	// The window is the traffic's roads too, about the place looked at where no car is driven.
+	const bool driven = app->driving && app->car.placed && !checking;
+	const bool wanted = driven || traffic_amount(app, checking) > 0.0f;
+	double lat = map_latitude(app);
+	double lon = app->camera.lon;
+	if (driven)
 		car_on_map(app, &lat, &lon);
 	map_loader_want(wanted, lat, lon);
-	app->map_shown = wanted;
-	if (!wanted) {
+	app->map_shown = driven;
+	if (!driven) {
 		app->map_label_count = 0;
+		if (wanted && map_loader_window(&app->map_window, &app->map_number))
+			globe_take_map(&app->globe, &app->map_window);
 		return;
 	}
 	// A new window has its own middle and its own list of names: a name written stays with its road.
@@ -3508,6 +3708,7 @@ static void run(App *app)
 		lines_frame(app, checking);
 		map_update(app, seconds, checking);
 		fallen_update(app, seconds, checking);
+		traffic_update(app, seconds, checking);
 		if (!checking)
 			tell_guard(app);
 		const time_t utc = shown_time(app);
@@ -3534,6 +3735,7 @@ static void run(App *app)
 			.roads = app->lines_shown,
 			.car = app->car.placed && !checking ? &app->car : NULL,
 			.leaves = app->fallen_shown ? &app->fallen : NULL,
+			.traffic = app->traffic_on ? &app->traffic_frame : NULL,
 			.road_map = app->car.placed && !app->street_view && !checking && app->map_window.known ?
 				&app->map_window : NULL,
 			.road_map_number = app->map_number,

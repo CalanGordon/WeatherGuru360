@@ -24,6 +24,7 @@
 #include "minimap_draw.h"
 #include "terrain.h"
 #include "tiles.h"
+#include "traffic_draw.h"
 #include "weather.h"
 #include "xsdk/gpu.h"
 
@@ -188,6 +189,8 @@ typedef struct {
 	EarthDraw earth;
 	// The car, which the app places and drives (src/car.h): its model on the GPU.
 	CarDraw car;
+	// The traffic on the roads (traffic_draw.h): the vehicles' models and their pictures on the GPU.
+	TrafficDraw traffic;
 	// The street's photographs (street_draw.h), which the app makes room for if it has a token for them, and
 	// whether this frame draws them in place of the ground.
 	StreetDraw street;
@@ -256,6 +259,8 @@ typedef struct {
 	float timeline_marks[4];
 	// The car to draw where it stands, or NULL for none.
 	const Car *car;
+	// The traffic to draw, or NULL for none: on the street's photographs there is none either way.
+	const TrafficFrame *traffic;
 	// The leaves that lie on the road about the car, or NULL for none (leaves.h).
 	const Leaves *leaves;
 	// The roads about the car, or NULL for none, and the window's number: Google's meshes near the car are

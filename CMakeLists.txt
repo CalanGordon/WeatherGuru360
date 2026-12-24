@@ -20,13 +20,18 @@ if(NOT APP_DEPS_LIBRARIES)
 endif()
 
 # The workflow's "borders and names" step makes atlas.bin of Natural Earth's files (tools/atlas.c, src/atlas.h),
-# and its "car" step car.bin of Khronos's sample model (tools/car.c, src/car.h), in the same folder.
+# its "car" step car.bin of Khronos's sample model (tools/car.c, src/car.h), and its "traffic's vehicles"
+# step fleet.bin of the Open Source Robotics Foundation's models (tools/fleet.c, src/fleet.h), in the same
+# folder.
 set(APP_ATLAS "" CACHE PATH "The folder of atlas.bin, the borders and the names, and of car.bin, the car")
 if(NOT EXISTS "${APP_ATLAS}/atlas.bin")
 	message(FATAL_ERROR "APP_ATLAS (\"${APP_ATLAS}\") must hold atlas.bin, which tools/atlas.c makes")
 endif()
 if(NOT EXISTS "${APP_ATLAS}/car.bin")
 	message(FATAL_ERROR "APP_ATLAS (\"${APP_ATLAS}\") must hold car.bin, which tools/car.c makes")
+endif()
+if(NOT EXISTS "${APP_ATLAS}/fleet.bin")
+	message(FATAL_ERROR "APP_ATLAS (\"${APP_ATLAS}\") must hold fleet.bin, which tools/fleet.c makes")
 endif()
 
 add_executable(app
@@ -51,6 +56,7 @@ add_executable(app
 	src/earth_draw.c
 	src/earth_loader.c
 	src/files.c
+	src/fleet.c
 	src/forecast.c
 	src/globe.c
 	src/guard.c
@@ -82,6 +88,7 @@ add_executable(app
 	src/tile_loader.c
 	src/tiles.c
 	src/traffic.c
+	src/traffic_draw.c
 	src/weather.c
 )
 set_target_properties(app PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
@@ -97,11 +104,12 @@ target_link_libraries(app PRIVATE ${APP_DEPS_LIBRARIES})
 
 # stb's code isn't this app's, and warns under -Wall -Wextra; the last option wins.
 set_source_files_properties(src/stb_impl.c PROPERTIES COMPILE_OPTIONS "-w")
-# The maps, the certificate roots, the atlas and the car are built into the .xex with #embed (src/assets.c).
+# The maps, the certificate roots, the atlas, the car and the traffic's vehicles are built into the .xex with
+# #embed (src/assets.c).
 set_source_files_properties(src/assets.c PROPERTIES
 	COMPILE_OPTIONS "--embed-dir=${APP_DEPS}/share;--embed-dir=${APP_ATLAS}"
 	OBJECT_DEPENDS
-		"${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_day.jpg;${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_night.jpg;${APP_DEPS}/share/cacert.pem;${APP_ATLAS}/atlas.bin;${APP_ATLAS}/car.bin")
+		"${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_day.jpg;${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_night.jpg;${APP_DEPS}/share/cacert.pem;${APP_ATLAS}/atlas.bin;${APP_ATLAS}/car.bin;${APP_ATLAS}/fleet.bin")
 
 # GLSL goes through glslang and xost's compiler into app_shaders.h (src/globe.c). The workflow builds glslang, which
 # the toolchain release doesn't hold, and puts it where xsdk looks for it.
@@ -126,6 +134,8 @@ xsdk_add_shaders(app
 	src/shaders/earth.vert
 	src/shaders/earth_road.vert
 	src/shaders/feed.frag
+	src/shaders/fleet.frag
+	src/shaders/fleet.vert
 	src/shaders/globe.frag
 	src/shaders/leaf.frag
 	src/shaders/leaf.vert
