@@ -211,6 +211,15 @@ static const double CLOUDS_SEEN_SECONDS = 1.5 * 3600.0;
 // The timeline's bar, in pixels: its width at the most, a whole number of pixels to each of its hours, and
 // its height.
 enum { TIMELINE_WIDTH_MOST = 480, TIMELINE_HEIGHT = 18 };
+// The globe's map of the forecast model's clouds is made again once the moment shown is this far, in seconds,
+// from the one the map is of, and no sooner than this many frames after the last: with the clock run at three
+// hours a second that is a dozen maps a second, a few milliseconds each.
+static const double CAST_AGAIN_SECONDS = 900.0;
+enum { CAST_FRAMES_APART = 4, CAST_LOGGED_EVERY = 240 };
+// The model's clouds are checked, and a picture of them taken, once they have shown this long; and a map of
+// them has cloud over this share of the sky at the least and the most, in hundredths.
+static const float CAST_CHECKED_SECONDS = 1.5f;
+enum { CAST_CLOUDY_LEAST = 20, CAST_CLOUDY_MOST = 97, CAST_CLOUDY_OVER = 8 };
 // A picture of the timeline is taken once the clock has run this long.
 static const float SHOT_AFTER_PLAY_SECONDS = 2.5f;
 // A field of the forecast fades in and out over this long, and so do the clouds when B turns them off and on.
@@ -428,6 +437,23 @@ typedef struct {
 	bool clouds_model;
 	float clouds_source_amount;
 	bool clouds_model_held;
+	// The forecast model's clouds (cloudcast.h): the maps as they arrived; what wraps one onto a cube, the cube,
+	// and whether there is room for those; whether the globe has a map of them, the moment it is of and the
+	// frame it was made in; how many were made and how long they took; and how long the model's clouds have
+	// shown, with whether they have been checked and their picture taken.
+	Cloudcast cast;
+	CloudcastWrap cast_wrap;
+	CloudcastCube cast_cube;
+	bool cast_room;
+	bool cast_made;
+	double cast_moment;
+	uint32_t cast_frame;
+	uint32_t cast_count;
+	double cast_seconds;
+	double cast_slowest;
+	float cast_shown_seconds;
+	bool cast_checked;
+	bool shot_cast;
 	// Every field of the forecast has been on the globe as textures.
 	bool forecast_whole;
 	// Of the ground's tiles: the frames in which every patch showed its own tile, the finest level shown, and the
@@ -1485,6 +1511,60 @@ static void follow_clouds(App *app, float seconds)
 	}
 }
 
+// Each frame, of the forecast model's clouds: takes newer ones from the forecast's thread, and while they are
+// wanted keeps the globe's map of them to the moment shown.
+static void follow_cast(App *app, time_t utc, uint32_t frame, float seconds)
+{
+	Cloudcast arrived;
+	if (weather_take_clouds(&arrived)) {
+		cloudcast_free(&app->cast);
+		app->cast = arrived;
+		app->cast_made = false;
+		app_log("app: the forecast model's clouds are held, %u steps from %.0f", (unsigned)app->cast.steps,
+			app->cast.times[0]);
+	}
+	const double moment = (double)utc;
+	const bool held = app->cast_room && cloudcast_holds(&app->cast, moment);
+	const bool wanted = clouds_want_model(app) || app->clouds_model;
+	const bool stale = !app->cast_made || (fabs(moment - app->cast_moment) >= CAST_AGAIN_SECONDS &&
+		frame - app->cast_frame >= CAST_FRAMES_APART);
+	if (held && wanted && stale) {
+		const double start = seconds_now();
+		if (cloudcast_cube_fill(&app->cast, &app->cast_wrap, moment, &app->cast_cube)) {
+			globe_set_cast(&app->globe, &app->cast_cube);
+			const double took = seconds_now() - start;
+			app->cast_made = true;
+			app->cast_moment = moment;
+			app->cast_frame = frame;
+			app->cast_seconds += took;
+			app->cast_slowest = fmax(app->cast_slowest, took);
+			if (++app->cast_count % CAST_LOGGED_EVERY == 1)
+				app_log("app: the forecast model's clouds have been mapped for the moment shown %u times, in %.1f ms "
+					"each on average and %.1f at the most", (unsigned)app->cast_count,
+					app->cast_seconds / app->cast_count * 1000.0, app->cast_slowest * 1000.0);
+		}
+	}
+	// They are there to show once the globe's map of them is of about the moment.
+	app->clouds_model_held = held && app->cast_made && fabs(moment - app->cast_moment) < FORECAST_STEP_SECONDS;
+	if (app->clouds_model && app->clouds_model_held && app->clouds_on && app->clouds_source_amount >= 1.0f)
+		app->cast_shown_seconds += seconds;
+	if (app->cast_checked || app->cast_shown_seconds < CAST_CHECKED_SECONDS)
+		return;
+	app->cast_checked = true;
+	// A map read the wrong way round, or of another thing than clouds, has cloud nowhere or everywhere.
+	const uint8_t clear = cloudcast_value(0.0f, 0.0f, 0.0f);
+	const uint32_t texels = CLOUDCAST_FACES * CLOUDCAST_FACE_SIZE * CLOUDCAST_FACE_SIZE;
+	uint32_t cloudy = 0;
+	for (uint32_t texel = 0; texel < texels; texel++)
+		cloudy += app->cast_cube.levels[0][texel] > clear + CAST_CLOUDY_OVER;
+	const uint32_t share = cloudy * 100 / texels;
+	app_log("app: the forecast model's clouds show, %+.1f h from now: cloud over %u%% of the sky, their map made "
+		"%u times so far, in %.1f ms each on average", app->clock_offset / 3600.0, (unsigned)share,
+		(unsigned)app->cast_count, app->cast_seconds / app->cast_count * 1000.0);
+	app_check("clouds: the forecast model's clouds show for an hour the satellites have no picture of",
+		app->globe.has_cast && share >= CAST_CLOUDY_LEAST && share <= CAST_CLOUDY_MOST);
+}
+
 static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float seconds)
 {
 	const uint16_t pressed = buttons & (uint16_t)~app->buttons_before;
@@ -1583,7 +1663,7 @@ static void timeline_frame(const App *app, GlobeFrame *frame)
 	frame->timeline_marks[0] = timeline_along(0.0);
 	frame->timeline_marks[1] = timeline_along(app->clock_offset);
 	frame->timeline_marks[2] = timeline_along(CLOUDS_SEEN_SECONDS) - timeline_along(0.0);
-	frame->timeline_marks[3] = app->clouds_model_held ? 1.0f : 0.0f;
+	frame->timeline_marks[3] = app->cast_room && app->cast.values ? 1.0f : 0.0f;
 }
 
 // The words about the timeline's bar: the hours under its longer marks, over the moment's line how far from
@@ -1619,7 +1699,8 @@ static void draw_timeline_text(const App *app)
 		whose = "Clouds: off";
 	else if (clouds_want_model(app))
 		whose = app->clouds_model_held ? "Clouds: the forecast model's (NOAA GFS, from UCAR Unidata)"
-			: "No clouds for this hour: the satellites' picture is of now";
+			: app->cast.values ? "No clouds for this hour"
+			: "No clouds for this hour yet: the forecast model's haven't arrived";
 	xsdk_text_measure(whose, 1, &text_width, &text_height);
 	xsdk_text_draw((int32_t)(place[0] + place[2] / 2.0f) - (int32_t)text_width / 2, under + line, 1, DIM_ARGB, whose);
 }
@@ -2620,6 +2701,7 @@ static void run(App *app)
 		if (!checking)
 			tell_guard(app);
 		const time_t utc = shown_time(app);
+		follow_cast(app, utc, frame, seconds);
 		GlobeFrame globe_frame = {
 			.utc = utc,
 			.plain = checking,
@@ -2637,6 +2719,7 @@ static void run(App *app)
 			.field = checking ? -1 : app->field_drawn,
 			.field_amount = app->field_amount,
 			.clouds = app->clouds_amount * app->clouds_source_amount,
+			.clouds_model = app->clouds_model,
 			.borders = app->atlas_on && !checking ? 1.0f : 0.0f,
 			.roads = app->lines_shown,
 			.car = app->car.placed && !checking ? &app->car : NULL,
@@ -2847,6 +2930,9 @@ static void run(App *app)
 		} else if (app->street_view && !app->shot_street && app->street_seconds >= SHOT_AFTER_STREET_SECONDS) {
 			app->shot_street = true;
 			why = "the street's photographs first shown";
+		} else if (app->cast_checked && !app->shot_cast && !checking) {
+			app->shot_cast = true;
+			why = "the forecast model's clouds first shown";
 		} else if (app->playing && !app->shot_played && app->played_seconds >= SHOT_AFTER_PLAY_SECONDS && !checking) {
 			app->shot_played = true;
 			why = "the clock first run through its hours";
@@ -2994,6 +3080,9 @@ int main(void)
 	app.clouds_on = true;
 	app.clouds_amount = 1.0f;
 	app.clouds_source_amount = 1.0f;
+	app.cast_room = cloudcast_wrap_make(&app.cast_wrap) && cloudcast_cube_make(&app.cast_cube);
+	if (!app.cast_room)
+		app_log("app: no memory for the forecast model's clouds");
 	app.field = -1;
 	app.field_drawn = -1;
 	app.frame_seconds = 1.0f / 60.0f;
@@ -3197,6 +3286,9 @@ int main(void)
 	guard_mark(GUARD_LEAVING);
 	xsdk_present_close();
 	globe_destroy(&app.globe);
+	cloudcast_free(&app.cast);
+	cloudcast_wrap_free(&app.cast_wrap);
+	cloudcast_cube_free(&app.cast_cube);
 	xsdk_text_close();
 	status = xsdk_gpu_close();
 	if (!NT_SUCCESS(status))

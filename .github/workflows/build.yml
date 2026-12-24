@@ -262,7 +262,8 @@ jobs:
           set -euo pipefail
           cc -std=gnu17 -O2 -w -Ithird_party/stb -c src/stb_impl.c -o "$RUNNER_TEMP/stb_impl.o"
           cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tests/host_test.c src/app_log.c \
-            src/atlas.c src/camera.c src/car.c src/city.c src/clouds.c src/earth.c src/files.c src/forecast.c \
+            src/atlas.c src/camera.c src/car.c src/city.c src/cloudcast.c src/clouds.c src/earth.c src/files.c \
+            src/forecast.c \
             src/guard.c src/gzip.c src/image.c src/json.c src/leaves.c src/mesh.c src/minimap.c src/roadbed.c \
             src/roads.c src/street.c src/sun.c src/terrain.c \
             src/tiles.c \
@@ -299,7 +300,8 @@ jobs:
           sed 1d src/shaders/tile.vert > "$work/tile.vert.h"
           sed 1d src/shaders/line.vert > "$work/line.vert.h"
           sed 1d src/shaders/road.vert > "$work/road.vert.h"
-          for name in app_log atlas camera car city clouds earth gzip image json roads street sun terrain tiles; do
+          for name in app_log atlas camera car city cloudcast clouds earth forecast gzip image json roads street sun \
+            terrain tiles; do
             cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb -c "src/$name.c" -o "$work/$name.o"
           done
           # The names of places are drawn in the font xsdk draws text in: from its source where the toolchain

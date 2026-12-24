@@ -9,6 +9,7 @@
 #include <time.h>
 
 #include "app_log.h"
+#include "cloudcast.h"
 #include "files.h"
 #include "http.h"
 #include "net.h"
@@ -17,11 +18,22 @@
 // The cache's folders, from the top, and a field's file in the last: an answer as the server sent it, unpacked.
 static const char CACHE_FOLDER[] = "game:/cache/wx";
 static const char CACHE_FILE_FORMAT[] = "game:/cache/wx/%s.dods";
+// The file kept of the forecast model's clouds (cloudcast.h): a map a step, as the app makes them.
+static const char CLOUDS_FILE[] = "game:/cache/wx/clouds.gfs";
 
 enum {
 	// A field is 4.4 MB as it is and a quarter to nine tenths of that gzipped; the server sent one in 8 to 25 s.
 	FETCH_TIMEOUT_S = 300,
 	FILE_MAX_BYTES = 16 * 1024 * 1024,
+	// A layer of the model's clouds is 5.7 MB as it is and 1.4 gzipped, and UCAR's server sent one in 5 to 15 s;
+	// its text about the data and its times are a few kilobytes.
+	CLOUDS_TIMEOUT_S = 180,
+	CLOUDS_SMALL_TIMEOUT_S = 60,
+	// A place has cloud if its value is this much over a clear sky's, of 255; and the model has some over
+	// this share of the Earth's places at the least and the most, in hundredths: it is seven tenths or so.
+	CLOUDY_OVER = 8,
+	CLOUDY_LEAST = 30,
+	CLOUDY_MOST = 95,
 	// The time is asked for as the network starts, and certificates and the forecast's hours both go by it.
 	CLOCK_WAIT_S = 45,
 	RETRY_S = 120,
@@ -55,11 +67,16 @@ static WeatherMap queue[QUEUE_MAX];
 static uint32_t queue_count;
 static WeatherCounts counts;
 static char status_line[STATUS_MAX] = "Forecast: starting";
+// The model's clouds that wait for the drawing thread, under the lock too.
+static Cloudcast clouds_waiting;
 
 // The forecast thread's own: the start of the three hours each field held was asked for, and what has been checked.
 static double window_of[FORECAST_FIELDS];
 static bool field_checked[FORECAST_FIELDS];
 static bool network_checked;
+// And the three hours the model's clouds held were asked for.
+static double clouds_window;
+static bool clouds_checked;
 
 static pthread_t thread;
 static bool thread_started;
@@ -298,6 +315,151 @@ static bool fetch_field(CURL *curl, ForecastField field, double window)
 	return parsed;
 }
 
+// Hands the model's clouds to the drawing thread, in place of any that still wait for it.
+static void adopt_clouds(Cloudcast *cast, double window)
+{
+	pthread_mutex_lock(&lock);
+	cloudcast_free(&clouds_waiting);
+	clouds_waiting = *cast;
+	pthread_mutex_unlock(&lock);
+	memset(cast, 0, sizeof *cast);
+	clouds_window = window;
+}
+
+// The model's clouds from the cache, if the file is there and its steps still hold the three hours to come.
+static void load_cached_clouds(void)
+{
+	size_t size_bytes = 0;
+	uint8_t *const bytes = files_read(CLOUDS_FILE, FILE_MAX_BYTES, &size_bytes);
+	if (!bytes)
+		return;
+	Cloudcast cast;
+	const bool unpacked = cloudcast_unpack(&cast, bytes, size_bytes);
+	free(bytes);
+	if (!unpacked) {
+		app_log("forecast: %s in the cache isn't the model's clouds", CLOUDS_FILE);
+		return;
+	}
+	const double now = true_now();
+	if (cast.times[0] > now || cast.times[cast.steps - 1] < now + FORECAST_STEP_SECONDS) {
+		app_log("forecast: %s in the cache is for other hours, from %.0f", CLOUDS_FILE, cast.times[0]);
+		cloudcast_free(&cast);
+		return;
+	}
+	app_log("forecast: the model's clouds are read from the cache, %u steps from %.0f", (unsigned)cast.steps,
+		cast.times[0]);
+	// Their first step is 12 hours before the three hours they were asked for.
+	adopt_clouds(&cast, cast.times[0] + FORECAST_PAST_SECONDS);
+}
+
+// How much of the Earth's places have any cloud at a step of the model's, in hundredths.
+static uint32_t cloudy_share(const Cloudcast *cast, uint32_t step)
+{
+	const uint8_t clear = cloudcast_value(0.0f, 0.0f, 0.0f);
+	const uint8_t *const values = cast->values + (size_t)step * CLOUDCAST_ROWS * CLOUDCAST_COLS;
+	uint32_t cloudy = 0;
+	for (uint32_t i = 0; i < CLOUDCAST_ROWS * CLOUDCAST_COLS; i++)
+		cloudy += values[i] > clear + CLOUDY_OVER;
+	return cloudy * 100 / (CLOUDCAST_ROWS * CLOUDCAST_COLS);
+}
+
+// Fetches the model's clouds for the forecast's hours from UCAR's server: what its times count from and the times
+// themselves, to name the first step by its number, then the three layers, a request after another; makes a map a
+// step of them, keeps those in the cache and hands them to the drawing thread. False, with why in the log, if any
+// of it fails.
+static bool fetch_clouds(CURL *curl, double window)
+{
+	static double hours[CLOUDCAST_TIMES_MAX];
+	const double begun = seconds_now();
+	char url[CLOUDCAST_URL_MAX];
+	char why[CLOUDCAST_WHY_MAX] = "";
+	char error[CURL_ERROR_SIZE] = "";
+	const char *at = "what its times count from";
+	HttpAnswer answer;
+	double reference = 0.0;
+	uint32_t first = 0;
+	uint64_t arrived_bytes = 0;
+
+	set_status("Forecast: fetching the model's clouds from UCAR");
+	cloudcast_about_url(url);
+	bool got = http_fetch_packed(curl, url, CLOUDS_SMALL_TIMEOUT_S, &answer);
+	if (!got)
+		(void)snprintf(error, sizeof error, "%s", answer.error);
+	else if (!cloudcast_reference((const char *)answer.bytes, answer.size_bytes, &reference))
+		(void)snprintf(why, sizeof why, "its %u bytes don't say", (unsigned)answer.size_bytes);
+	got = got && !why[0];
+	arrived_bytes += answer.packed_bytes ? answer.packed_bytes : answer.size_bytes;
+	free(answer.bytes);
+	if (got) {
+		at = "its times";
+		cloudcast_times_url(url);
+		got = http_fetch_packed(curl, url, CLOUDS_SMALL_TIMEOUT_S, &answer);
+		const uint32_t count = got ? cloudcast_times(answer.bytes, answer.size_bytes, hours, CLOUDCAST_TIMES_MAX) : 0;
+		if (!got)
+			(void)snprintf(error, sizeof error, "%s", answer.error);
+		else if (!cloudcast_first(hours, count, reference, window - FORECAST_PAST_SECONDS, CLOUDCAST_STEPS, &first))
+			(void)snprintf(why, sizeof why, "of its %u, none is 12 hours before these three, with %u after it",
+				(unsigned)count, (unsigned)CLOUDCAST_STEPS - 1);
+		got = got && !why[0];
+		arrived_bytes += answer.packed_bytes ? answer.packed_bytes : answer.size_bytes;
+		free(answer.bytes);
+	}
+	CloudcastLayer layers[CLOUDCAST_LAYERS];
+	memset(layers, 0, sizeof layers);
+	for (uint32_t layer = 0; layer < CLOUDCAST_LAYERS && got && !http_stopping(); layer++) {
+		at = cloudcast_layer_name(layer);
+		set_status("Forecast: fetching the model's clouds from UCAR: %s (%u of %u)", at, (unsigned)layer + 1,
+			(unsigned)CLOUDCAST_LAYERS);
+		cloudcast_layer_url(layer, first, CLOUDCAST_STEPS, url);
+		got = http_fetch_packed(curl, url, CLOUDS_TIMEOUT_S, &answer);
+		if (!got)
+			(void)snprintf(error, sizeof error, "%s", answer.error);
+		// What the server says when it refuses is in the same form as an answer, and the parser reads its words.
+		if (answer.size_bytes > 0 &&
+			!cloudcast_layer_parse(&layers[layer], reference, answer.bytes, answer.size_bytes, why))
+			got = false;
+		arrived_bytes += answer.packed_bytes ? answer.packed_bytes : answer.size_bytes;
+		free(answer.bytes);
+	}
+	Cloudcast cast;
+	memset(&cast, 0, sizeof cast);
+	got = got && !http_stopping() && cloudcast_make(&cast, layers, why);
+	for (uint32_t layer = 0; layer < CLOUDCAST_LAYERS; layer++)
+		cloudcast_layer_free(&layers[layer]);
+	const double seconds = seconds_now() - begun;
+	if (http_stopping()) {
+		cloudcast_free(&cast);
+		return false;
+	}
+	const uint32_t cloudy = got ? cloudy_share(&cast, 0) : 0;
+	if (!clouds_checked) {
+		clouds_checked = true;
+		// Bytes read the wrong way round, or another variable, cover none of the Earth or all of it.
+		app_check("forecast: UCAR's server answers with the forecast model's clouds, 12 hours back and 51 on",
+			got && cast.steps == CLOUDCAST_STEPS && cloudy >= CLOUDY_LEAST && cloudy <= CLOUDY_MOST);
+	}
+	pthread_mutex_lock(&lock);
+	counts.clouds_from_network += got;
+	counts.clouds_failed += !got;
+	pthread_mutex_unlock(&lock);
+	if (!got) {
+		app_log("forecast: the model's clouds didn't come from UCAR, at %s, after %.1f s: %s%s%s", at, seconds, error,
+			error[0] && why[0] ? "; " : "", why);
+		return false;
+	}
+	app_log("forecast: the model's clouds arrived in %.1f s, %u bytes as sent: %u steps from %.0f, cloud over %u%% "
+		"of the Earth's places at the first", seconds, (unsigned)arrived_bytes, (unsigned)cast.steps, cast.times[0],
+		(unsigned)cloudy);
+	uint8_t *packed = NULL;
+	const size_t packed_bytes = cloudcast_pack(&cast, &packed);
+	files_make_folders(CACHE_FOLDER);
+	if (packed_bytes == 0 || !files_keep(CLOUDS_FILE, packed, packed_bytes))
+		app_log("forecast: %s wasn't kept in the cache", CLOUDS_FILE);
+	free(packed);
+	adopt_clouds(&cast, window);
+	return true;
+}
+
 static void *run(void *context)
 {
 	(void)context;
@@ -309,6 +471,8 @@ static void *run(void *context)
 	}
 	for (uint32_t field = 0; field < FORECAST_FIELDS && !http_stopping(); field++)
 		load_cached((ForecastField)field);
+	if (!http_stopping())
+		load_cached_clouds();
 	CURL *const curl = http_open();
 	if (!curl) {
 		app_log("forecast: no libcurl handle");
@@ -330,6 +494,10 @@ static void *run(void *context)
 				(unsigned)field + 1, (unsigned)FORECAST_FIELDS);
 			all = fetch_field(curl, (ForecastField)field, window) && all;
 		}
+		// The model's clouds after the fields, which are what the forecast is.
+		bool clouds = clouds_window == window;
+		if (all && !clouds && !http_stopping() && http_online())
+			clouds = fetch_clouds(curl, window);
 		uint32_t sleep_s = RETRY_S;
 		if (all) {
 			const time_t last = (time_t)(window + FORECAST_SPAN_SECONDS + FORECAST_STEP_SECONDS);
@@ -337,10 +505,16 @@ static void *run(void *context)
 			gmtime_r(&last, &tm);
 			char until[32];
 			(void)strftime(until, sizeof until, "%a %H:%M", &tm);
-			set_status("Forecast: NOAA/NCEP GFS, data provided by PacIOOS (www.pacioos.org), to %s UTC", until);
+			if (clouds)
+				set_status("Forecast: NOAA/NCEP GFS, data provided by PacIOOS (www.pacioos.org), to %s UTC", until);
+			else
+				set_status("Forecast: NOAA/NCEP GFS by PacIOOS, to %s UTC; the model's clouds haven't come from UCAR",
+					until);
 			// Until the next three hours have started.
 			const double next = window + FORECAST_STEP_SECONDS + WINDOW_GRACE_S - true_now();
-			sleep_s = next > 1.0 ? (uint32_t)next : 1;
+			// Or sooner, for the clouds again.
+			if (clouds)
+				sleep_s = next > 1.0 ? (uint32_t)next : 1;
 		}
 		if (!http_sleep(sleep_s))
 			break;
@@ -392,6 +566,18 @@ bool weather_take(WeatherMap *map)
 void weather_free(WeatherMap *map)
 {
 	free_map(map);
+}
+
+bool weather_take_clouds(Cloudcast *cast)
+{
+	pthread_mutex_lock(&lock);
+	const bool waiting = clouds_waiting.values != NULL;
+	if (waiting) {
+		*cast = clouds_waiting;
+		memset(&clouds_waiting, 0, sizeof clouds_waiting);
+	}
+	pthread_mutex_unlock(&lock);
+	return waiting;
 }
 
 bool weather_at(ForecastField field, double time, float lat, float lon, float *shown)

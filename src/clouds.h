@@ -19,8 +19,8 @@ enum {
 	CLOUDS_FACE_LEVELS = 11,
 	// The noise is a cube of this many values a side that repeats in every direction.
 	CLOUDS_NOISE_SIZE = 64,
-	// The floats of cloud.frag's constants: five vec4.
-	CLOUDS_CONSTANTS = 32,
+	// The floats of cloud.frag's constants: nine vec4.
+	CLOUDS_CONSTANTS = 36,
 };
 
 // The map's value where the sky is clear, and where the cloud is full, once clouds_lift_map has taken the ground
@@ -76,6 +76,9 @@ typedef struct {
 	// How far about the camera no cloud is drawn: none of it from under the base, the way down through the
 	// layer and more from inside it, so that the ground shows, and none again from high over it.
 	float clear;
+	// How many texels a side the faces of the map's cube have at its finest level: the satellites' map's, unless
+	// whoever draws with another map says so.
+	float face;
 	// How cloud is made of the map's value where a step is short enough to show billows, and where it is too long
 	// to, as from far out: the value under which there is none; how much more of it each layer's height of cloud
 	// takes; how soon past that the cloud is at its thickest; and the optical depth of a ray straight down through

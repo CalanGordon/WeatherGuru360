@@ -14,6 +14,7 @@
 #include "roads_draw.h"
 #include "street_draw.h"
 #include "city_draw.h"
+#include "cloudcast.h"
 #include "clouds.h"
 #include "earth_draw.h"
 #include "image.h"
@@ -85,6 +86,11 @@ typedef struct {
 	// The clouds: the satellites' map on a cube, the noise that gives them billows, and the frame they are drawn
 	// into, which is then a texture.
 	XsdkTexture cover;
+	// The forecast model's clouds of the moment shown, on a smaller cube, twice over: the one written is the
+	// one the frames already queued don't read. Which was written last, and whether either has been.
+	XsdkTexture cast[2];
+	uint32_t cast_at;
+	bool has_cast;
 	XsdkTexture noise;
 	// Its middle value, 0 to 1.
 	float noise_middle;
@@ -245,6 +251,9 @@ typedef struct {
 	const MinimapFrame *map;
 	// How much of the clouds shows, 0 to 1: the app's to turn off.
 	float clouds;
+	// Whether the clouds are the forecast model's of the moment shown (globe_set_cast), and not the satellites'
+	// picture, which is of now.
+	bool clouds_model;
 } GlobeFrame;
 
 // The camera's height, in Earth radii, under which Google's tiles take the place of the globe's own ground,
@@ -278,6 +287,9 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame);
 void globe_take_map(Globe *globe, const MinimapWindow *window);
 // Takes a new map of the clouds, on a cube. Drawing thread; it waits for the GPU to finish with the old one.
 bool globe_set_clouds(Globe *globe, const CloudsCube *clouds);
+// Takes the forecast model's clouds of a moment, for the frames that ask for them. Drawing thread; a
+// millisecond or two.
+void globe_set_cast(Globe *globe, const CloudcastCube *cube);
 // What globe_check_clouds found of the clouds drawn from far out.
 typedef struct {
 	// The latitude and longitude it looked from over, radians.

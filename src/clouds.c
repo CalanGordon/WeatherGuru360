@@ -371,6 +371,7 @@ void clouds_layer(float camera_height, CloudsLayer *layer)
 	layer->frequency = NOISE_FREQUENCY;
 	layer->amount = NOISE_AMOUNT;
 	layer->light_reach = (layer->top - layer->base) * 0.30f;
+	layer->face = (float)CLOUDS_FACE_SIZE;
 	const float falls = fminf(fmaxf((camera_height - CLEAR_WHOLE_UNDER) / (CLEAR_NONE_OVER - CLEAR_WHOLE_UNDER),
 		0.0f), 1.0f);
 	layer->clear = CLEAR_TIMES * fmaxf(camera_height - layer->base, 0.0f) *
@@ -500,7 +501,8 @@ void clouds_constants(const CloudsLayer *layer, const Camera *camera, Vec3 sun, 
 	const float top = 1.0f + layer->top;
 	// The angle a pixel covers, and how many of the cube's finest texels an Earth radius away that is.
 	const float pixel = 2.0f * camera->tan_half_fov_y / (float)height;
-	const float texels = pixel * (float)CLOUDS_FACE_SIZE / (APP_PI / 2.0f);
+	const float along = layer->face / (APP_PI / 2.0f);
+	const float texels = pixel * along;
 	// Whether the camera is under the layer's top, and so inside the layer or below it.
 	const float within = vec3_dot(camera->eye, camera->eye) <= top * top ? 1.0f : 0.0f;
 	// From a place to where its shade is looked for, toward the sun, in the noise's repeats.
@@ -515,6 +517,7 @@ void clouds_constants(const CloudsLayer *layer, const Camera *camera, Vec3 sun, 
 		sun.x * reach, sun.y * reach, sun.z * reach, layer->clear,
 		layer->crisp[0], layer->crisp[1], layer->crisp[2], layer->crisp[3],
 		layer->soft[0], layer->soft[1], layer->soft[2], layer->soft[3],
+		0.5f * along, 1.0f / along, 0.0f, 0.0f,
 	};
 	memcpy(constants, values, sizeof values);
 }

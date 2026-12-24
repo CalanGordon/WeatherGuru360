@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "cloudcast.h"
 #include "forecast.h"
 #include "image.h"
 
@@ -31,6 +32,9 @@ typedef struct {
 	uint32_t failed;
 	uint64_t network_bytes;
 	double network_seconds;
+	// The times the forecast model's clouds came from the network, and didn't.
+	uint32_t clouds_from_network;
+	uint32_t clouds_failed;
 } WeatherCounts;
 
 // Starts the thread. Once, after http_start and net_start.
@@ -41,6 +45,9 @@ bool weather_stop(void);
 // A map that has been painted, if one is waiting; weather_free gives its pictures back. Drawing thread.
 bool weather_take(WeatherMap *map);
 void weather_free(WeatherMap *map);
+// The forecast model's clouds for the same hours (cloudcast.h), from UCAR's server or the cache, if newer
+// ones have arrived since the last call: the caller frees them with cloudcast_free. Drawing thread.
+bool weather_take_clouds(Cloudcast *cast);
 // A field's value at a moment and a place, radians, in the unit it is shown in. False until the field has arrived.
 bool weather_at(ForecastField field, double time, float lat, float lon, float *shown);
 // A line for the screen on how the forecast stands.

@@ -463,6 +463,24 @@ static bool load_maps(Globe *globe)
 }
 
 // The clouds' map as a cube texture; with no cube, a small one of clear sky, for until the clouds arrive.
+// The two cubes the forecast model's clouds are written to, a moment's map at a time (globe_set_cast).
+static bool make_cast_textures(Globe *globe)
+{
+	for (uint32_t i = 0; i < 2; i++) {
+		XsdkTexture *const texture = &globe->cast[i];
+		const NTSTATUS status =
+			xsdk_texture_init_cube(texture, XSDK_FORMAT_R8, CLOUDCAST_FACE_SIZE, CLOUDCAST_FACE_LEVELS);
+		volatile uint32_t *const texels = NT_SUCCESS(status) ? xsdk_gpu_alloc(texture->size_bytes) : NULL;
+		if (!texels) {
+			app_log("globe: no cube texture for the forecast model's clouds, %u texels a side: 0x%08X",
+				(unsigned)CLOUDCAST_FACE_SIZE, (unsigned)status);
+			return false;
+		}
+		xsdk_texture_attach(texture, texels);
+	}
+	return true;
+}
+
 static bool make_cover_texture(XsdkTexture *texture, const CloudsCube *cube)
 {
 	static const uint8_t clear_sky[CLEAR_SKY_SIZE * CLEAR_SKY_SIZE];
@@ -579,7 +597,7 @@ bool globe_create(Globe *globe, bool with_earth, bool with_street)
 	// With Google's tiles the ground's own never arrive, and their textures' memory is left for Google's.
 	if (!make_shaders(globe) || !make_meshes(globe) || (!with_earth && !make_tile_textures(globe)) ||
 		!make_field_textures(globe) || !make_ramp(globe) || !load_maps(globe) ||
-		!make_cover_texture(&globe->cover, NULL) || !make_noise(globe))
+		!make_cover_texture(&globe->cover, NULL) || !make_cast_textures(globe) || !make_noise(globe))
 		return false;
 	make_borders(globe);
 	car_draw_create(&globe->car);
@@ -772,12 +790,20 @@ static void set_rays(const Camera *camera)
 
 // How much of the clouds a frame shows, 0 to 1: none in the check's plain frames or without a frame of their own,
 // and less under a field of the forecast, so the field can be read.
+// The map the frame's clouds are of: the satellites', or the forecast model's of the moment shown.
+static const XsdkTexture *cover_of(const Globe *globe, const GlobeFrame *frame)
+{
+	return frame->clouds_model && globe->has_cast ? &globe->cast[globe->cast_at] : &globe->cover;
+}
+
 static float clouds_shown(const Globe *globe, const GlobeFrame *frame)
 {
 	if (frame->plain || !globe->clouds_tiles)
 		return 0.0f;
 	const float field = field_shown(globe, frame) ? frame->field_amount : 0.0f;
-	return globe->cloud_amount * frame->clouds * (1.0f - CLOUDS_LOST_UNDER_FIELD * field);
+	// The satellites' fade in as they arrive; the model's are the app's to fade.
+	const float held = frame->clouds_model ? (globe->has_cast ? 1.0f : 0.0f) : globe->cloud_amount;
+	return held * frame->clouds * (1.0f - CLOUDS_LOST_UNDER_FIELD * field);
 }
 
 // On a frame that is timed, waits for the GPU to have done all that is queued and counts the time since the
@@ -797,10 +823,14 @@ static void pass_done(Globe *globe, const GlobeFrame *frame, uint32_t pass)
 // Draws the clouds a camera sees into their own frame, `amount` of them showing, and makes a texture of it.
 // Where no ray of the frame can come to a cloud, as from a street looking down, nothing is drawn and
 // the texture is left as it was: `clouds_in_frame` says whether it is this frame's.
-static void draw_clouds_frame(Globe *globe, const Camera *camera, Vec3 sun, float amount)
+static void draw_clouds_frame(Globe *globe, const Camera *camera, const GlobeFrame *frame, float amount)
 {
+	const Vec3 sun = sun_direction(frame->utc);
 	CloudsLayer layer;
 	clouds_layer_for(camera, &layer);
+	// The model's map is on a smaller cube, which the shader's choice of its levels goes by.
+	if (frame->clouds_model && globe->has_cast)
+		layer.face = (float)CLOUDCAST_FACE_SIZE;
 	// Only the part of the frame the layer can show in is drawn: from far out, the Earth's disc and not the space
 	// about it.
 	uint32_t part[4] = { 0 };
@@ -819,7 +849,7 @@ static void draw_clouds_frame(Globe *globe, const Camera *camera, Vec3 sun, floa
 		xsdk_built_shader_set_literals(&cloud_frag);
 		set_rays(camera);
 		xsdk_gpu_set_pixel_constants(CLOUD_FRAG_PUSH, pixel_constants, CLOUD_FRAG_PUSH_REGISTERS);
-		xsdk_gpu_set_texture(CLOUD_FRAG_SAMPLER_0_0, &globe->cover, &globe->cover_sampler);
+		xsdk_gpu_set_texture(CLOUD_FRAG_SAMPLER_0_0, cover_of(globe, frame), &globe->cover_sampler);
 		xsdk_gpu_set_texture(CLOUD_FRAG_SAMPLER_0_1, &globe->noise, &globe->noise_sampler);
 		xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->quad_vertices), QUAD_VERTICES_BYTES);
 		xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
@@ -838,7 +868,7 @@ void globe_draw_clouds(Globe *globe, const Camera *camera, const GlobeFrame *fra
 		return;
 	const float amount = clouds_shown(globe, frame);
 	if (amount > 0.0f)
-		draw_clouds_frame(globe, camera, sun_direction(frame->utc), amount);
+		draw_clouds_frame(globe, camera, frame, amount);
 	pass_done(globe, frame, GLOBE_PASS_CLOUDS);
 }
 
@@ -907,7 +937,7 @@ static void draw_ground(const Globe *globe, const Camera *camera, Vec3 sun, cons
 	xsdk_built_shader_set_literals(&globe_frag);
 	xsdk_gpu_set_pixel_constants(GLOBE_FRAG_PUSH, pixel_constants, GLOBE_FRAG_PUSH_REGISTERS);
 	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_1, &globe->night, &globe->map_sampler);
-	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_2, &globe->cover, &globe->cover_sampler);
+	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_2, cover_of(globe, frame), &globe->cover_sampler);
 	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_4, field_before, &globe->map_sampler);
 	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_5, field_after, &globe->map_sampler);
 	xsdk_gpu_set_texture(GLOBE_FRAG_SAMPLER_0_6, &globe->ramp, &globe->ramp_sampler);
@@ -1458,7 +1488,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 			.grain = &globe->noise,
 			.grain_sampler = &globe->noise_sampler,
 			.grain_middle = globe->noise_middle,
-			.cover = &globe->cover,
+			.cover = cover_of(globe, frame),
 			.cover_sampler = &globe->cover_sampler,
 			.shadows = clouds_shadow(camera->height) * shown,
 			.shadow_height = clouds_shadow_height(&layer),
@@ -1536,6 +1566,21 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 	if (!frame->plain)
 		draw_map(globe, frame, NULL);
 	pass_done(globe, frame, GLOBE_PASS_MAP);
+}
+
+void globe_set_cast(Globe *globe, const CloudcastCube *cube)
+{
+	const uint32_t to = globe->has_cast ? globe->cast_at ^ 1u : 0;
+	XsdkTexture *const texture = &globe->cast[to];
+	for (uint32_t level = 0; level < CLOUDCAST_FACE_LEVELS; level++) {
+		const uint32_t side = CLOUDCAST_FACE_SIZE >> level;
+		for (uint32_t face = 0; face < CLOUDCAST_FACES; face++)
+			xsdk_texture_upload_slice_rows(texture, level, face, 0, side, cube->levels[level] + (size_t)face * side * side,
+				side);
+	}
+	xsdk_gpu_invalidate(texture->address, texture->size_bytes);
+	globe->cast_at = to;
+	globe->has_cast = true;
 }
 
 bool globe_set_clouds(Globe *globe, const CloudsCube *clouds)
@@ -1724,6 +1769,8 @@ void globe_destroy(Globe *globe)
 	xsdk_texture_free(&globe->clouds_frame);
 	xsdk_texture_free(&globe->noise);
 	xsdk_texture_free(&globe->cover);
+	xsdk_texture_free(&globe->cast[0]);
+	xsdk_texture_free(&globe->cast[1]);
 	xsdk_texture_free(&globe->night);
 	xsdk_texture_free(&globe->day);
 	for (uint32_t block = 0; block < GLOBE_TILE_BLOCKS; block++)

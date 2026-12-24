@@ -39,6 +39,7 @@ add_executable(app
 	src/city.c
 	src/city_draw.c
 	src/city_loader.c
+	src/cloudcast.c
 	src/clouds.c
 	src/earth.c
 	src/earth_draw.c

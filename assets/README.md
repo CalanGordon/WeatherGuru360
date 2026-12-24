@@ -54,6 +54,11 @@ While it runs, the app fetches:
 - the clouds, from NOAA nowCOAST's `global_longwave_imagery_mosaic`: the longwave infrared pictures of the world's
   geostationary weather satellites as one map, hourly. A work of the United States government.
 - the time, from the `Date` of an answer by Open-Meteo (https://open-meteo.com), whose weather data is under CC BY 4.0.
+- the forecast model's clouds, for the hours the satellites have no picture of, from UCAR Unidata's THREDDS
+  server (https://thredds.ucar.edu), its dataset of NOAA/NCEP's GFS at one degree
+  (`grib/NCEP/GFS/Global_onedeg/Best`): low, middle and high cloud cover, every three hours from 12 hours back
+  to 48 on. NOAA's data is in the public domain. The app keeps a map a step of it in `cache/wx/clouds.gfs`
+  beside the `.xex`, and names NOAA and UCAR Unidata on screen while those clouds show.
 - the forecast, from PacIOOS's ERDDAP server (https://pae-paha.pacioos.hawaii.edu/erddap), its dataset `ncep_global`:
   NOAA/NCEP's Global Forecast System (GFS) model, the air's temperature and relative humidity at 2 m and the rate of
   precipitation, every three hours from now to 48 hours on, on a grid a degree apart. Data provided by PacIOOS

@@ -37,10 +37,11 @@ layout(push_constant) uniform Push {
 	// layer full of the thickest.
 	vec4 crisp;
 	vec4 soft;
+	// x: half the texels of the map's finest level along an Earth radius of the ground. y: 1 over those texels.
+	// The satellites' map has 1,024 to a quarter of the way round, the forecast model's an eighth of that.
+	vec4 map;
 } pc;
 
-// The map's finest texels along an Earth radius: 1024 to a quarter of the way round.
-const float TEXELS = 652.0;
 // What a step can show, by its length in Earth radii, or a pixel's width there if that is more: all of the
 // billows under 2 km and none of them past 7, and from 3 km to 14 the cloud goes from crisp to soft.
 const float SHOWS_ALL = 1.4;
@@ -97,9 +98,9 @@ void main()
 	float middle = first + 0.5 * span;
 	float steep = dot(ray, upward);
 	float level = log2(max(
-		max(middle * pc.cover.w, stride * sqrt(max(1.0 - steep * steep, 0.0)) * (0.5 * TEXELS)), 1.0));
+		max(middle * pc.cover.w, stride * sqrt(max(1.0 - steep * steep, 0.0)) * pc.map.x), 1.0));
 	// What is smaller than a step is long, or than a pixel is wide, a step can't show.
-	float coarse = max(stride, middle * pc.cover.w * (1.0 / TEXELS));
+	float coarse = max(stride, middle * pc.cover.w * pc.map.y);
 
 	// The cloud between a place and the sun is taken as what the layer holds a little way toward the sun: higher by
 	// the sun's height in the sky, with as much more of the map's value as the map gains that way from where the

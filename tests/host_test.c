@@ -22,6 +22,7 @@
 #include "../src/camera.h"
 #include "../src/car.h"
 #include "../src/city.h"
+#include "../src/cloudcast.h"
 #include "../src/clouds.h"
 #include "../src/earth.h"
 #include "../src/files.h"
@@ -787,6 +788,341 @@ static float warming(uint32_t step, double lat, double lon)
 	return step == 0 ? 273.15f : 296.15f;
 }
 
+// An answer as UCAR's server gives a layer of the model's clouds: `steps` steps from `first_hour` hours after the
+// server's moment, three hours apart, of the whole Earth a degree apart, each value from `value`; with the
+// latitudes from `north` down.
+typedef float (*CoverValue)(uint32_t step, uint32_t row, uint32_t col);
+
+static void put_float(uint8_t **at, float value)
+{
+	uint32_t word;
+	memcpy(&word, &value, sizeof word);
+	put_u32(at, word);
+}
+
+static uint8_t *make_cover_answer(uint32_t steps, double first_hour, float north, CoverValue value, size_t *size_bytes)
+{
+	static const char text[] =
+		"Dataset {\n    Grid {\n     ARRAY:\n        Float32 made[time = 2][lat = 181][lon = 360];\n"
+		"     MAPS:\n        Float64 time[time = 2];\n    } made;\n} made;\nData:\n";
+	const uint32_t count = steps * CLOUDCAST_ROWS * CLOUDCAST_COLS;
+	*size_bytes = sizeof text - 1 + 8 + (size_t)count * 4 + 8 + (size_t)steps * 8 + 8 + CLOUDCAST_ROWS * 4 + 8 +
+		CLOUDCAST_COLS * 4;
+	uint8_t *const bytes = malloc(*size_bytes);
+	uint8_t *at = bytes;
+	memcpy(at, text, sizeof text - 1);
+	at += sizeof text - 1;
+	put_u32(&at, count);
+	put_u32(&at, count);
+	for (uint32_t step = 0; step < steps; step++) {
+		for (uint32_t row = 0; row < CLOUDCAST_ROWS; row++) {
+			for (uint32_t col = 0; col < CLOUDCAST_COLS; col++)
+				put_float(&at, value(step, row, col));
+		}
+	}
+	put_axis(&at, steps, first_hour, 3.0);
+	put_u32(&at, CLOUDCAST_ROWS);
+	put_u32(&at, CLOUDCAST_ROWS);
+	for (uint32_t row = 0; row < CLOUDCAST_ROWS; row++)
+		put_float(&at, north - (float)row * (north / 90.0f));
+	put_u32(&at, CLOUDCAST_COLS);
+	put_u32(&at, CLOUDCAST_COLS);
+	for (uint32_t col = 0; col < CLOUDCAST_COLS; col++)
+		put_float(&at, (float)col);
+	return bytes;
+}
+
+// Clear but for the sky about 40 north, 100 west, all of it covered at the second step and half at the first;
+// and one place the server has no number for.
+static float one_cloud(uint32_t step, uint32_t row, uint32_t col)
+{
+	if (row == 120 && col == 30)
+		return NAN;
+	const bool there = row >= 47 && row <= 53 && col >= 257 && col <= 263;
+	return there ? (step == 0 ? 50.0f : 100.0f) : 0.0f;
+}
+
+static float no_cloud(uint32_t step, uint32_t row, uint32_t col)
+{
+	(void)step;
+	(void)row;
+	(void)col;
+	return 0.0f;
+}
+
+// A real answer of UCAR's server, gzipped, unpacked. NULL if it isn't there.
+static uint8_t *read_packed(const char *path, size_t *size_bytes)
+{
+	size_t packed_bytes = 0;
+	uint8_t *const packed = read_file(path, &packed_bytes);
+	uint8_t *bytes = NULL;
+	*size_bytes = 0;
+	if (packed && !gzip_unpack(packed, packed_bytes, &bytes, size_bytes))
+		bytes = NULL;
+	free(packed);
+	return bytes;
+}
+
+// The clouds of the forecast model: what UCAR's server is asked and what it answers, the map the three layers
+// make, the map of a moment on its cube, and the file kept of them.
+static void check_cloudcast(void)
+{
+	char url[CLOUDCAST_URL_MAX];
+	cloudcast_layer_url(0, 240, 22, url);
+	const bool asked = strcmp(url, "https://thredds.ucar.edu/thredds/dodsC/grib/NCEP/GFS/Global_onedeg/Best.dods"
+		"?Low_cloud_cover_low_cloud[240:1:261][0:1:180][0:1:359]") == 0;
+	cloudcast_times_url(url);
+	check("cloudcast: the requests are the ones the server was seen to answer", asked &&
+		strcmp(url, "https://thredds.ucar.edu/thredds/dodsC/grib/NCEP/GFS/Global_onedeg/Best.dods?time") == 0 &&
+		strcmp(cloudcast_layer_name(2), "high") == 0);
+
+	// What the server said on 24 December 2026: its text about the data, its times, and each layer at 12:00 UTC.
+	const double moment = (double)utc_time(2026, 11, 24, 0);
+	size_t about_bytes = 0;
+	uint8_t *const about = read_packed("tests/gfs/about.das.gz", &about_bytes);
+	double reference = 0.0;
+	check("cloudcast: the server's text says its times count from 24 November 2026, 00:00 UTC",
+		about && cloudcast_reference((const char *)about, about_bytes, &reference) && reference == moment);
+	free(about);
+	static const char other[] = "Attributes {\n    reftime {\n        String units \"Hour since 2001-01-01T00:00:00Z\";\n"
+		"    }\n    time1 {\n        String units \"Hour since 2002-01-01T00:00:00Z\";\n    }\n    time {\n"
+		"        String long_name \"time\";\n        String units \"hour since 2028-02-29T06:30:00Z\";\n    }\n}\n";
+	static const char none[] = "Attributes {\n    time {\n        String units \"days since 2028-02-29\";\n    }\n}\n";
+	double leap = 0.0;
+	check("cloudcast: of several axes it is the one named time whose moment is read, a leap day's too, and a text "
+		"that counts otherwise gives none", cloudcast_reference(other, sizeof other - 1, &leap) &&
+		leap == (double)utc_time(2028, 2, 29, 6) + 1800.0 && !cloudcast_reference(none, sizeof none - 1, &leap) &&
+		!cloudcast_reference(other, 40, &leap));
+
+	size_t times_bytes = 0;
+	uint8_t *const times = read_file("tests/gfs/time.dods", &times_bytes);
+	static double hours[CLOUDCAST_TIMES_MAX];
+	const uint32_t count = times ? cloudcast_times(times, times_bytes, hours, CLOUDCAST_TIMES_MAX) : 0;
+	uint32_t first = 0;
+	uint32_t late = 0;
+	check("cloudcast: the server's 371 times are three hours apart from its moment, and the step 12 hours before "
+		"24 December, 12:00, is its 240th, with 21 more after it", count == 371 && hours[0] == 0.0 && hours[244] == 732.0 &&
+		cloudcast_first(hours, count, moment, (double)utc_time(2026, 12, 24, 0), CLOUDCAST_STEPS, &first) && first == 240);
+	check("cloudcast: a moment between the server's times, or with too few after it, or before them all, isn't found",
+		count == 371 && !cloudcast_first(hours, count, moment, (double)utc_time(2026, 12, 24, 1), 4, &late) &&
+		!cloudcast_first(hours, count, moment, moment + 1104.0 * 3600.0, 4, &late) &&
+		cloudcast_first(hours, count, moment, moment + 1104.0 * 3600.0, 3, &late) && late == 368 &&
+		!cloudcast_first(hours, count, moment, moment - 3.0 * 3600.0, 2, &late) &&
+		cloudcast_times(times, times_bytes, hours, 100) == 0 && cloudcast_times(times, times_bytes - 9, hours, 2048) == 0);
+	free(times);
+
+	static const char *const paths[CLOUDCAST_LAYERS] = {
+		"tests/gfs/low.dods.gz", "tests/gfs/middle.dods.gz", "tests/gfs/high.dods.gz",
+	};
+	CloudcastLayer layers[CLOUDCAST_LAYERS];
+	char why[CLOUDCAST_WHY_MAX];
+	bool read = true;
+	bool of_this_earth = true;
+	for (uint32_t layer = 0; layer < CLOUDCAST_LAYERS; layer++) {
+		size_t size_bytes = 0;
+		uint8_t *const answer = read_packed(paths[layer], &size_bytes);
+		const bool there = answer != NULL;
+		const bool parsed = there && cloudcast_layer_parse(&layers[layer], moment, answer, size_bytes, why);
+		free(answer);
+		if (!parsed) {
+			app_log("cloudcast: %s: %s", paths[layer], there ? why : "not there");
+			memset(&layers[layer], 0, sizeof layers[layer]);
+			read = false;
+			continue;
+		}
+		read = read && layers[layer].steps == 1 && layers[layer].times[0] == (double)utc_time(2026, 12, 24, 12);
+		// Bytes read the wrong way round give no such sky: a tenth to nine tenths of it covered, some of it
+		// wholly and some not at all.
+		uint32_t whole = 0;
+		uint32_t clear = 0;
+		double sum = 0.0;
+		for (uint32_t i = 0; i < CLOUDCAST_ROWS * CLOUDCAST_COLS; i++) {
+			whole += layers[layer].percent[i] == 100;
+			clear += layers[layer].percent[i] == 0;
+			sum += layers[layer].percent[i];
+		}
+		const double mean = sum / (CLOUDCAST_ROWS * CLOUDCAST_COLS);
+		app_log("cloudcast: the model's %s cloud covers %.0f%% of the sample's places on average, %u of them wholly "
+			"and %u not at all", cloudcast_layer_name(layer), mean, (unsigned)whole, (unsigned)clear);
+		of_this_earth = of_this_earth && mean > 10.0 && mean < 90.0 && whole > 500 && clear > 500;
+	}
+	check("cloudcast: the server's three layers read as one step each, of 24 December 2026, 12:00 UTC", read);
+	check("cloudcast: each layer covers a part of the sky, some of it wholly and some not at all", read && of_this_earth);
+
+	// The values a place's covers come to in the map.
+	const float clear_value = (float)cloudcast_value(0.0f, 0.0f, 0.0f) / 255.0f;
+	const float full = CLOUDS_FULL - CLOUDS_CLEAR;
+	const float low_deck = ((float)cloudcast_value(1.0f, 0.0f, 0.0f) / 255.0f - CLOUDS_CLEAR) / full;
+	const float low_half = ((float)cloudcast_value(0.5f, 0.0f, 0.0f) / 255.0f - CLOUDS_CLEAR) / full;
+	const float storm = ((float)cloudcast_value(1.0f, 1.0f, 1.0f) / 255.0f - CLOUDS_CLEAR) / full;
+	CloudsLayer drawn;
+	clouds_layer(0.01f, &drawn);
+	check("cloudcast: a clear sky is the map's clear; low cloud over all the sky is a deck, over half of it isn't "
+		"one by itself; and all three layers stand the tallest, short of the map's whole",
+		near(clear_value, CLOUDS_CLEAR, 0.003f) && low_deck > drawn.crisp[0] && low_half < drawn.crisp[0] &&
+		cloudcast_value(1.0f, 1.0f, 0.0f) > cloudcast_value(1.0f, 0.0f, 0.0f) &&
+		cloudcast_value(0.0f, 0.0f, 1.0f) > cloudcast_value(0.0f, 0.0f, 0.5f) && storm > 0.7f && storm < 0.9f &&
+		cloudcast_value(2.0f, -1.0f, 0.0f) == cloudcast_value(1.0f, 0.0f, 0.0f));
+
+	Cloudcast sample;
+	const bool made = read && cloudcast_make(&sample, layers, why);
+	if (made) {
+		uint32_t least = 255;
+		uint32_t most = 0;
+		for (uint32_t i = 0; i < CLOUDCAST_ROWS * CLOUDCAST_COLS; i++) {
+			least = sample.values[i] < least ? sample.values[i] : least;
+			most = sample.values[i] > most ? sample.values[i] : most;
+		}
+		check("cloudcast: the sample's map runs from a clear sky to all three layers' cloud",
+			sample.steps == 1 && least == cloudcast_value(0.0f, 0.0f, 0.0f) && most == cloudcast_value(1.0f, 1.0f, 1.0f) &&
+			cloudcast_holds(&sample, sample.times[0]) && !cloudcast_holds(&sample, sample.times[0] + 1.0));
+		cloudcast_free(&sample);
+	} else {
+		check("cloudcast: the sample's three layers make a map", false);
+	}
+	for (uint32_t layer = 0; layer < CLOUDCAST_LAYERS; layer++)
+		cloudcast_layer_free(&layers[layer]);
+
+	// Answers made here: two steps with one cloud, a clear sky, and ones the app must refuse.
+	size_t size_bytes = 0;
+	uint8_t *answer = make_cover_answer(2, 720.0, 90.0f, one_cloud, &size_bytes);
+	CloudcastLayer low;
+	CloudcastLayer clear_layer;
+	CloudcastLayer refused;
+	const bool low_read = cloudcast_layer_parse(&low, moment, answer, size_bytes, why);
+	check("cloudcast: an answer of two steps reads, its times as moments, a place the server has no number for as clear",
+		low_read && low.steps == 2 && low.times[0] == moment + 720.0 * 3600.0 && low.times[1] == low.times[0] + 10800.0 &&
+		low.percent[50 * CLOUDCAST_COLS + 260] == 50 && low.percent[(CLOUDCAST_ROWS + 50) * CLOUDCAST_COLS + 260] == 100 &&
+		low.percent[120 * CLOUDCAST_COLS + 30] == 0 && low.percent[0] == 0);
+	check("cloudcast: an answer cut short is refused, with why",
+		!cloudcast_layer_parse(&refused, moment, answer, size_bytes - 100, why) && why[0] && !refused.percent);
+	free(answer);
+	answer = make_cover_answer(1, 720.0, -90.0f, one_cloud, &size_bytes);
+	check("cloudcast: an answer that runs from the south pole up is refused, as the app counts on the north first",
+		!cloudcast_layer_parse(&refused, moment, answer, size_bytes, why) && why[0]);
+	free(answer);
+	static const char error[] = "Error {\n    code = 400;\n    message = \"Illegal Range for dimension 0\";\n};\n";
+	check("cloudcast: what the server says in place of an answer is the reason given",
+		!cloudcast_layer_parse(&refused, moment, (const uint8_t *)error, sizeof error - 1, why) &&
+		strstr(why, "Illegal Range") != NULL);
+	answer = make_cover_answer(2, 720.0, 90.0f, no_cloud, &size_bytes);
+	const bool clear_read = cloudcast_layer_parse(&clear_layer, moment, answer, size_bytes, why);
+	free(answer);
+	answer = make_cover_answer(2, 723.0, 90.0f, no_cloud, &size_bytes);
+	CloudcastLayer other_hours;
+	const bool other_read = cloudcast_layer_parse(&other_hours, moment, answer, size_bytes, why);
+	free(answer);
+	if (!low_read || !clear_read || !other_read) {
+		check("cloudcast: the answers made here read", false);
+		return;
+	}
+	const CloudcastLayer mixed[CLOUDCAST_LAYERS] = { low, clear_layer, other_hours };
+	Cloudcast cast;
+	check("cloudcast: layers of other hours than one another make no map",
+		!cloudcast_make(&cast, mixed, why) && why[0] && !cast.values);
+	const CloudcastLayer alike[CLOUDCAST_LAYERS] = { low, clear_layer, clear_layer };
+	const bool cast_made = cloudcast_make(&cast, alike, why);
+	check("cloudcast: three layers of the same steps make a map a step", cast_made && cast.steps == 2);
+	if (!cast_made)
+		return;
+	// The cloud's place, and a place far from it.
+	const float lat = 40.0f * APP_DEGREES;
+	const float lon = -100.0f * APP_DEGREES;
+	const double start = cast.times[0];
+	const float deck = (float)cloudcast_value(1.0f, 0.0f, 0.0f) / 255.0f;
+	const float half = (float)cloudcast_value(0.5f, 0.0f, 0.0f) / 255.0f;
+	check("cloudcast: the map's value at a place and a moment is between its steps and its places: the cloud at 40 "
+		"north, 100 west, grows from the first step to the second, and far from it the sky is clear",
+		near(cloudcast_at(&cast, start, lat, lon), half, 0.005f) &&
+		near(cloudcast_at(&cast, start + 10800.0, lat, lon), deck, 0.005f) &&
+		near(cloudcast_at(&cast, start + 5400.0, lat, lon), (half + deck) / 2.0f, 0.005f) &&
+		near(cloudcast_at(&cast, start + 5400.0, -lat, lon), clear_value, 0.005f) &&
+		near(cloudcast_at(&cast, start + 5400.0, lat, lon + APP_PI), clear_value, 0.005f) &&
+		near(cloudcast_at(&cast, start - 99.0, lat, lon), half, 0.005f) &&
+		near(cloudcast_at(&cast, start, 43.5f * APP_DEGREES, lon), (half + clear_value) / 2.0f, 0.01f));
+
+	// A moment's map on the cube: the cloud is where a lookup toward its place finds it, as it is at that moment,
+	// and nowhere else; every level is the one before it averaged; and a moment outside the steps fills nothing.
+	CloudcastWrap wrap;
+	CloudcastCube cube;
+	const bool room = cloudcast_wrap_make(&wrap) && cloudcast_cube_make(&cube);
+	check("cloudcast: there is room for the cube and what wraps a map onto it", room);
+	if (room) {
+		const bool filled = cloudcast_cube_fill(&cast, &wrap, start + 5400.0, &cube);
+		const Vec3 toward = sphere_point(lat, lon);
+		const Vec3 away = sphere_point(-lat, lon);
+		const Vec3 pole = sphere_point(90.0f * APP_DEGREES, 0.0f);
+		const Vec3 seam = sphere_point(0.0f, -0.2f * APP_DEGREES);
+		bool everywhere = true;
+		uint32_t cloudy = 0;
+		for (uint32_t face = 0; face < CLOUDCAST_FACES && filled; face++) {
+			for (uint32_t j = 0; j < CLOUDCAST_FACE_SIZE; j += 3) {
+				for (uint32_t i = 0; i < CLOUDCAST_FACE_SIZE; i += 3) {
+					const float s = (2.0f * (float)i + 1.0f) / (float)CLOUDCAST_FACE_SIZE - 1.0f;
+					const float t = (2.0f * (float)j + 1.0f) / (float)CLOUDCAST_FACE_SIZE - 1.0f;
+					const Vec3 direction = vec3_normalize(clouds_face_direction(face, s, t));
+					const float on_cube = cloudcast_cube_at(&cube, direction.x, direction.y, direction.z);
+					const float on_map = cloudcast_at(&cast, start + 5400.0, asinf(direction.y),
+						atan2f(direction.x, direction.z));
+					everywhere = everywhere && fabsf(on_cube - on_map) < 0.012f;
+					cloudy += on_cube > clear_value + 0.05f;
+				}
+			}
+		}
+		check("cloudcast: the cube holds the map of the moment, the cloud toward its place and a clear sky elsewhere, "
+			"at the pole and across the meridian the map starts at too", filled && everywhere && cloudy > 2 && cloudy < 40 &&
+			near(cloudcast_cube_at(&cube, toward.x, toward.y, toward.z), (half + deck) / 2.0f, 0.012f) &&
+			near(cloudcast_cube_at(&cube, away.x, away.y, away.z), clear_value, 0.005f) &&
+			near(cloudcast_cube_at(&cube, pole.x, pole.y, pole.z), clear_value, 0.005f) &&
+			near(cloudcast_cube_at(&cube, seam.x, seam.y, seam.z), clear_value, 0.005f));
+		// A level's texel is the average of the four under it, and the last level is the whole face's.
+		bool averaged = filled;
+		for (uint32_t level = 1; level < CLOUDCAST_FACE_LEVELS && averaged; level++) {
+			const uint32_t fine = CLOUDCAST_FACE_SIZE >> (level - 1);
+			for (uint32_t face = 0; face < CLOUDCAST_FACES; face++) {
+				uint32_t sum_fine = 0;
+				uint32_t sum_coarse = 0;
+				for (uint32_t i = 0; i < fine * fine; i++)
+					sum_fine += cube.levels[level - 1][(size_t)face * fine * fine + i];
+				for (uint32_t i = 0; i < fine * fine / 4; i++)
+					sum_coarse += cube.levels[level][(size_t)face * (fine * fine / 4) + i];
+				averaged = averaged && fabsf((float)sum_fine / 4.0f - (float)sum_coarse) <= (float)(fine * fine) / 8.0f;
+			}
+		}
+		check("cloudcast: each smaller level of the cube is the one before it averaged", averaged);
+		const uint8_t before = cube.levels[0][0];
+		cube.levels[0][0] = 77;
+		check("cloudcast: a moment outside the steps held fills no cube",
+			!cloudcast_cube_fill(&cast, &wrap, start - 60.0, &cube) && cube.levels[0][0] == 77 &&
+			!cloudcast_cube_fill(&cast, &wrap, start + 10801.0, &cube) && cloudcast_cube_fill(&cast, &wrap, start, &cube) &&
+			cube.levels[0][0] == before);
+		cloudcast_cube_free(&cube);
+		cloudcast_wrap_free(&wrap);
+	}
+
+	// The file kept in the cache gives back the same clouds, and a file cut short or of another layout none.
+	uint8_t *packed = NULL;
+	const size_t packed_bytes = cloudcast_pack(&cast, &packed);
+	Cloudcast back;
+	const bool unpacked = packed_bytes > 0 && cloudcast_unpack(&back, packed, packed_bytes);
+	check("cloudcast: the file kept of the clouds gives them back as they were",
+		unpacked && back.steps == cast.steps && back.times[1] == cast.times[1] &&
+		memcmp(back.values, cast.values, (size_t)cast.steps * CLOUDCAST_ROWS * CLOUDCAST_COLS) == 0);
+	if (unpacked)
+		cloudcast_free(&back);
+	if (packed_bytes > 0) {
+		const bool cut = cloudcast_unpack(&back, packed, packed_bytes - 1);
+		packed[7] ^= 1;
+		check("cloudcast: a file cut short, or of another layout, gives none",
+			!cut && !cloudcast_unpack(&back, packed, packed_bytes) && !back.values);
+	}
+	free(packed);
+	cloudcast_free(&cast);
+	cloudcast_layer_free(&low);
+	cloudcast_layer_free(&clear_layer);
+	cloudcast_layer_free(&other_hours);
+}
+
 static void check_forecast(void)
 {
 	// What PacIOOS sent on 22 December 2026 for the temperature at two times, five latitudes and four longitudes,
@@ -1276,7 +1612,8 @@ static void check_clouds(void)
 			near(constants[21], 0.6f * layer.light_reach * layer.frequency, 1e-6f) &&
 			constants[23] == layer.clear &&
 			near(constants[24], layer.crisp[0], 1e-6f) && near(constants[27], layer.crisp[3], 1e-6f) &&
-			near(constants[31], layer.soft[3], 1e-6f));
+			near(constants[31], layer.soft[3], 1e-6f) && near(constants[32], 326.0f, 0.1f) &&
+			near(constants[33] * constants[32], 0.5f, 1e-5f));
 	// Their constant for the air between: from the ground, cloud 80 km off is mostly lost in it and cloud 2 km
 	// overhead is not; from as high as the camera goes, none is lost.
 	float low_constants[CLOUDS_CONSTANTS];
@@ -5483,6 +5820,7 @@ int main(void)
 	check_tile_plan();
 	check_pictures();
 	check_forecast();
+	check_cloudcast();
 	check_clouds();
 	check_city();
 	check_terrain();
