@@ -40,6 +40,7 @@
 #include "threads.h"
 #include "city_loader.h"
 #include "tile_loader.h"
+#include "video.h"
 #include "weather.h"
 #include "xsdk/gpu.h"
 #include "xsdk/kernel.h"
@@ -3900,6 +3901,8 @@ int main(void)
 	const bool with_street = street_loader_token(street_token);
 	app_log(with_street ? "app: a Mapillary token is here, so the car drives through street photographs"
 		: "app: no Mapillary token (mapillary.token), so there are no street photographs");
+	// The traffic cameras' video isn't shown yet: this says whether its decoder is in the build and opens.
+	(void)video_check();
 	const bool http = http_start();
 	if (http) {
 		// The watch says in the log where a silence of the network was, by trying the server most is asked of.
