@@ -84,10 +84,18 @@ enum {
 	EARTH_AROUND_M = 40075017,
 	// The heights below which a screenshot is taken by itself, the first time the ground there is sharp.
 	LOW_SHOTS = 2,
-	// The forecast's bar of colours, in pixels, and how many half lines of text below the title it starts.
+	// The forecast's bar of colours, in pixels.
 	LEGEND_WIDTH = 360,
 	LEGEND_HEIGHT = 14,
-	LEGEND_LINE_HALVES = 21,
+	// The card at the top left: how wide its lines may be, and how far its panel reaches past them, pixels.
+	HUD_CARD_WIDTH = 440,
+	HUD_PAD = 12,
+	// The lines of what the buttons do, and the most a line names.
+	HINT_ROWS = 2,
+	HINTS_MAX = 9,
+	// The cross in the frame's middle: how far each arm reaches from it, and how thick it is, pixels.
+	CROSS_REACH = 7,
+	CROSS_THICK = 2,
 	// The clouds' check wants at least this many places of each kind, thick with cloud and clear, to judge by, and
 	// this many in a hundred of each drawn as the map has them.
 	CLOUD_PLACES_MIN = 3,
@@ -101,6 +109,22 @@ static const uint32_t SPACE_ARGB = 0xFF000000;
 static const uint32_t TITLE_ARGB = 0xFFFFFFFF;
 static const uint32_t TEXT_ARGB = 0xFFD8E4F0;
 static const uint32_t DIM_ARGB = 0xFF8098B0;
+// Whose the app is, as it says of itself under its name.
+static const char DEVELOPER[] = "Calan Gordon Technologies";
+// The panels under the app's text: dark, the picture showing through, with a faint light edge. The developer's
+// line and the lit things are the accent's blue; a key's name is near white; and the pad's four buttons have
+// the colours they have on the pad.
+static const uint32_t PANEL_ARGB = 0xB8081018;
+static const uint32_t PANEL_EDGE_ARGB = 0x5090B8E0;
+static const uint32_t ACCENT_ARGB = 0xFF58C0FF;
+static const uint32_t KEY_ARGB = 0xFFF4F8FC;
+static const uint32_t PAD_A_ARGB = 0xFF6CC644;
+static const uint32_t PAD_B_ARGB = 0xFFE8503C;
+static const uint32_t PAD_X_ARGB = 0xFF4090F0;
+static const uint32_t PAD_Y_ARGB = 0xFFF0C030;
+// The cross in the frame's middle, and the dark about it that keeps it in sight over snow.
+static const uint32_t CROSS_ARGB = 0xE0FFFFFF;
+static const uint32_t CROSS_SHADE_ARGB = 0x70000000;
 // What is said of the yellow lines is as yellow.
 static const uint32_t YELLOW_ARGB = 0xFFFFD840;
 // The blue of a line of panoramas (src/roads.c), for the words about them.
@@ -394,7 +418,12 @@ typedef struct {
 	// Seconds the D-pad has moved the clock from now, and how long it has been held.
 	double clock_offset;
 	float clock_held_seconds;
+	// Whether the app's text shows, and with it the lines of how its sources stand: X goes from the text alone
+	// to those too, to none, and round. The panels under the text, made each frame.
 	bool hud;
+	bool details;
+	GlobePanel panels[GLOBE_PANELS_MAX];
+	uint32_t panel_count;
 	// Whether the borders and the names of places show, which D-pad down changes; the frames the borders were
 	// drawn in; and the most names that stood in a frame.
 	bool atlas_on;
@@ -1578,8 +1607,15 @@ static void steer(App *app, const INPUT_GAMEPAD *pad, uint16_t buttons, float se
 		: fmaxf(app->clouds_amount - clouds_step, 0.0f);
 	if (pressed & INPUT_GAMEPAD_DPAD_DOWN)
 		app->atlas_on = !app->atlas_on;
-	if (pressed & INPUT_GAMEPAD_X)
-		app->hud = !app->hud;
+	if (pressed & INPUT_GAMEPAD_X) {
+		// The text; the text with how the sources stand; neither.
+		if (app->hud && !app->details) {
+			app->details = true;
+		} else {
+			app->hud = !app->hud;
+			app->details = false;
+		}
+	}
 	steer_forecast(app, pressed, buttons, seconds);
 
 	if (app->driving)
@@ -1616,14 +1652,189 @@ static double map_latitude(const App *app)
 	return app->earth_view ? earth_latitude(app->camera.lat) : app->camera.lat;
 }
 
-// Where the forecast's bar of colours goes, in pixels: x, y, width and height. Under the text at the top left.
+// How far down the frame the lines of the card at the top left are, in pixels: the app's name, whose it is, the
+// place looked at and the moment shown, what the forecast says for the place, and, while a field of the forecast
+// shows, its name, its bar of colours and the numbers under that. Then the card's lower edge, and under it the
+// first of the lines of how the app's sources stand.
+typedef struct {
+	int32_t title;
+	int32_t developer;
+	int32_t place;
+	int32_t when;
+	int32_t here;
+	int32_t field;
+	int32_t legend;
+	int32_t ticks;
+	int32_t end;
+	int32_t details;
+} HudRows;
+
+static void hud_rows(const App *app, HudRows *rows)
+{
+	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
+	const int32_t big = app->width >= MAX_WIDTH ? 2 : 1;
+	rows->title = (int32_t)(app->height / 18);
+	rows->developer = rows->title + line * big + 2;
+	rows->place = rows->developer + line + 10;
+	rows->when = rows->place + line + 2;
+	rows->here = rows->when + line + 8;
+	rows->field = rows->here + line + 8;
+	rows->legend = rows->field + line + 4;
+	rows->ticks = rows->legend + LEGEND_HEIGHT + 2;
+	const bool field = app->field_drawn >= 0 && app->field_amount > 0.0f;
+	rows->end = (field ? rows->ticks : rows->here) + line + HUD_PAD;
+	rows->details = rows->end + 8;
+}
+
+// Where the forecast's bar of colours goes, in pixels: x, y, width and height. On the card at the top left.
 static void legend_place(const App *app, float place[4])
 {
-	const uint32_t big = app->width >= MAX_WIDTH ? 2 : 1;
+	HudRows rows;
+	hud_rows(app, &rows);
 	place[0] = (float)(app->width / 20);
-	place[1] = (float)(app->height / 18 + XSDK_TEXT_CELL_HEIGHT * big + XSDK_TEXT_CELL_HEIGHT * LEGEND_LINE_HALVES / 2);
+	place[1] = (float)rows.legend;
 	place[2] = (float)LEGEND_WIDTH;
 	place[3] = (float)LEGEND_HEIGHT;
+}
+
+// What a button does, as the lines at the bottom left say it: the button's colour on the pad, or none for a
+// key that has no colour of its own; its name; and what it does.
+typedef struct {
+	uint32_t argb;
+	const char *key;
+	const char *does;
+} Hint;
+
+// The buttons' lines for what the app is doing: the first is of the sticks and the pad's four, the second of
+// the rest. How many a line names.
+static uint32_t hints_for(const App *app, uint32_t row, Hint hints[HINTS_MAX])
+{
+	uint32_t count = 0;
+	if (row == 1) {
+		hints[count++] = (Hint){ 0, "LB RB", "Forecast" };
+		hints[count++] = (Hint){ 0, "Start", "Play the hours" };
+		hints[count++] = (Hint){ 0, "D-pad", "Clock (up: now, down: names)" };
+		hints[count++] = (Hint){ PAD_Y_ARGB, "Y", "Photo" };
+		hints[count++] = (Hint){ 0, "Back", "Exit" };
+		return count;
+	}
+	if (app->driving && app->street_view) {
+		hints[count++] = (Hint){ 0, "RT", "Go" };
+		hints[count++] = (Hint){ 0, "L-stick", "Hold for the next turn" };
+		hints[count++] = (Hint){ 0, "LT", "Turn back" };
+		hints[count++] = (Hint){ 0, "R-stick", "Look round" };
+		hints[count++] = (Hint){ 0, "L-click", "Leave the photographs" };
+	} else if (app->driving) {
+		hints[count++] = (Hint){ 0, "L-stick", "Steer" };
+		hints[count++] = (Hint){ 0, "RT LT", "Go, brake" };
+		hints[count++] = (Hint){ 0, "R-stick", "Look (click: view)" };
+		if (app->with_street)
+			hints[count++] = (Hint){ 0, "L-click", app->street_on ? "Street view off" : "Street view on" };
+		hints[count++] = (Hint){ PAD_A_ARGB, "A", "Get out" };
+		hints[count++] = (Hint){ PAD_B_ARGB, "B", "Clouds" };
+		hints[count++] = (Hint){ PAD_X_ARGB, "X", "Display" };
+	} else {
+		hints[count++] = (Hint){ 0, "L-stick", "Fly" };
+		hints[count++] = (Hint){ 0, "R-stick", "Look (click: level)" };
+		hints[count++] = (Hint){ 0, "LT RT", "Height" };
+		hints[count++] = (Hint){ PAD_A_ARGB, "A", "Car" };
+		hints[count++] = (Hint){ PAD_B_ARGB, "B", "Clouds" };
+		hints[count++] = (Hint){ PAD_X_ARGB, "X", "Display" };
+	}
+	return count;
+}
+
+// How wide a line of them is written, in pixels: a button's dot, its name, what it does, and three letters'
+// room before the next.
+static int32_t hints_width(const Hint *hints, uint32_t count)
+{
+	size_t letters = 0;
+	for (uint32_t i = 0; i < count; i++)
+		letters += (hints[i].argb ? 1 : 0) + strlen(hints[i].key) + 1 + strlen(hints[i].does) + (i + 1 < count ? 3 : 0);
+	return (int32_t)letters * (int32_t)XSDK_TEXT_CELL_WIDTH;
+}
+
+static void hints_draw(const Hint *hints, uint32_t count, int32_t x, int32_t y)
+{
+	const int32_t cell = (int32_t)XSDK_TEXT_CELL_WIDTH;
+	for (uint32_t i = 0; i < count; i++) {
+		if (hints[i].argb) {
+			// A filled circle, as the pad's buttons are.
+			xsdk_text_draw(x, y, 1, hints[i].argb, "\xE2\x97\x8F");
+			x += cell;
+		}
+		xsdk_text_draw(x, y, 1, KEY_ARGB, hints[i].key);
+		x += cell * ((int32_t)strlen(hints[i].key) + 1);
+		xsdk_text_draw(x, y, 1, DIM_ARGB, hints[i].does);
+		x += cell * ((int32_t)strlen(hints[i].does) + 3);
+	}
+}
+
+// The top of the last line of text at the bottom left, and of the first of the buttons' lines over the lines
+// of whose the pictures are: a line higher while a car's credit is over Google's.
+static int32_t hud_bottom(const App *app)
+{
+	return (int32_t)app->height - (int32_t)(app->height / 18) - (int32_t)XSDK_TEXT_CELL_HEIGHT;
+}
+
+static int32_t hints_top(const App *app)
+{
+	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
+	return hud_bottom(app) - (app->globe.earth_drawn && app->car.placed ? line : 0) - line * 9 / 2;
+}
+
+// Whether a car that is on none of the street's photographs is told where the nearest are, a line over the
+// buttons' lines.
+static bool street_hinted(const App *app)
+{
+	return app->driving && app->with_street && app->street_on && !app->street_view;
+}
+
+// The panels under the app's text, for the globe to draw before the text is: the card at the top left, the
+// buttons' lines, and the cross in the frame's middle, which is what a place is chosen with. How many.
+static uint32_t hud_panels(const App *app, GlobePanel panels[GLOBE_PANELS_MAX])
+{
+	uint32_t count = 0;
+	if (!app->hud)
+		return 0;
+	const float left = (float)(app->width / 20);
+	const float pad = (float)HUD_PAD;
+	const float line = (float)XSDK_TEXT_CELL_HEIGHT;
+	HudRows rows;
+	hud_rows(app, &rows);
+	panels[count++] = (GlobePanel){
+		.x = left - pad, .y = (float)rows.title - pad, .width = (float)HUD_CARD_WIDTH + pad * 2.0f,
+		.height = (float)rows.end - ((float)rows.title - pad), .radius = 10.0f, .edge = 1.0f,
+		.fill_argb = PANEL_ARGB, .edge_argb = PANEL_EDGE_ARGB,
+	};
+	Hint hints[HINTS_MAX];
+	int32_t widest = 0;
+	for (uint32_t row = 0; row < HINT_ROWS; row++) {
+		const int32_t width = hints_width(hints, hints_for(app, row, hints));
+		widest = width > widest ? width : widest;
+	}
+	const float over = street_hinted(app) ? line : 0.0f;
+	panels[count++] = (GlobePanel){
+		.x = left - pad, .y = (float)hints_top(app) - 6.0f - over, .width = (float)widest + pad * 2.0f,
+		.height = line * (float)HINT_ROWS + 10.0f + over, .radius = 8.0f, .edge = 1.0f,
+		.fill_argb = PANEL_ARGB, .edge_argb = PANEL_EDGE_ARGB,
+	};
+	// The cross, over a dark one a pixel wider all round. Not from the car, where the road is looked at.
+	if (!app->driving) {
+		const float x = floorf((float)app->width / 2.0f);
+		const float y = floorf((float)app->height / 2.0f);
+		const float reach = (float)CROSS_REACH;
+		const float thick = (float)CROSS_THICK;
+		for (uint32_t shade = 2; shade-- > 0;) {
+			const float more = (float)shade;
+			const uint32_t argb = shade ? CROSS_SHADE_ARGB : CROSS_ARGB;
+			panels[count++] = (GlobePanel){ .x = x - reach - more, .y = y - thick / 2.0f - more,
+				.width = (reach + more) * 2.0f, .height = thick + more * 2.0f, .radius = 1.0f, .fill_argb = argb };
+			panels[count++] = (GlobePanel){ .x = x - thick / 2.0f - more, .y = y - reach - more,
+				.width = thick + more * 2.0f, .height = (reach + more) * 2.0f, .radius = 1.0f, .fill_argb = argb };
+		}
+	}
+	return count;
 }
 
 // Where the timeline's bar is, in pixels from the frame's top left: x, y, width and height, in the middle over
@@ -1705,14 +1916,11 @@ static void draw_timeline_text(const App *app)
 	xsdk_text_draw((int32_t)(place[0] + place[2] / 2.0f) - (int32_t)text_width / 2, under + line, 1, DIM_ARGB, whose);
 }
 
-// The forecast's lines of the text at the top left, from `y` down: how it stands, what it says for the place the
-// camera looks at, and the numbers along the bar of the field that shows.
-static void draw_forecast_hud(const App *app, time_t utc, int32_t left, int32_t y)
+// The forecast's lines of the card at the top left: what it says for the place the camera looks at, and the
+// name of the field that shows with the numbers along its bar.
+static void draw_forecast_hud(const App *app, time_t utc, int32_t left, const HudRows *rows)
 {
-	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
 	char text[TEXT_LINE_MAX];
-	weather_status(text, sizeof text);
-	xsdk_text_draw(left, y, 1, DIM_ARGB, text);
 
 	// The place under the middle of the frame, at the moment shown.
 	size_t length = 0;
@@ -1733,7 +1941,9 @@ static void draw_forecast_hud(const App *app, time_t utc, int32_t left, int32_t 
 		length += (size_t)more;
 	}
 	if (length > 0)
-		xsdk_text_draw(left, y + line * 3 / 2, 1, TEXT_ARGB, text);
+		xsdk_text_draw(left, rows->here, 1, TEXT_ARGB, text);
+	else
+		xsdk_text_draw(left, rows->here, 1, DIM_ARGB, "Here: the forecast is on its way");
 
 	if (app->field_drawn < 0 || app->field_amount <= 0.0f)
 		return;
@@ -1744,18 +1954,18 @@ static void draw_forecast_hud(const App *app, time_t utc, int32_t left, int32_t 
 	// Outside its hours the field stays as it is at its first or its last.
 	const char *outside = "";
 	if ((double)utc < first)
-		outside = "  (before the forecast: its first hour)";
+		outside = "  (its first hour)";
 	else if ((double)utc > last)
-		outside = "  (past the forecast: its last hour)";
+		outside = "  (its last hour)";
 	(void)snprintf(text, sizeof text, "%s%s", forecast_name(field), outside);
-	xsdk_text_draw(left, y + line * 3, 1, TITLE_ARGB, text);
+	xsdk_text_draw(left, rows->field, 1, TITLE_ARGB, text);
 
 	// The bar itself is the globe's to draw; its numbers go under it, each centred on its value's place.
 	float place[4];
 	legend_place(app, place);
 	float ticks[FORECAST_TICKS_MAX];
 	const uint32_t count = forecast_ticks(field, ticks);
-	const int32_t under = (int32_t)(place[1] + place[3]) + 2;
+	const int32_t under = rows->ticks;
 	for (uint32_t i = 0; i < count; i++) {
 		uint32_t width = 0;
 		uint32_t height = 0;
@@ -2100,8 +2310,10 @@ static void draw_names(App *app)
 	// The lines at the top left, longer down with the forecast's; the frame rate and the logos at the top right;
 	// and the lines at the bottom, of which Google's stay when the others are hidden, a line more with the car's.
 	const float lines_more = app->car.placed ? 1.0f : 0.0f;
+	HudRows rows;
+	hud_rows(app, &rows);
 	const AtlasBox text_taken[] = {
-		{ 0.0f, 0.0f, left + NAMES_CLEAR_RIGHT, top + line * (app->field_drawn >= 0 ? 15.0f : 9.0f) },
+		{ 0.0f, 0.0f, left + (float)(HUD_CARD_WIDTH + HUD_PAD) + 8.0f, (float)rows.end + 8.0f },
 		{ width - left - NAMES_CLEAR_LOGOS, 0.0f, width, top + line * 4.5f },
 		{ 0.0f, height - top - line * (7.5f + lines_more), width, height },
 	};
@@ -2110,11 +2322,14 @@ static void draw_names(App *app)
 		{ 0.0f, height - top - line * (3.5f + lines_more), width, height },
 	};
 	// The little map and what is written beside it are the app's text too.
-	AtlasBox taken[5];
+	AtlasBox taken[8];
 	uint32_t taken_count = 0;
 	if (app->hud) {
 		memcpy(taken, text_taken, sizeof text_taken);
 		taken_count = 3;
+		// The lines of how the sources stand, under the card, reach most of the way across.
+		if (app->details)
+			taken[taken_count++] = (AtlasBox){ 0.0f, (float)rows.end, width - left, (float)rows.details + line * 4.0f };
 	} else if (globe->earth_drawn) {
 		memcpy(taken, owners_taken, sizeof owners_taken);
 		taken_count = 2;
@@ -2152,11 +2367,13 @@ static void draw_hud(const App *app, time_t utc)
 	const int32_t left = (int32_t)(app->width / 20);
 	const int32_t top = (int32_t)(app->height / 18);
 	const uint32_t big = app->width >= MAX_WIDTH ? 2 : 1;
-	const int32_t big_line = (int32_t)(XSDK_TEXT_CELL_HEIGHT * big);
+	HudRows rows;
+	hud_rows(app, &rows);
 	const int32_t line = (int32_t)XSDK_TEXT_CELL_HEIGHT;
 	char text[TEXT_LINE_MAX];
 
-	xsdk_text_draw(left, top, big, TITLE_ARGB, "WeatherGuru 360");
+	xsdk_text_draw(left, rows.title, big, TITLE_ARGB, "WeatherGuru 360");
+	xsdk_text_draw(left, rows.developer, 1, ACCENT_ARGB, DEVELOPER);
 
 	const Camera *const camera = &app->camera;
 	const float lat = (float)map_latitude(app) / APP_DEGREES;
@@ -2170,23 +2387,25 @@ static void draw_hud(const App *app, time_t utc)
 	else
 		(void)snprintf(text, sizeof text, "%.2f\xC2\xB0%c  %.2f\xC2\xB0%c   %.0f %s up", fabsf(lat), lat < 0.0f ? 'S' : 'N',
 			fabsf(lon), lon < 0.0f ? 'W' : 'E', low ? up_km * 1000.0f : up_km, low ? "m" : "km");
-	xsdk_text_draw(left, top + big_line + line / 2, 1, TEXT_ARGB, text);
+	xsdk_text_draw(left, rows.place, 1, TEXT_ARGB, text);
 
 	struct tm tm;
 	gmtime_r(&utc, &tm);
 	char when[48];
 	(void)strftime(when, sizeof when, "%a %d %b %Y  %H:%M UTC", &tm);
 	const double hours = app->clock_offset / 3600.0;
-	if (app->playing)
-		(void)snprintf(text, sizeof text, "%s  (%+.1f h from now, playing)", when, hours);
-	else if (fabs(hours) >= 0.05)
-		(void)snprintf(text, sizeof text, "%s  (%+.1f h from now)", when, hours);
+	if (app->playing || fabs(hours) >= 0.05)
+		(void)snprintf(text, sizeof text, "%s   %+.1f h", when, hours);
 	else
 		(void)snprintf(text, sizeof text, "%s", when);
-	xsdk_text_draw(left, top + big_line + line * 2, 1, TEXT_ARGB, text);
+	xsdk_text_draw(left, rows.when, 1, TEXT_ARGB, text);
+	draw_forecast_hud(app, utc, left, &rows);
+
+	// How the app's sources stand: three lines under the card, for whoever asks for them with X.
 
 	net_status(text, sizeof text);
-	xsdk_text_draw(left, top + big_line + line * 7 / 2, 1, DIM_ARGB, text);
+	if (app->details)
+		xsdk_text_draw(left, rows.details, 1, DIM_ARGB, text);
 
 	const Globe *const globe = &app->globe;
 	// A silence of the network is said on screen, as nothing sharpens while it lasts and nothing else says why.
@@ -2238,15 +2457,24 @@ static void draw_hud(const App *app, time_t utc)
 		const size_t length = strlen(text);
 		(void)snprintf(text + length, sizeof text - length, "   Buildings: %u", (unsigned)globe->city.buildings_shown);
 	}
-	xsdk_text_draw(left, top + big_line + line * 5, 1, DIM_ARGB, text);
-	draw_forecast_hud(app, utc, left, top + big_line + line * 13 / 2);
+	if (app->details) {
+		xsdk_text_draw(left, rows.details + line * 5 / 4, 1, DIM_ARGB, text);
+		weather_status(text, sizeof text);
+		xsdk_text_draw(left, rows.details + line * 5 / 2, 1, DIM_ARGB, text);
+	} else if (silent_s > 0) {
+		// A silence of the network is said whatever else is hidden: nothing sharpens while it lasts.
+		(void)snprintf(text, sizeof text, "The network has been silent for %u s", silent_s);
+		xsdk_text_draw(left, rows.details, 1, YELLOW_ARGB, text);
+	}
 	draw_timeline_text(app);
 
 	uint32_t text_width = 0;
 	uint32_t text_height = 0;
-	(void)snprintf(text, sizeof text, "%.0f fps", app->frame_seconds > 0.0f ? 1.0f / app->frame_seconds : 0.0f);
-	xsdk_text_measure(text, 1, &text_width, &text_height);
-	xsdk_text_draw((int32_t)(app->width - text_width) - left, top, 1, DIM_ARGB, text);
+	if (app->details) {
+		(void)snprintf(text, sizeof text, "%.0f fps", app->frame_seconds > 0.0f ? 1.0f / app->frame_seconds : 0.0f);
+		xsdk_text_measure(text, 1, &text_width, &text_height);
+		xsdk_text_draw((int32_t)(app->width - text_width) - left, top, 1, DIM_ARGB, text);
+	}
 	if (app->seconds < app->resumed_until) {
 		static const char notice[] = "The app stopped, and has started itself again";
 		xsdk_text_measure(notice, 1, &text_width, &text_height);
@@ -2254,8 +2482,6 @@ static void draw_hud(const App *app, time_t utc)
 	}
 
 	const int32_t bottom = (int32_t)app->height - top - line;
-	// With Google's tiles the car's credit is over their lines, and the help a line higher for it.
-	const int32_t help = bottom - (globe->earth_drawn && app->car.placed ? line : 0);
 	// A car that the street's photographs are on for, and that is on none: where the nearest are.
 	if (app->driving && app->with_street && app->street_on && !app->street_view) {
 		// A panorama, which shows all the way round, is what is pointed to if the list has one.
@@ -2281,21 +2507,14 @@ static void draw_hud(const App *app, time_t utc)
 				"ones forward photos");
 		else
 			(void)snprintf(text, sizeof text, "Street view: looking for photographs about the car");
-		xsdk_text_draw(left, help - line * 11 / 2, 1, app->hint_round && !app->hint_joining ? ROUND_ARGB : YELLOW_ARGB,
+		xsdk_text_draw(left, hints_top(app) - line, 1, app->hint_round && !app->hint_joining ? ROUND_ARGB : YELLOW_ARGB,
 			text);
 	}
-	xsdk_text_draw(left, help - line * 9 / 2, 1, DIM_ARGB,
-		app->driving ?
-		(app->with_street ?
-		(app->street_view ?
-		"On the street's photographs. RT: go   Hold left/right: next turn   LT: turn back   Right stick: look round" :
-		(app->street_on ?
-		"Left stick: steer (click: street view off)   Triggers: go, brake   Right stick: look (click: view)   A: get out" :
-		"Left stick: steer (click: street view on)   Triggers: go, brake   Right stick: look (click: view)   A: get out")) :
-		"Left stick: steer   Triggers: go and brake   Right stick: look (click: view)   A: get out   B: clouds   X: text") :
-		"Left stick: fly   Right stick: look (click: level)   Triggers: height   A: car   B: clouds   X: text");
-	xsdk_text_draw(left, help - line * 7 / 2, 1, DIM_ARGB,
-		"LB/RB: forecast   Start: play the hours   D-pad: clock (up: now, down: names)   Y: screenshot   Back: exit");
+	Hint hints[HINTS_MAX];
+	for (uint32_t row = 0; row < HINT_ROWS; row++) {
+		const uint32_t count = hints_for(app, row, hints);
+		hints_draw(hints, count, left, hints_top(app) + line * (int32_t)row);
+	}
 	if (globe->street_drawn) {
 		draw_street_owners(app, left, bottom);
 		return;
@@ -2310,11 +2529,12 @@ static void draw_hud(const App *app, time_t utc)
 	if (globe->city.shown > 0.0f)
 		xsdk_text_draw(left, bottom - line * 6, 1, DIM_ARGB,
 			"Buildings: OpenFreeMap \xC2\xA9 OpenMapTiles Data from OpenStreetMap");
-	if (lines_drawn(app))
-		xsdk_text_draw(left, bottom - line * 4, 1, DIM_ARGB,
-			"Yellow lines: where Mapillary (mapillary.com) has street photographs; blue: 360 ones. CC BY-SA 4.0.");
-	if (app->atlas_on)
-		xsdk_text_draw(left, bottom - line * 5 / 2, 1, DIM_ARGB, "Borders and names: Natural Earth.");
+		xsdk_text_draw(left, bottom - line * 5 / 2, 1, DIM_ARGB, lines_drawn(app) ?
+			"Borders and names: Natural Earth.   Yellow and blue lines: Mapillary (mapillary.com), CC BY-SA 4.0." :
+			"Borders and names: Natural Earth.");
+	else if (lines_drawn(app))
+		xsdk_text_draw(left, bottom - line * 5 / 2, 1, DIM_ARGB,
+			"Yellow and blue lines: where Mapillary (mapillary.com) has street photographs. CC BY-SA 4.0.");
 	// EOX's licence asks for these words; with Google's tiles on the way, none of EOX's are fetched or shown.
 	if (!app->with_earth)
 		xsdk_text_draw(left, bottom - line * 3 / 2, 1, DIM_ARGB,
@@ -2731,6 +2951,11 @@ static void run(App *app)
 		};
 		if (app->hud && !checking)
 			legend_place(app, globe_frame.legend);
+		if (!checking) {
+			app->panel_count = hud_panels(app, app->panels);
+			globe_frame.panels = app->panels;
+			globe_frame.panel_count = app->panel_count;
+		}
 		if (!checking)
 			timeline_frame(app, &globe_frame);
 		guard_mark(GUARD_PREPARE);

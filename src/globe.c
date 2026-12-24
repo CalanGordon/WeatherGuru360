@@ -80,6 +80,7 @@ _Static_assert(ATMO_FRAG_PUSH_REGISTERS == 3, "atmo.frag's push constants are th
 _Static_assert(STAR_VERT_PUSH_REGISTERS == 4, "star.vert's push constants are one mat4");
 _Static_assert(BAR_VERT_PUSH_REGISTERS == 1 && BAR_FRAG_PUSH_REGISTERS == 1, "the bar's shaders take a vec4 each");
 _Static_assert(TIMELINE_FRAG_PUSH_REGISTERS == 2, "the timeline's shader takes two vec4");
+_Static_assert(PANEL_FRAG_PUSH_REGISTERS == 3, "panel.frag takes three vec4");
 _Static_assert(CLOUD_FRAG_PUSH_REGISTERS * 4 == CLOUDS_CONSTANTS, "cloud.frag's push constants are clouds.h's");
 _Static_assert(OVER_FRAG_PUSH_REGISTERS == 1, "over.frag's push constants are one vec4");
 _Static_assert(TILE_MESH_BYTES % 4 == 0 && TILE_INDICES_OFFSET_BYTES % 4 == 0,
@@ -200,6 +201,7 @@ static bool make_shaders(Globe *globe)
 		load_shader(&globe->over_pixel, &over_frag, "over.frag") &&
 		load_shader(&globe->vignette_pixel, &vignette_frag, "vignette.frag") &&
 		load_shader(&globe->timeline_pixel, &timeline_frag, "timeline.frag") &&
+		load_shader(&globe->panel_pixel, &panel_frag, "panel.frag") &&
 		load_shader(&globe->line_vertex, &line_vert, "line.vert") &&
 		load_shader(&globe->line_pixel, &line_frag, "line.frag") &&
 		load_shader(&globe->road_vertex, &road_vert, "road.vert") &&
@@ -1135,6 +1137,50 @@ static void draw_legend(const Globe *globe, const GlobeFrame *frame)
 }
 
 // The hours the clock can show as a bar, where the frame says, for the text about it to put words to.
+// A colour as a shader takes it over the frame: each part times how much of the colour shows, then that.
+static void premultiplied(uint32_t argb, float colour[4])
+{
+	const float alpha = (float)(argb >> 24) / 255.0f;
+	colour[0] = (float)((argb >> 16) & 0xFF) / 255.0f * alpha;
+	colour[1] = (float)((argb >> 8) & 0xFF) / 255.0f * alpha;
+	colour[2] = (float)(argb & 0xFF) / 255.0f * alpha;
+	colour[3] = alpha;
+}
+
+// The app's panels, under everything else that lies over the frame.
+static void draw_panels(const Globe *globe, const GlobeFrame *frame)
+{
+	if (!frame->panels || frame->panel_count == 0)
+		return;
+	xsdk_gpu_set_blend(&globe->blend_cover);
+	xsdk_gpu_set_shaders(&globe->bar_vertex, &globe->panel_pixel);
+	xsdk_built_shader_set_literals(&bar_vert);
+	xsdk_built_shader_set_literals(&panel_frag);
+	xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->quad_vertices), QUAD_VERTICES_BYTES);
+	for (uint32_t i = 0; i < frame->panel_count && i < GLOBE_PANELS_MAX; i++) {
+		const GlobePanel *const panel = &frame->panels[i];
+		if (panel->width <= 0.0f || panel->height <= 0.0f)
+			continue;
+		const float half_width = panel->width / frame->width;
+		const float half_height = panel->height / frame->height;
+		const float vertex_constants[BAR_VERT_PUSH_REGISTERS * 4] = {
+			panel->x / frame->width * 2.0f - 1.0f + half_width,
+			1.0f - panel->y / frame->height * 2.0f - half_height,
+			half_width,
+			half_height,
+		};
+		float pixel_constants[PANEL_FRAG_PUSH_REGISTERS * 4] = {
+			panel->width / 2.0f, panel->height / 2.0f,
+			fminf(panel->radius, fminf(panel->width, panel->height) / 2.0f), panel->edge,
+		};
+		premultiplied(panel->fill_argb, pixel_constants + 4);
+		premultiplied(panel->edge > 0.0f ? panel->edge_argb : panel->fill_argb, pixel_constants + 8);
+		xsdk_gpu_set_vertex_constants(BAR_VERT_PUSH, vertex_constants, BAR_VERT_PUSH_REGISTERS);
+		xsdk_gpu_set_pixel_constants(PANEL_FRAG_PUSH, pixel_constants, PANEL_FRAG_PUSH_REGISTERS);
+		xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
+	}
+}
+
 static void draw_timeline(const Globe *globe, const GlobeFrame *frame)
 {
 	if (frame->timeline[2] <= 0.0f || frame->timeline_hours[0] <= 0.0f || frame->timeline_hours[1] <= 0.0f)
@@ -1477,6 +1523,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		draw_car(globe, camera, sun, frame);
 		pass_done(globe, frame, GLOBE_PASS_GROUND);
 		draw_vignette(globe);
+		draw_panels(globe, frame);
 		draw_timeline(globe, frame);
 		draw_map(globe, frame, NULL);
 		pass_done(globe, frame, GLOBE_PASS_MAP);
@@ -1531,6 +1578,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		draw_borders(globe, camera, frame);
 		draw_logos(globe, frame);
 		pass_done(globe, frame, GLOBE_PASS_LINES);
+		draw_panels(globe, frame);
 		draw_timeline(globe, frame);
 		draw_map(globe, frame, &look);
 		pass_done(globe, frame, GLOBE_PASS_MAP);
@@ -1560,6 +1608,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 	}
 	if (!frame->plain)
 		draw_borders(globe, camera, frame);
+	draw_panels(globe, frame);
 	draw_legend(globe, frame);
 	draw_timeline(globe, frame);
 	pass_done(globe, frame, GLOBE_PASS_LINES);
@@ -1790,6 +1839,7 @@ void globe_destroy(Globe *globe)
 	xsdk_shader_free(&globe->over_pixel);
 	xsdk_shader_free(&globe->vignette_pixel);
 	xsdk_shader_free(&globe->timeline_pixel);
+	xsdk_shader_free(&globe->panel_pixel);
 	xsdk_shader_free(&globe->cloud_pixel);
 	xsdk_shader_free(&globe->bar_pixel);
 	xsdk_shader_free(&globe->bar_vertex);

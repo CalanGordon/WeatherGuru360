@@ -77,6 +77,7 @@ typedef struct {
 	XsdkShader over_pixel;
 	XsdkShader vignette_pixel;
 	XsdkShader timeline_pixel;
+	XsdkShader panel_pixel;
 	XsdkShader line_vertex;
 	XsdkShader line_pixel;
 	XsdkShader road_vertex;
@@ -199,6 +200,22 @@ typedef struct {
 	uint32_t logo_height[EARTH_LOGOS];
 } Globe;
 
+// A panel of the app's own, drawn over the frame and under its text: a rectangle with rounded corners, in
+// pixels from the frame's top left, its corners' radius and its edge's width, and what fills it and what its
+// edge is, each 0xAARRGGBB.
+typedef struct {
+	float x;
+	float y;
+	float width;
+	float height;
+	float radius;
+	float edge;
+	uint32_t fill_argb;
+	uint32_t edge_argb;
+} GlobePanel;
+
+enum { GLOBE_PANELS_MAX = 24 };
+
 // What one frame shows.
 typedef struct {
 	// The moment drawn, which puts the sun and the stars where they are then.
@@ -218,6 +235,9 @@ typedef struct {
 	// Where the field's colours are drawn as a bar, in pixels from the frame's top left: x, y, width and height.
 	// No bar with no width.
 	float legend[4];
+	// The panels of the app's own that lie under its text, drawn in this order, or none.
+	const GlobePanel *panels;
+	uint32_t panel_count;
 	// Where the timeline's bar is drawn, as the legend's is, none with no width; the hours it spans and the
 	// hours between its marks; and where along it now is, 0 to 1, where the moment shown is, how far either
 	// side of now the clouds are the satellites' picture, and 1 if the model's are held for the other hours.

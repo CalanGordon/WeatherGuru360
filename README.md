@@ -1,5 +1,7 @@
 # WeatherGuru 360
 
+Developed by Calan Gordon Technologies.
+
 A live weather globe for the Xbox 360: the whole Earth as it is now. The sun is where it really is, so day, dusk and
 night fall where they do, with the cities' lights in the dark; the stars turn with the hour; the air glows at the
 limb; and the clouds are the ones the world's weather satellites saw this hour, a layer of the air with depth to
@@ -66,7 +68,7 @@ and the frame's corners are a little darker than its middle, as a lens leaves th
 | Start | play the hours, from where the clock stands to 48 hours on and round again from 12 hours back; Start or the D-pad stops it |
 | D-pad left and right | move the clock back and on, and the sun, the night and the forecast with it; up puts it back to now |
 | D-pad down | hide the countries' borders and the names of places, or show them again |
-| X | hide or show the text |
+| X | the display: the text; the text with how each source stands and the frame rate; no text |
 | Y | take a screenshot (`mac/shots.sh` fetches them) |
 | Back | leave, as Xbox Home in the Guide does |
 
