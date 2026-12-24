@@ -49,11 +49,12 @@ env:
   # this machine, which tests it.
   FFMPEG_TAG: n9.1
   FFMPEG_SHA: 74e4393595cf2b5857f0da925c4e0dd74ea306e5
-  # Whether the console's FFmpeg has its AltiVec code, enable or disable. It builds, and nobody has decoded a
-  # picture with it on the console yet: it holds instructions libxenon's compiler has as ones the console's
-  # CPU lacks, in the functions the step "Say how FFmpeg was built" lists, which decoding a picture comes to.
-  # disable builds the decoder as plain C.
-  FFMPEG_ALTIVEC: enable
+  # Whether the console's FFmpeg has its AltiVec code, enable or disable. With enable it builds, and holds
+  # instructions that libxenon's compiler and xsdk's own (tools/toolchain/build.sh) have as ones the
+  # console's CPU lacks, the ones that multiply whole numbers and sum them, in functions that decoding a
+  # picture comes to (the step "Say how FFmpeg was built" lists them): a fault at the first picture, most
+  # likely. So the decoder is built as plain C, until a run on the console has shown the other to work.
+  FFMPEG_ALTIVEC: disable
 
 jobs:
   build:

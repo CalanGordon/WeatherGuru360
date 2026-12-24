@@ -92,8 +92,8 @@ enum { PICTURE_SOURCES = sizeof PICTURES / sizeof PICTURES[0] };
 // truck along x. The truck is the van again, longer, and in the white its picture has: a model that isn't
 // painted is given white for its paint.
 static const ModelSource MODELS[] = {
-	{ "hatchback", "hatchback.obj", TRAFFIC_CAR, true, 4.00, 560, { 0, 2, 1 }, { 1, 1, -1 }, 0, 4, true },
-	{ "SUV", "suv.obj", TRAFFIC_CAR, true, 4.70, 440, { 0, 2, 1 }, { -1, 1, 1 }, 1, 5, true },
+	{ "hatchback", "hatchback.obj", TRAFFIC_CAR, true, 4.00, 780, { 0, 2, 1 }, { 1, 1, -1 }, 0, 4, true },
+	{ "SUV", "suv.obj", TRAFFIC_CAR, true, 4.70, 220, { 0, 2, 1 }, { -1, 1, 1 }, 1, 5, true },
 	{ "box van", "truck.obj", TRAFFIC_VAN, true, 5.30, 1000, { 1, 2, 0 }, { 1, 1, 1 }, 3, 3, false },
 	{ "box truck", "truck.obj", TRAFFIC_TRUCK, false, 6.60, 1000, { 1, 2, 0 }, { 1, 1, 1 }, 3, 3, false },
 	{ "coach", "bus.obj", TRAFFIC_BUS, false, 12.30, 1000, { 0, 2, 1 }, { 1, 1, -1 }, 2, 5, true },
