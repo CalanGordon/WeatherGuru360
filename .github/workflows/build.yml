@@ -349,7 +349,7 @@ jobs:
           sed 1d src/shaders/road.vert > "$work/road.vert.h"
           sed 1d src/shaders/plane.vert > "$work/plane.vert.h"
           for name in aircraft app_log atlas camera car city cloudcast clouds earth fleet forecast gzip image json \
-            roads street sun terrain tiles traffic; do
+            minimap roads street sun terrain tiles traffic; do
             cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb -c "src/$name.c" -o "$work/$name.o"
           done
           # The names of places are drawn in the font xsdk draws text in: from its source where the toolchain
