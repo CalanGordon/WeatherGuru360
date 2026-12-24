@@ -76,6 +76,8 @@ typedef struct {
 	EarthGrid *grid;
 	// How many of its vertices are of a tree's crown, and so sway (earth_foliage).
 	uint32_t leaves;
+	// What of it stands on the ground as a low lump, and the ground's grey (earth_lumps).
+	EarthLumps lumps;
 	// How many triangles its crowns have, which the leaves are drawn of.
 	uint32_t crown_triangles;
 	// Whose the mesh says its pictures are.

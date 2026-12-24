@@ -11,6 +11,7 @@
 #include "camera.h"
 #include "earth.h"
 #include "earth_loader.h"
+#include "minimap.h"
 #include "vecmath.h"
 #include "xsdk/gpu.h"
 
@@ -64,6 +65,14 @@ typedef struct {
 	uint32_t triangles;
 	// How many triangles its crowns have, which its leaves are drawn of.
 	uint32_t crown_triangles;
+	// How many of its vertices stand on the ground as a low lump (earth_lumps), and the grey of its plain
+	// ground, which such a lump is painted where it is pressed down onto a road.
+	uint32_t lumps;
+	float grey[3];
+	// The roads that lie over it, if a car is near (minimap.h): made of the window of roads numbered so.
+	bool roadway_known;
+	uint32_t roadway_number;
+	MinimapRoadway roadway;
 	// Whose its pictures are: a bit for each of the names it gave.
 	uint32_t owners;
 	EarthHeldPart parts[EARTH_PARTS_MAX];
@@ -79,6 +88,12 @@ typedef struct {
 	XsdkShader leaf_vertex;
 	XsdkShader leaf_pixel;
 	bool leaves_ready;
+	// The picture of leaves they are drawn with (leaves.h), and its sampler, which repeats it.
+	XsdkTexture leaves_picture;
+	XsdkSamplerState leaves_sampler;
+	// earth.vert and the road besides (earth_road.vert), for the meshes about a car, if it was made.
+	XsdkShader road_vertex;
+	bool road_ready;
 	XsdkDepthStencilState depth_on;
 	XsdkDepthStencilState depth_off;
 	XsdkBlendState opaque;
@@ -161,6 +176,15 @@ typedef struct {
 	uint32_t leaf_triangles;
 	uint32_t leaf_triangles_most;
 	uint32_t leaf_frames;
+	// The meshes taken that have a lump on their ground, and the vertices of those; and of the meshes
+	// drawn with the road known (earth_road.vert): how many the last frame drew, the most a frame has,
+	// the frames that drew any, and the most vertices that went down onto a road in a frame's meshes.
+	uint32_t lump_meshes;
+	uint32_t lump_vertices;
+	uint32_t road_meshes;
+	uint32_t road_meshes_most;
+	uint32_t road_frames;
+	uint32_t road_lumps_most;
 } EarthDraw;
 
 // The ground's grain from close by (earth.frag): how long a repeat of it is and the distance it is gone by, in
@@ -185,8 +209,13 @@ typedef struct {
 enum { EARTH_LEAF_LAYERS = 3 };
 #define EARTH_LEAVES_WHOLE_M 70.0
 #define EARTH_LEAVES_GONE_M 150.0
-#define EARTH_LEAF_FINER 12.0
+#define EARTH_LEAF_FINER 9.0
 #define EARTH_LEAF_CLUMP_FINER 3.0
+
+// The roads are known to the meshes within this far of the car, metres, and so many meshes a frame have
+// theirs worked out.
+#define EARTH_ROADS_WITHIN_M 170.0
+enum { EARTH_ROADWAYS_A_FRAME = 6 };
 
 // What the meshes are lit with besides the sun: the clouds' map on a cube and its sampler, how dark their shadows
 // are and how high the clouds stand (globe.frag takes the same).
@@ -201,6 +230,14 @@ typedef struct {
 	float grain_middle;
 	// The seconds since the app started, which the trees sway by.
 	float seconds;
+	// How wide a pixel is, radians, which says how small the leaves' picture is to be read.
+	float pixel;
+	// The roads about the car, or NULL for none: the window of them, its number, the car's place from the
+	// Earth's centre in Earth radii, and how far from it the meshes are told of their roads, Earth radii.
+	const MinimapWindow *roads;
+	uint32_t roads_number;
+	double roads_about[3];
+	float roads_within;
 } EarthLook;
 
 // Makes the shaders and takes the memory. Without either there are no tiles, and the reason is logged.

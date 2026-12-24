@@ -1403,6 +1403,171 @@ uint32_t earth_foliage(const EarthGrid *grid, const double origin[3], const Eart
 	return 0;
 }
 
+// What a lump is (earth.h): the ground under it is the grid with whatever is narrower than twice this far
+// taken off, so many cells at the most; a cell is one from this far over that ground and up to this far, over
+// which it is a wall, a roof or a tree; a vertex goes down from this far over the ground; one whose picture
+// is this leafy or more is a hedge and stays; and a mesh's last cells go down less, to nothing at its edge.
+static const float LUMP_OPEN_M = 3.0f;
+enum { LUMP_OPEN_CELLS_MOST = 6 };
+static const float LUMP_LEAST_M = 0.30f;
+static const float LUMP_MOST_M = 2.9f;
+static const float LUMP_VERTEX_LEAST_M = 0.12f;
+static const uint8_t LUMP_LEAFY_MOST = 48;
+static const float LUMP_EDGE_CELLS = 1.5f;
+// Where the ground itself steps by this much from a cell to the next, metres, there is a wall, and nothing in
+// that cell or the next goes down: a car parked against a wall stays, and the wall's foot isn't dragged.
+static const float LUMP_WALL_M = 1.2f;
+// The ground's grey is taken from vertices within this far of the ground whose colour's greatest and least
+// parts are no further apart than this, of 255, and whose light is within these.
+static const float LUMP_GROUND_M = 0.15f;
+enum { LUMP_GREY_APART_MOST = 30, LUMP_GREY_DARKEST = 26, LUMP_GREY_LIGHTEST = 180 };
+
+// The ground at a place of the grid, in cells from its first corner, between the cells about it that have
+// any. FOLIAGE_NONE where none has.
+static float lump_ground(const float *ground, float x, float y)
+{
+	const float most = (float)(EARTH_GRID_CELLS - 1);
+	const float at_x = fminf(fmaxf(x - 0.5f, 0.0f), most);
+	const float at_y = fminf(fmaxf(y - 0.5f, 0.0f), most);
+	const uint32_t left = (uint32_t)at_x;
+	const uint32_t top = (uint32_t)at_y;
+	const uint32_t right = left + 1 < EARTH_GRID_CELLS ? left + 1 : left;
+	const uint32_t bottom = top + 1 < EARTH_GRID_CELLS ? top + 1 : top;
+	const float across = at_x - (float)left;
+	const float down = at_y - (float)top;
+	const uint32_t cells[4] = { top * EARTH_GRID_CELLS + left, top * EARTH_GRID_CELLS + right,
+		bottom * EARTH_GRID_CELLS + left, bottom * EARTH_GRID_CELLS + right };
+	const float weights[4] = { (1.0f - across) * (1.0f - down), across * (1.0f - down), (1.0f - across) * down,
+		across * down };
+	float sum = 0.0f;
+	float weight = 0.0f;
+	for (uint32_t i = 0; i < 4; i++) {
+		if (ground[cells[i]] == FOLIAGE_NONE)
+			continue;
+		sum += weights[i] * ground[cells[i]];
+		weight += weights[i];
+	}
+	return weight < 0.05f ? FOLIAGE_NONE : sum / weight;
+}
+
+void earth_lumps(const EarthGrid *grid, const double origin[3], const EarthFoliagePart *parts,
+	uint32_t part_count, EarthLumps *lumps)
+{
+	*lumps = (EarthLumps){ .grey = { 0.30f, 0.30f, 0.31f } };
+	// earth.vert takes a vertex's level from the whole twos of its second picture coordinate.
+	for (uint32_t p = 0; p < part_count; p++) {
+		for (uint32_t i = 0; i < parts[p].vertex_count; i++) {
+			float *const v = &parts[p].vertices[(size_t)i * EARTH_VERTEX_FLOATS + 4];
+			*v = *v >= 0.0f ? (*v <= 1.0f ? *v : 1.0f) : 0.0f;
+		}
+	}
+	if (!grid || grid->span <= 0.0f || grid->cells_per[0] <= 0.0f || grid->cells_per[1] <= 0.0f)
+		return;
+	const float cell_m[2] = { (float)(EARTH_RADIUS_M / grid->cells_per[0]),
+		(float)(EARTH_RADIUS_M / grid->cells_per[1]) };
+	if (cell_m[0] > FOLIAGE_CELL_MOST_M || cell_m[1] > FOLIAGE_CELL_MOST_M)
+		return;
+	enum { CELLS = EARTH_GRID_CELLS * EARTH_GRID_CELLS };
+	float *const work = malloc((size_t)CELLS * 4 * sizeof work[0]);
+	if (!work)
+		return;
+	float *const ground = work;
+	float *const spare = work + CELLS;
+	float *const lumpy = work + CELLS * 2;
+	float *const tall = work + CELLS * 3;
+
+	// The ground under what stands on it, as earth_foliage finds it, with less taken off: a car and a van go,
+	// and a house stays.
+	for (uint32_t i = 0; i < CELLS; i++)
+		lumpy[i] = grid->heights[i] == EARTH_GRID_NONE ? FOLIAGE_NONE
+			: grid->low + grid->span * ((float)(grid->heights[i] - 1) / 65534.0f);
+	uint32_t reach[2];
+	for (uint32_t axis = 0; axis < 2; axis++) {
+		reach[axis] = (uint32_t)ceilf(LUMP_OPEN_M / cell_m[axis]);
+		reach[axis] = reach[axis] > LUMP_OPEN_CELLS_MOST ? LUMP_OPEN_CELLS_MOST : reach[axis];
+	}
+	foliage_spread(lumpy, ground, reach[0], true, true);
+	foliage_spread(ground, spare, reach[1], false, true);
+	foliage_spread(spare, ground, reach[0], true, false);
+	foliage_spread(ground, spare, reach[1], false, false);
+	memcpy(ground, spare, (size_t)CELLS * sizeof ground[0]);
+	// Which cells are a lump or next to one, and which are as tall as a wall or next to one: 1 or 0.
+	for (uint32_t i = 0; i < CELLS; i++) {
+		const bool known = lumpy[i] != FOLIAGE_NONE && ground[i] != FOLIAGE_NONE;
+		const float over_m = known ? (lumpy[i] - ground[i]) * (float)EARTH_RADIUS_M : 0.0f;
+		lumpy[i] = known && over_m >= LUMP_LEAST_M && over_m <= LUMP_MOST_M ? 1.0f : 0.0f;
+		tall[i] = known && over_m > LUMP_MOST_M ? 1.0f : 0.0f;
+		for (uint32_t side = 0; side < 4 && ground[i] != FOLIAGE_NONE && tall[i] < 0.5f; side++) {
+			const uint32_t column = i % EARTH_GRID_CELLS;
+			const uint32_t row = i / EARTH_GRID_CELLS;
+			if ((side == 0 && column == 0) || (side == 1 && column + 1 == EARTH_GRID_CELLS) || (side == 2 && row == 0) ||
+				(side == 3 && row + 1 == EARTH_GRID_CELLS))
+				continue;
+			const uint32_t next = side == 0 ? i - 1 : side == 1 ? i + 1 : side == 2 ? i - EARTH_GRID_CELLS :
+				i + EARTH_GRID_CELLS;
+			if (ground[next] != FOLIAGE_NONE &&
+				fabsf(ground[i] - ground[next]) * (float)EARTH_RADIUS_M > LUMP_WALL_M)
+				tall[i] = 1.0f;
+		}
+	}
+	foliage_spread(lumpy, spare, 1, true, false);
+	foliage_spread(spare, lumpy, 1, false, false);
+	foliage_spread(tall, spare, 1, true, false);
+	foliage_spread(spare, tall, 1, false, false);
+
+	double grey[3] = { 0.0, 0.0, 0.0 };
+	uint32_t greys = 0;
+	for (uint32_t p = 0; p < part_count; p++) {
+		const EarthFoliagePart *const part = &parts[p];
+		for (uint32_t i = 0; i < part->vertex_count; i++) {
+			float *const vertex = part->vertices + (size_t)i * EARTH_VERTEX_FLOATS;
+			float at[3];
+			grid_vertex(grid, origin, vertex, at);
+			const float x = (at[0] - grid->first[0]) * grid->cells_per[0];
+			const float y = (at[1] - grid->first[1]) * grid->cells_per[1];
+			const float under = lump_ground(ground, x, y);
+			if (under == FOLIAGE_NONE)
+				continue;
+			const float over_m = (at[2] - under) * (float)EARTH_RADIUS_M;
+			if (part->shade && fabsf(over_m) < LUMP_GROUND_M) {
+				const int32_t red = (int32_t)(part->shade[i] >> 16 & 0xFF);
+				const int32_t green = (int32_t)(part->shade[i] >> 8 & 0xFF);
+				const int32_t blue = (int32_t)(part->shade[i] & 0xFF);
+				const int32_t most = red > green ? (red > blue ? red : blue) : (green > blue ? green : blue);
+				const int32_t least = red < green ? (red < blue ? red : blue) : (green < blue ? green : blue);
+				if (most - least <= LUMP_GREY_APART_MOST && most >= LUMP_GREY_DARKEST && most <= LUMP_GREY_LIGHTEST) {
+					grey[0] += (double)red;
+					grey[1] += (double)green;
+					grey[2] += (double)blue;
+					greys++;
+				}
+			}
+			int32_t cell_x = (int32_t)x;
+			int32_t cell_y = (int32_t)y;
+			cell_x = cell_x < 0 ? 0 : cell_x >= EARTH_GRID_CELLS ? EARTH_GRID_CELLS - 1 : cell_x;
+			cell_y = cell_y < 0 ? 0 : cell_y >= EARTH_GRID_CELLS ? EARTH_GRID_CELLS - 1 : cell_y;
+			const uint32_t cell = (uint32_t)cell_y * EARTH_GRID_CELLS + (uint32_t)cell_x;
+			if (lumpy[cell] < 0.5f || tall[cell] > 0.5f || vertex[3] >= 2.0f || over_m < LUMP_VERTEX_LEAST_M ||
+				over_m > LUMP_MOST_M || (part->leafy && part->leafy[i] >= LUMP_LEAFY_MOST))
+				continue;
+			float edge = x < y ? x : y;
+			edge = (float)EARTH_GRID_CELLS - x < edge ? (float)EARTH_GRID_CELLS - x : edge;
+			edge = (float)EARTH_GRID_CELLS - y < edge ? (float)EARTH_GRID_CELLS - y : edge;
+			edge = fminf(fmaxf(edge / LUMP_EDGE_CELLS, 0.0f), 1.0f);
+			uint32_t level = (uint32_t)(over_m * edge / (float)EARTH_LUMP_STEP_M + 0.5f);
+			level = level > EARTH_LUMP_LEVELS ? EARTH_LUMP_LEVELS : level;
+			vertex[4] += 2.0f * (float)level;
+			lumps->vertices += level > 0;
+		}
+	}
+	if (greys >= 8) {
+		lumps->has_grey = true;
+		for (uint32_t axis = 0; axis < 3; axis++)
+			lumps->grey[axis] = (float)(grey[axis] / (double)greys / 255.0);
+	}
+	free(work);
+}
+
 // A vertex's level, which earth_foliage left in the whole twos of its first picture coordinate.
 static uint32_t crown_level(const float *vertices, uint32_t vertex)
 {

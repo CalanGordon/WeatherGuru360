@@ -582,6 +582,7 @@ bool globe_create(Globe *globe, bool with_earth, bool with_street)
 	make_borders(globe);
 	car_draw_create(&globe->car);
 	minimap_draw_create(&globe->minimap);
+	leaves_draw_create(&globe->fallen);
 	if (with_street) {
 		street_draw_create(&globe->street);
 		(void)roads_draw_start(&globe->roads);
@@ -1354,8 +1355,13 @@ static void draw_car(Globe *globe, const Camera *camera, Vec3 sun, const GlobeFr
 		const double away = frame->car->towards[axis] * lift - camera->eye_exact[axis];
 		away_squared += away * away;
 	}
-	if (away_squared < (double)CAR_SHOWN_WITHIN * (double)CAR_SHOWN_WITHIN)
+	if (away_squared < (double)CAR_SHOWN_WITHIN * (double)CAR_SHOWN_WITHIN) {
 		car_draw(&globe->car, frame->car, camera, sun);
+		// The leaves on the road about it, after the car: it hides those behind it, and one in the air
+		// before it shows.
+		if (frame->leaves)
+			leaves_draw(&globe->fallen, frame->leaves, camera, sun);
+	}
 }
 
 // The little map, over everything else of the frame. Over Google's tiles its ground is those tiles, drawn
@@ -1418,7 +1424,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 	}
 	if (globe->earth_drawn) {
 		const float shown = clouds_shown(globe, frame);
-		const EarthLook look = {
+		EarthLook look = {
 			.grain = &globe->noise,
 			.grain_sampler = &globe->noise_sampler,
 			.grain_middle = globe->noise_middle,
@@ -1427,7 +1433,16 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 			.shadows = CLOUDS_SHADOW * shown,
 			.shadow_height = clouds_shadow_height(&layer),
 			.seconds = frame->seconds,
+			.pixel = 2.0f * camera->tan_half_fov_y / fmaxf(frame->height, 1.0f),
+			.roads = frame->car && frame->car->placed ? frame->roads : NULL,
+			.roads_number = frame->roads_number,
+			.roads_within = (float)(EARTH_ROADS_WITHIN_M / EARTH_RADIUS_M),
 		};
+		if (look.roads) {
+			const double lift = 1.0 + (double)frame->car->height / frame->car->radius_m;
+			for (int axis = 0; axis < 3; axis++)
+				look.roads_about[axis] = frame->car->towards[axis] * lift;
+		}
 		// From under the clouds' base the land hides whatever cloud is behind it, so it is drawn over the clouds;
 		// from over it the clouds lie over the land.
 		if (!under_clouds) {
@@ -1662,6 +1677,7 @@ void globe_destroy(Globe *globe)
 	city_draw_destroy(&globe->city);
 	car_draw_destroy(&globe->car);
 	minimap_draw_destroy(&globe->minimap);
+	leaves_draw_destroy(&globe->fallen);
 	street_draw_destroy(&globe->street);
 	if (globe->with_earth)
 		earth_draw_destroy(&globe->earth);

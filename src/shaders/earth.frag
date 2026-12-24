@@ -9,6 +9,9 @@ layout(location = 1) in vec3 v_from_eye;
 layout(location = 2) in vec3 v_grain;
 // How much of a tree's crown this is, 0 to 1 (earth.vert).
 layout(location = 3) in float v_leaf;
+// x: how much of a road this is on, 0 to 1. y: how far it was pressed down onto the road, metres
+// (earth_road.vert). Both 0 away from a car.
+layout(location = 4) in vec2 v_road;
 layout(location = 0) out vec4 o_color;
 layout(set = 0, binding = 0) uniform sampler2D u_picture;
 // The satellites' map of the clouds on a cube, looked up by direction from the Earth's centre.
@@ -32,6 +35,9 @@ layout(push_constant) uniform Push {
 	// x: the noise's middle value, which leaves the ground as light as it was. y: 1 over the distance the sea's
 	// glint is whole from, in Earth radii; it is gone at a quarter of that.
 	vec4 grain_middle;
+	// rgb: the grey of the mesh's plain ground as its picture has it, which what is pressed down onto a road
+	// is painted (earth_lumps).
+	vec4 road;
 } pc;
 
 void main()
@@ -48,7 +54,11 @@ void main()
 	// cleaner at once, with nothing taken out that was a shape.
 	vec3 edge = photo - soft;
 	float much = abs(dot(edge, vec3(0.30, 0.50, 0.20)));
-	photo = max(photo + edge * ((clamp(much * 30.0 - 0.3, 0.0, 1.0) * 1.4 - 0.5) * near), 0.0);
+	// A road is plainer than most of the ground and has sharper lines: on one, what is plain goes most of
+	// the way to the blurrier level, and an edge, a line painted on it or its kerb, is made more of still.
+	float road = v_road.x;
+	photo = max(photo + edge *
+		((clamp(much * 30.0 - 0.3, 0.0, 1.0) * (1.4 + 0.8 * road) - 0.5 - 0.35 * road) * near), 0.0);
 
 	// A photograph has a texel for every 10 cm of the ground or more, and from close by that is a smear. So
 	// what is green there, where leaves and grass would be, is given a grain, which is no detail of the
@@ -59,6 +69,18 @@ void main()
 	// is slow at.
 	float nearer = clamp(1.0 - away * pc.grain.y, 0.0, 1.0);
 	float fine = (texture(u_grain, v_grain * (pc.grain.z * step(0.001, nearer))).r - pc.grain_middle.x) * nearer;
+	// What stood on a road and was pressed flat (earth_road.vert) has the road's grey in place of its own
+	// picture, a car's; so has what lies flat on a road and is far more coloured than a road is, a car that
+	// was moving: red or blue, and not green, as a verge is, nor yellow or the red of brick, as a line on
+	// the road and a pavement are. The grey keeps a little of how light the place was, so that one in the
+	// shade is darker, and has the road's grain.
+	float soft_light = dot(soft, vec3(0.30, 0.50, 0.20));
+	float paint = max(max(soft.r, soft.g), soft.b) - min(min(soft.r, soft.g), soft.b);
+	float warm = clamp((soft.g - soft.b) * 8.0, 0.0, 1.0);
+	float patch = clamp(max(v_road.y * 12.0, (paint - 0.25) * 6.0 * (1.0 - warm)), 0.0, 1.0) * road;
+	vec3 tarmac = pc.road.rgb * (clamp(soft_light / max(dot(pc.road.rgb, vec3(0.30, 0.50, 0.20)), 0.02),
+		0.8, 1.12) * (1.0 + fine * 0.5));
+	photo = mix(photo, tarmac, patch);
 	float leafy = clamp((photo.g - max(photo.r, photo.b)) * 6.0, 0.0, 1.0);
 	// A tree's crown, which is green and stands over the ground, has more of the grain and is darker, as the
 	// inside of a tree is: its leaves are drawn about it, lighter (leaf.frag).

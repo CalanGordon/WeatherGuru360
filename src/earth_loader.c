@@ -336,10 +336,32 @@ static uint8_t leafy_about(const Image *picture, float u, float v)
 	return (uint8_t)(sum / 9);
 }
 
+// A picture's colour about a place in it, 0xAARRGGBB: the average of the texel there and those about it.
+static uint32_t shade_about(const Image *picture, float u, float v)
+{
+	const int32_t x = (int32_t)(u * (float)picture->width);
+	const int32_t y = (int32_t)(v * (float)picture->height);
+	uint32_t sums[3] = { 0, 0, 0 };
+	for (int32_t down = -1; down <= 1; down++) {
+		for (int32_t across = -1; across <= 1; across++) {
+			int32_t at_x = x + across;
+			int32_t at_y = y + down;
+			at_x = at_x < 0 ? 0 : at_x >= (int32_t)picture->width ? (int32_t)picture->width - 1 : at_x;
+			at_y = at_y < 0 ? 0 : at_y >= (int32_t)picture->height ? (int32_t)picture->height - 1 : at_y;
+			const uint32_t argb = picture->argb[(size_t)at_y * picture->width + (size_t)at_x];
+			sums[0] += argb >> 16 & 0xFF;
+			sums[1] += argb >> 8 & 0xFF;
+			sums[2] += argb & 0xFF;
+		}
+	}
+	return 0xFF000000u | sums[0] / 9 << 16 | sums[1] / 9 << 8 | sums[2] / 9;
+}
+
 // Makes a tile's file into what the GPU takes. False, with the reason, if it can't. `leafy` gets, from
-// malloc, how leafy each part's picture is at each of its vertices, for the trees (earth_foliage).
+// malloc, how leafy each part's picture is at each of its vertices, for the trees (earth_foliage), and
+// `shade` its colour there, for the ground's grey (earth_lumps).
 static bool make_parts(const uint8_t *bytes, size_t size_bytes, EarthLoaded *loaded, float *pictures_s,
-	char why[EARTH_WHY_MAX], uint8_t *leafy[EARTH_PARTS_MAX])
+	char why[EARTH_WHY_MAX], uint8_t *leafy[EARTH_PARTS_MAX], uint32_t *shade[EARTH_PARTS_MAX])
 {
 	static const char no_memory[] = "there is no memory for it";
 	EarthMesh mesh;
@@ -380,6 +402,12 @@ static bool make_parts(const uint8_t *bytes, size_t size_bytes, EarthLoaded *loa
 			greens[k] = leafy_about(&picture, part->vertices[(size_t)k * EARTH_VERTEX_FLOATS + 3],
 				part->vertices[(size_t)k * EARTH_VERTEX_FLOATS + 4]);
 		leafy[loaded->part_count - 1] = greens;
+		uint32_t *const shades = picture.width > 0 && picture.height > 0 ?
+			malloc((size_t)from->vertex_count * sizeof shades[0]) : NULL;
+		for (uint32_t k = 0; k < from->vertex_count && shades; k++)
+			shades[k] = shade_about(&picture, part->vertices[(size_t)k * EARTH_VERTEX_FLOATS + 3],
+				part->vertices[(size_t)k * EARTH_VERTEX_FLOATS + 4]);
+		shade[loaded->part_count - 1] = shades;
 		const bool fits = image_fit_blocks(&picture, PICTURE_MOST);
 		// With its halvings where the GPU can keep them, so that it doesn't glitter from further off.
 		const uint32_t levels = fits ? image_dxt1_levels(picture.width, picture.height) : 0;
@@ -421,8 +449,11 @@ static bool make_parts(const uint8_t *bytes, size_t size_bytes, EarthLoaded *loa
 	// What of the mesh is a tree's crown is said in its vertices, for the shaders to sway and to leaf.
 	EarthFoliagePart foliage[EARTH_PARTS_MAX];
 	for (uint32_t i = 0; i < loaded->part_count; i++)
-		foliage[i] = (EarthFoliagePart){ loaded->parts[i].vertices, loaded->parts[i].vertex_count, leafy[i] };
+		foliage[i] =
+			(EarthFoliagePart){ loaded->parts[i].vertices, loaded->parts[i].vertex_count, leafy[i], shade[i] };
 	loaded->leaves = earth_foliage(loaded->grid, loaded->origin, foliage, loaded->part_count);
+	// And what of it is a low lump on the ground, a parked car, for the shaders to press flat on a road.
+	earth_lumps(loaded->grid, loaded->origin, foliage, loaded->part_count, &loaded->lumps);
 	// And the crowns again by themselves, for the leaves drawn about them.
 	const double length = sqrt(loaded->origin[0] * loaded->origin[0] + loaded->origin[1] * loaded->origin[1] +
 		loaded->origin[2] * loaded->origin[2]);
@@ -439,9 +470,12 @@ static bool make_mesh(const uint8_t *bytes, size_t size_bytes, EarthLoaded *load
 	char why[EARTH_WHY_MAX])
 {
 	uint8_t *leafy[EARTH_PARTS_MAX] = { NULL };
-	const bool made = make_parts(bytes, size_bytes, loaded, pictures_s, why, leafy);
-	for (uint32_t i = 0; i < EARTH_PARTS_MAX; i++)
+	uint32_t *shade[EARTH_PARTS_MAX] = { NULL };
+	const bool made = make_parts(bytes, size_bytes, loaded, pictures_s, why, leafy, shade);
+	for (uint32_t i = 0; i < EARTH_PARTS_MAX; i++) {
 		free(leafy[i]);
+		free(shade[i]);
+	}
 	return made;
 }
 

@@ -687,6 +687,189 @@ uint32_t minimap_street(const MinimapWindow *window, float east, float north, fl
 	return found;
 }
 
+// Half a road from kerb to kerb, with the cars parked along it, by its kind: a lane, a street, a main road, a
+// motorway's one side.
+static const float ROADWAY_HALF_M[MINIMAP_KINDS] = { 3.0f, 5.5f, 7.5f, 9.0f };
+enum { ROADWAY_FOUND_MAX = 40 };
+// Two pieces are one if an end of each is within this far of the other's, metres, and they turn by less
+// than the angle whose cosine this is, 6 degrees.
+static const float ROADWAY_JOINED_M = 0.6f;
+static const float ROADWAY_STRAIGHT = 0.9945f;
+
+float minimap_roadway_half_m(uint32_t kind)
+{
+	return ROADWAY_HALF_M[kind < MINIMAP_KINDS ? kind : MINIMAP_KINDS - 1];
+}
+
+// A piece found: its ends from the place, half its road's width and its length.
+typedef struct {
+	float from[2];
+	float to[2];
+	float half;
+	float length;
+} RoadwayFound;
+
+static float found_length(const RoadwayFound *found)
+{
+	return hypotf(found->to[0] - found->from[0], found->to[1] - found->from[1]);
+}
+
+// Makes two pieces one, in `a`, if they go on straight from one another. `b` is then of no length.
+static bool roadway_join(RoadwayFound *a, RoadwayFound *b)
+{
+	if (a->length <= 0.0f || b->length <= 0.0f)
+		return false;
+	for (uint32_t ends = 0; ends < 4; ends++) {
+		// The end of `a` and the end of `b` that meet, and their far ends.
+		const float *const a_near = ends & 1 ? a->to : a->from;
+		const float *const a_far = ends & 1 ? a->from : a->to;
+		const float *const b_near = ends & 2 ? b->to : b->from;
+		const float *const b_far = ends & 2 ? b->from : b->to;
+		if (hypotf(a_near[0] - b_near[0], a_near[1] - b_near[1]) > ROADWAY_JOINED_M)
+			continue;
+		const float along[2] = { a_near[0] - a_far[0], a_near[1] - a_far[1] };
+		const float on[2] = { b_far[0] - b_near[0], b_far[1] - b_near[1] };
+		if (along[0] * on[0] + along[1] * on[1] < ROADWAY_STRAIGHT * a->length * b->length)
+			continue;
+		const RoadwayFound joined = { { a_far[0], a_far[1] }, { b_far[0], b_far[1] },
+			a->half > b->half ? a->half : b->half, 0.0f };
+		*a = joined;
+		a->length = found_length(a);
+		b->length = 0.0f;
+		return true;
+	}
+	return false;
+}
+
+uint32_t minimap_roadway(const MinimapWindow *window, float east, float north, float reach_m,
+	MinimapRoadway *roadway)
+{
+	memset(roadway, 0, sizeof *roadway);
+	if (!window->known)
+		return 0;
+	RoadwayFound found[ROADWAY_FOUND_MAX];
+	uint32_t count = 0;
+	for (uint32_t i = 0; i < window->road_count; i++) {
+		const MinimapShown *const piece = &window->roads[i];
+		const float half = minimap_roadway_half_m(piece->kind);
+		// The piece cut to the circle, wider by the road: where along it, 0 to 1, it is within.
+		const float from[2] = { piece->from[0] - east, piece->from[1] - north };
+		const float step[2] = { piece->to[0] - piece->from[0], piece->to[1] - piece->from[1] };
+		const float within = reach_m + half + MINIMAP_ROADWAY_SOFT_M;
+		const float a = step[0] * step[0] + step[1] * step[1];
+		const float b = from[0] * step[0] + from[1] * step[1];
+		const float c = from[0] * from[0] + from[1] * from[1] - within * within;
+		if (a < 1e-4f)
+			continue;
+		const float under = b * b - a * c;
+		if (under <= 0.0f)
+			continue;
+		const float root = sqrtf(under);
+		const float first = fmaxf((-b - root) / a, 0.0f);
+		const float last = fminf((-b + root) / a, 1.0f);
+		if (last - first <= 0.0f)
+			continue;
+		RoadwayFound cut = { { from[0] + step[0] * first, from[1] + step[1] * first },
+			{ from[0] + step[0] * last, from[1] + step[1] * last }, half, 0.0f };
+		cut.length = found_length(&cut);
+		if (cut.length < 0.5f)
+			continue;
+		// With no room left the shortest found so far gives way to a longer one.
+		uint32_t at = count;
+		if (count == ROADWAY_FOUND_MAX) {
+			at = 0;
+			for (uint32_t k = 1; k < count; k++)
+				at = found[k].length < found[at].length ? k : at;
+			if (found[at].length >= cut.length)
+				continue;
+		} else {
+			count++;
+		}
+		found[at] = cut;
+	}
+	// Those that go on straight from one another are one piece, until none does.
+	for (bool joined = true; joined;) {
+		joined = false;
+		for (uint32_t i = 0; i < count; i++) {
+			for (uint32_t k = i + 1; k < count; k++)
+				joined = roadway_join(&found[i], &found[k]) || joined;
+		}
+	}
+	// The longest first.
+	for (uint32_t kept = 0; kept < MINIMAP_ROADWAY_PIECES; kept++) {
+		uint32_t longest = 0;
+		for (uint32_t i = 1; i < count; i++)
+			longest = found[i].length > found[longest].length ? i : longest;
+		if (count == 0 || found[longest].length <= 0.0f)
+			break;
+		const RoadwayFound *const piece = &found[longest];
+		float *const to = roadway->pieces[kept];
+		to[0] = piece->from[0];
+		to[1] = piece->from[1];
+		to[2] = piece->to[0] - piece->from[0];
+		to[3] = piece->to[1] - piece->from[1];
+		to[4] = 1.0f / (piece->length * piece->length);
+		to[5] = piece->half + MINIMAP_ROADWAY_SOFT_M;
+		roadway->count++;
+		found[longest].length = 0.0f;
+	}
+	return roadway->count;
+}
+
+float minimap_roadway_share(const MinimapRoadway *roadway, float east, float north)
+{
+	float share = 0.0f;
+	for (uint32_t i = 0; i < roadway->count; i++) {
+		const float *const piece = roadway->pieces[i];
+		const float from[2] = { east - piece[0], north - piece[1] };
+		const float along = fminf(fmaxf((from[0] * piece[2] + from[1] * piece[3]) * piece[4], 0.0f), 1.0f);
+		const float off[2] = { from[0] - piece[2] * along, from[1] - piece[3] * along };
+		share = fmaxf(share, (piece[5] - hypotf(off[0], off[1])) / MINIMAP_ROADWAY_SOFT_M);
+	}
+	return fminf(share, 1.0f);
+}
+
+void minimap_near(const MinimapWindow *window, float east, float north, float reach_m, MinimapNear *near)
+{
+	near->count = 0;
+	// From the last, as the window has its greatest roads last: with more than fit it is lanes that are left out.
+	for (uint32_t i = window->known ? window->road_count : 0; i > 0 && near->count < MINIMAP_NEAR_MAX; i--) {
+		const MinimapShown *const piece = &window->roads[i - 1];
+		const float within = reach_m + minimap_roadway_half_m(piece->kind);
+		if (fminf(piece->from[0], piece->to[0]) - east > within || fmaxf(piece->from[0], piece->to[0]) - east < -within ||
+			fminf(piece->from[1], piece->to[1]) - north > within ||
+			fmaxf(piece->from[1], piece->to[1]) - north < -within)
+			continue;
+		if (sqrtf(away_squared(piece, east, north)) <= within)
+			near->pieces[near->count++] = (uint16_t)(i - 1);
+	}
+}
+
+float minimap_road_away(const MinimapWindow *window, const MinimapNear *near, float east, float north,
+	float reach_m, float *half_m)
+{
+	float least = reach_m;
+	*half_m = 0.0f;
+	for (uint32_t i = 0; window->known && i < near->count; i++) {
+		if (near->pieces[i] >= window->road_count)
+			continue;
+		const MinimapShown *const piece = &window->roads[near->pieces[i]];
+		// Most pieces are nowhere near: those are passed over before any root is taken.
+		const float half = minimap_roadway_half_m(piece->kind);
+		const float within = least + half;
+		if (fminf(piece->from[0], piece->to[0]) - east > within || fmaxf(piece->from[0], piece->to[0]) - east < -within ||
+			fminf(piece->from[1], piece->to[1]) - north > within ||
+			fmaxf(piece->from[1], piece->to[1]) - north < -within)
+			continue;
+		const float away = sqrtf(away_squared(piece, east, north)) - half;
+		if (away < least) {
+			least = away;
+			*half_m = half;
+		}
+	}
+	return least;
+}
+
 void minimap_on_map(const MinimapView *view, float east, float north, float *right_px, float *down_px)
 {
 	const float e = east - view->east;

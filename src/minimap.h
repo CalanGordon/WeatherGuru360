@@ -125,6 +125,45 @@ void minimap_place(const MinimapWindow *window, double lat, double lon, float *e
 // or 0xFF.
 uint32_t minimap_street(const MinimapWindow *window, float east, float north, float reach_m);
 
+// The roadway about a place: the few pieces of road that lie over a circle about it, for whoever needs to know
+// what of the ground there is road, a mesh of the ground (earth_draw.h) and the leaves that lie on it
+// (litter.h). OpenStreetMap has a road as a line and a kind, with no width, so a kind has one: the road from
+// kerb to kerb with the cars parked along it.
+enum {
+	MINIMAP_ROADWAY_PIECES = 6,
+	// A piece: where it starts, metres east and north of the place; the step from there to its end; 1 over that
+	// step's length squared; and how far from the piece the road has ended, half its width and its soft edge.
+	MINIMAP_ROADWAY_FLOATS = 6,
+};
+// How far past a road's edge the ground is still a little the road's, metres.
+#define MINIMAP_ROADWAY_SOFT_M 1.5f
+typedef struct {
+	uint32_t count;
+	float pieces[MINIMAP_ROADWAY_PIECES][MINIMAP_ROADWAY_FLOATS];
+} MinimapRoadway;
+// Half a road's width by its kind, metres.
+float minimap_roadway_half_m(uint32_t kind);
+// The roadway about a place of the window, metres east and north of its middle, within reach_m: the pieces of
+// road that come within the circle, cut to it, those that go on straight from one another made one, and the
+// longest of them kept. How many.
+uint32_t minimap_roadway(const MinimapWindow *window, float east, float north, float reach_m,
+	MinimapRoadway *roadway);
+// How much a spot is of a roadway's road, metres east and north of the roadway's place: 1 on a road, less
+// over its soft edge, 0 off it. The sums are earth_road.vert's.
+float minimap_roadway_share(const MinimapRoadway *roadway, float east, float north);
+enum { MINIMAP_NEAR_MAX = 160 };
+typedef struct {
+	uint32_t count;
+	uint16_t pieces[MINIMAP_NEAR_MAX];
+} MinimapNear;
+// Which of the window's roads come within `reach_m` of a place, their widths and all: for asking after many
+// places about it, as a window has a thousand pieces and a street a dozen.
+void minimap_near(const MinimapWindow *window, float east, float north, float reach_m, MinimapNear *near);
+// How far a spot of the window is from the edge of the nearest of those roads, metres, under 0 on the
+// road; and half that road's width. reach_m where none comes within it.
+float minimap_road_away(const MinimapWindow *window, const MinimapNear *near, float east, float north,
+	float reach_m, float *half_m);
+
 // The map as it shows a window: where its middle is in the window, which way is up on it, clockwise from
 // north, half its side in metres and in pixels, and a letter's width and height in pixels.
 typedef struct {

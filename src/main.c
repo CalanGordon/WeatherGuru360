@@ -29,6 +29,7 @@
 #include "http.h"
 #include "map_loader.h"
 #include "net.h"
+#include "leaves.h"
 #include "roadbed.h"
 #include "shot.h"
 #include "street_loader.h"
@@ -270,6 +271,17 @@ typedef struct {
 	// number; whether the frame shows the map, where, and how the window lies in it; the road the car is on,
 	// which of the window's names, or MINIMAP_NO_STREET; the names written on the map; and how long it has
 	// shown, with whether the run has checked it.
+	// The leaves that lie on the road about the car (leaves.h), whether the frame shows them, and the most
+	// that have been in the air at once.
+	Leaves fallen;
+	// For asking where a leaf may lie: east and north at the car, the car's place in the window of roads,
+	// and the roads that come near it.
+	double fallen_east[3];
+	double fallen_north[3];
+	float fallen_at[2];
+	MinimapNear fallen_near;
+	bool fallen_shown;
+	uint32_t fallen_most;
 	MinimapWindow map_window;
 	uint32_t map_number;
 	bool map_shown;
@@ -1571,6 +1583,77 @@ static float map_bottom(const App *app)
 	return bottom - line * lines - 10.0f;
 }
 
+// How far from a spot a road is looked for, for the leaves that lie on it, metres.
+static const float FALLEN_ROAD_REACH_M = 12.0f;
+
+// The ground the leaves on the road lie on (leaves.h), and how far a place is from a road. Where Google's
+// meshes are the ground only the road of the map about the car will do: anything else there may be a roof.
+static bool fallen_ground(void *context, const double towards[3], float *metres, float *off_road, float *half_m)
+{
+	App *const app = context;
+	if (app->earth_view) {
+		if (!roadbed_road(&app->roadbed, towards, metres))
+			return false;
+	} else {
+		const double lat = asin(fmin(fmax(towards[1], -1.0), 1.0));
+		*metres = terrain_loader_height(lat, atan2(towards[0], towards[2]));
+	}
+	if (!off_road)
+		return true;
+	if (!app->map_window.known)
+		return false;
+	// Where the place is in the window of roads: the car's place there, and the metres from the car to it.
+	double east = 0.0;
+	double north = 0.0;
+	for (uint32_t axis = 0; axis < 3; axis++) {
+		const double step = towards[axis] - app->car.towards[axis];
+		east += step * app->fallen_east[axis];
+		north += step * app->fallen_north[axis];
+	}
+	*off_road = minimap_road_away(&app->map_window, &app->fallen_near,
+		app->fallen_at[0] + (float)(east * app->car.radius_m), app->fallen_at[1] + (float)(north * app->car.radius_m),
+		FALLEN_ROAD_REACH_M, half_m);
+	return true;
+}
+
+// The leaves on the road about the car, through a frame's time: none with no car, on the street's
+// photographs, where the road is a picture, or while the first frames are checked.
+static void fallen_update(App *app, float seconds, bool checking)
+{
+	app->fallen_shown = app->car.placed && !app->street_view && !checking;
+	if (!app->fallen_shown) {
+		if (app->fallen.placed)
+			leaves_clear(&app->fallen);
+		return;
+	}
+	// East and north at the car, and the roads that come near the leaves' field about it.
+	const double *const up = app->car.towards;
+	const double level = sqrt(up[0] * up[0] + up[2] * up[2]);
+	app->fallen_east[0] = level > 1e-9 ? up[2] / level : 1.0;
+	app->fallen_east[1] = 0.0;
+	app->fallen_east[2] = level > 1e-9 ? -up[0] / level : 0.0;
+	app->fallen_north[0] = up[1] * app->fallen_east[2] - up[2] * app->fallen_east[1];
+	app->fallen_north[1] = up[2] * app->fallen_east[0] - up[0] * app->fallen_east[2];
+	app->fallen_north[2] = up[0] * app->fallen_east[1] - up[1] * app->fallen_east[0];
+	app->fallen_near.count = 0;
+	if (app->map_window.known) {
+		const double sphere_lat = asin(fmin(fmax(up[1], -1.0), 1.0));
+		minimap_place(&app->map_window, app->earth_view ? earth_latitude(sphere_lat) : sphere_lat,
+			atan2(up[0], up[2]), &app->fallen_at[0], &app->fallen_at[1]);
+		minimap_near(&app->map_window, app->fallen_at[0], app->fallen_at[1],
+			LEAVES_FIELD_HALF_M * 1.5f + FALLEN_ROAD_REACH_M, &app->fallen_near);
+	}
+	const LeavesCar car = {
+		.towards = { up[0], up[1], up[2] },
+		.heading = app->car.heading,
+		.speed = app->driving ? app->car.speed : 0.0f,
+		.height = app->car.height,
+		.radius_m = app->car.radius_m,
+	};
+	leaves_step(&app->fallen, &car, seconds, fallen_ground, app);
+	app->fallen_most = app->fallen.flying > app->fallen_most ? app->fallen.flying : app->fallen_most;
+}
+
 // The little map while the car is driven (minimap.h): asks for the roads about the car, takes a new window of
 // them when one has been made, and works out where the map is in the frame, which road the car is on and
 // which names are written on the map.
@@ -1667,7 +1750,19 @@ static void map_update(App *app, float seconds, bool checking)
 				earth->leafy_meshes > 0);
 			app_check("earth: leaves were drawn about the crowns of the trees near the car (a place with no tree "
 				"has none)", earth->leaf_frames > 0);
+			app_log("earth: %u of the meshes taken so far have a lump on their ground, a parked car or the like, %u "
+				"vertices; the roads were known to %u meshes a frame at the most, in %u frames, with %u vertices "
+				"that may go down onto a road", (unsigned)earth->lump_meshes, (unsigned)earth->lump_vertices,
+				(unsigned)earth->road_meshes_most, (unsigned)earth->road_frames, (unsigned)earth->road_lumps_most);
+			app_check("earth: the meshes about the car were drawn with its roads known (a place with no road has "
+				"none)", earth->road_frames > 0);
 		}
+		app_log("leaves: %u lie on the roads about the car and %u fly; the car has raised %u, %u in the air at "
+			"once at the most; %u were drawn a frame at the most, in %u frames", (unsigned)app->fallen.lying,
+			(unsigned)app->fallen.flying, (unsigned)app->fallen.raised, (unsigned)app->fallen_most,
+			(unsigned)app->globe.fallen.most, (unsigned)app->globe.fallen.frames);
+		app_check("leaves: leaves lie on the roads about the car (a place with no road within 28 m has none)",
+			app->fallen.lying + app->fallen.flying > 0 && app->globe.fallen.frames > 0);
 	}
 }
 
@@ -2363,6 +2458,7 @@ static void run(App *app)
 		camera_update(&app->camera, aspect);
 		lines_frame(app, checking);
 		map_update(app, seconds, checking);
+		fallen_update(app, seconds, checking);
 		if (!checking)
 			tell_guard(app);
 		const time_t utc = shown_time(app);
@@ -2386,6 +2482,10 @@ static void run(App *app)
 			.borders = app->atlas_on && !checking ? 1.0f : 0.0f,
 			.roads = app->lines_shown,
 			.car = app->car.placed && !checking ? &app->car : NULL,
+			.leaves = app->fallen_shown ? &app->fallen : NULL,
+			.roads = app->car.placed && !app->street_view && !checking && app->map_window.known ?
+				&app->map_window : NULL,
+			.roads_number = app->map_number,
 			.map = app->map_shown ? &app->map_frame : NULL,
 		};
 		if (app->hud && !checking)
@@ -2448,8 +2548,8 @@ static void run(App *app)
 			for (uint32_t pass = 0; pass < GLOBE_PASSES; pass++)
 				all += ms[pass];
 			app_log("gpu: a frame's passes, one after another: the clouds %.1f ms, the ground %.1f, the leaves %.1f "
-				"(%u triangles about %u meshes), the car %.1f, the clouds laid over %.1f, the air and the vignette "
-				"%.1f, the lines %.1f, the map %.1f: %.1f in all", (double)ms[GLOBE_PASS_CLOUDS],
+				"(%u triangles about %u meshes), the car and the fallen leaves %.1f, the clouds laid over %.1f, "
+				"the air and the vignette %.1f, the lines %.1f, the map %.1f: %.1f in all", (double)ms[GLOBE_PASS_CLOUDS],
 				(double)ms[GLOBE_PASS_GROUND], (double)ms[GLOBE_PASS_LEAVES],
 				(unsigned)app->globe.earth.leaf_triangles, (unsigned)app->globe.earth.leaf_meshes,
 				(double)ms[GLOBE_PASS_CAR], (double)ms[GLOBE_PASS_OVER], (double)ms[GLOBE_PASS_AIR],

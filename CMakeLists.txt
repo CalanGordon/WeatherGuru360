@@ -58,6 +58,8 @@ add_executable(app
 	src/main.c
 	src/mesh.c
 	src/map_loader.c
+	src/leaves.c
+	src/leaves_draw.c
 	src/minimap.c
 	src/minimap_draw.c
 	src/net.c
@@ -109,11 +111,14 @@ xsdk_add_shaders(app
 	src/shaders/cloud.frag
 	src/shaders/earth.frag
 	src/shaders/earth.vert
+	src/shaders/earth_road.vert
 	src/shaders/globe.frag
 	src/shaders/leaf.frag
 	src/shaders/leaf.vert
 	src/shaders/line.frag
 	src/shaders/line.vert
+	src/shaders/litter.frag
+	src/shaders/litter.vert
 	src/shaders/map.frag
 	src/shaders/map.vert
 	src/shaders/road.frag

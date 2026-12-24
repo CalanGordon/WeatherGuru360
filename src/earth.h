@@ -304,6 +304,8 @@ typedef struct {
 	float *vertices;
 	uint32_t vertex_count;
 	const uint8_t *leafy;
+	// The picture's colour at each vertex, 0xAARRGGBB, or NULL: what earth_lumps takes the ground's grey from.
+	const uint32_t *shade;
 } EarthFoliagePart;
 // How leafy a picture's colour, 0xAARRGGBB, is, 0 to 255: far greener than it is red or blue, and not bluer
 // than it is red, as a copper roof is.
@@ -340,6 +342,32 @@ typedef struct {
 bool earth_crown_make(const float *vertices, uint32_t vertex_count, const uint16_t *indices, uint32_t index_count,
 	const double up[3], EarthCrown *crown);
 void earth_crown_free(EarthCrown *crown);
+
+// Lumps. A photographed mesh has whatever stood on the road that day in it: a parked car is a lump a
+// metre and a half high with a car's picture on it. The app draws such a lump pressed flat and
+// painted as the road is, where OpenStreetMap has a road (minimap.h, the roadway; earth.vert and
+// earth.frag): it is still Google's mesh, every vertex of it, drawn another way, and nothing is told
+// apart in the tiles to be kept, listed or used for anything but that frame's picture. How far a
+// vertex stands over the ground about it is a level, 0 to EARTH_LUMP_LEVELS, each EARTH_LUMP_STEP_M,
+// kept in the whole twos of its second picture coordinate, which earth.vert takes off again.
+enum { EARTH_LUMP_LEVELS = 31 };
+#define EARTH_LUMP_STEP_M 0.09
+typedef struct {
+	// How many vertices have a level.
+	uint32_t vertices;
+	// The colour of the mesh's plain grey ground as its picture has it, each 0 to 1, from the vertices that
+	// are on the ground and grey; a road's grey where there were none.
+	float grey[3];
+	bool has_grey;
+} EarthLumps;
+// Gives each vertex its level: over 0 for one that stands 12 cm to 2.9 m over the ground about it, the
+// mesh's grid with whatever is narrower than 6 m or so taken off, in or beside a cell that stands 30 cm
+// or more over it, with nothing as tall as a wall or a tree in the cell or the cells next to it, isn't
+// green, isn't a crown (earth_foliage, which is called first) and isn't at the mesh's edge, where
+// the next mesh's vertices wouldn't go down with it. Every second picture coordinate is kept to 0..1
+// first. With no grid, or one whose cells are over 2.6 m, every level is 0.
+void earth_lumps(const EarthGrid *grid, const double origin[3], const EarthFoliagePart *parts,
+	uint32_t part_count, EarthLumps *lumps);
 
 // The latitude a map means, from the one the app's sphere has a place at: the stretch along the poles' axis moves
 // each place by up to a tenth of a degree.

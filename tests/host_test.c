@@ -32,6 +32,7 @@
 #include "../src/gzip.h"
 #include "../src/image.h"
 #include "../src/json.h"
+#include "../src/leaves.h"
 #include "../src/mesh.h"
 #include "../src/minimap.h"
 #include "../src/street.h"
@@ -2419,6 +2420,131 @@ static void check_earth_foliage(void)
 	free(vertices);
 }
 
+// A street for the check of what stands on a road: level ground with a house 15 m by 12.5 m and 8 m high,
+// a parked car in the open, one against the house's wall and one at the mesh's edge, each 1.4 m high, a
+// hedge of 1.2 m, and a pavement 0.15 m over the road. By the lattice's columns and rows.
+static float lumps_height(uint32_t column, uint32_t row)
+{
+	if (column >= 2 && column <= 14 && row >= 2 && row <= 12)
+		return 8.0f;
+	if ((column >= 16 && column <= 17 && row >= 30 && row <= 33) ||
+		(column >= 15 && column <= 16 && row >= 5 && row <= 8) ||
+		(column >= 47 && row >= 10 && row <= 13))
+		return 1.4f;
+	if (column >= 30 && column <= 31 && row >= 20 && row <= 30)
+		return 1.2f;
+	return column >= 36 && row >= 30 ? 0.15f : 0.0f;
+}
+
+static uint32_t lumps_level(const float *vertices, uint32_t column, uint32_t row)
+{
+	return (uint32_t)floorf(vertices[((size_t)row * FOLIAGE_SIDE + column) * EARTH_VERTEX_FLOATS + 4] / 2.0f);
+}
+
+static void check_earth_lumps(void)
+{
+	const double origin[3] = { 0.0, 0.0, 1.0 };
+	float *const vertices = malloc((size_t)FOLIAGE_VERTICES * EARTH_VERTEX_FLOATS * sizeof vertices[0]);
+	uint16_t *const indices = malloc((size_t)(FOLIAGE_SIDE - 1) * (FOLIAGE_SIDE - 1) * 6 * sizeof indices[0]);
+	uint8_t *const leafy = malloc(FOLIAGE_VERTICES);
+	uint32_t *const shade = malloc(FOLIAGE_VERTICES * sizeof shade[0]);
+	EarthGrid *const grid = malloc(sizeof *grid);
+	if (!vertices || !indices || !leafy || !shade || !grid) {
+		check("earth: there is memory for a mesh with a street", false);
+		return;
+	}
+	const float step = FOLIAGE_SPAN_M / (float)(FOLIAGE_SIDE - 1);
+	for (uint32_t row = 0; row < FOLIAGE_SIDE; row++) {
+		for (uint32_t column = 0; column < FOLIAGE_SIDE; column++) {
+			const uint32_t i = row * FOLIAGE_SIDE + column;
+			const float height = lumps_height(column, row);
+			float *const vertex = vertices + (size_t)i * EARTH_VERTEX_FLOATS;
+			vertex[0] = (float)((-FOLIAGE_SPAN_M / 2.0f + (float)column * step) / EARTH_RADIUS_M);
+			vertex[1] = (float)((-FOLIAGE_SPAN_M / 2.0f + (float)row * step) / EARTH_RADIUS_M);
+			vertex[2] = (float)(height / EARTH_RADIUS_M);
+			vertex[3] = (float)column / (float)(FOLIAGE_SIDE - 1);
+			// A picture coordinate a little out of the picture is brought into it.
+			vertex[4] = (float)row / (float)(FOLIAGE_SIDE - 1) * 1.02f - 0.01f;
+			// The road is grey, the cars red, the hedge green.
+			leafy[i] = height == 1.2f ? 200 : 0;
+			shade[i] = height == 1.4f ? 0xFFB02020u : height == 1.2f ? 0xFF3C5A32u : 0xFF5A5A5Cu;
+		}
+	}
+	uint32_t index_count = 0;
+	for (uint32_t row = 0; row + 1 < FOLIAGE_SIDE; row++) {
+		for (uint32_t column = 0; column + 1 < FOLIAGE_SIDE; column++) {
+			const uint16_t corner = (uint16_t)(row * FOLIAGE_SIDE + column);
+			const uint16_t quad[6] = { corner, (uint16_t)(corner + 1), (uint16_t)(corner + FOLIAGE_SIDE),
+				(uint16_t)(corner + FOLIAGE_SIDE), (uint16_t)(corner + 1), (uint16_t)(corner + FOLIAGE_SIDE + 1) };
+			memcpy(indices + index_count, quad, sizeof quad);
+			index_count += 6;
+		}
+	}
+	const EarthGridPart grid_part = { vertices, FOLIAGE_VERTICES, indices, index_count };
+	earth_grid_make(grid, origin, &grid_part, 1);
+	const EarthFoliagePart part = { vertices, FOLIAGE_VERTICES, leafy, shade };
+	EarthLumps lumps;
+	earth_lumps(grid, origin, &part, 1, &lumps);
+	uint32_t wrong_v = 0;
+	uint32_t level_ground = 0;
+	uint32_t house = 0;
+	for (uint32_t i = 0; i < FOLIAGE_VERTICES; i++) {
+		const float v = vertices[(size_t)i * EARTH_VERTEX_FLOATS + 4];
+		const float own = v - 2.0f * floorf(v / 2.0f);
+		const float was = (float)(i / FOLIAGE_SIDE) / (float)(FOLIAGE_SIDE - 1) * 1.02f - 0.01f;
+		wrong_v += own < 0.0f || own > 1.0f || fabsf(own - fminf(fmaxf(was, 0.0f), 1.0f)) > 1e-5f;
+		const float height = lumps_height(i % FOLIAGE_SIDE, i / FOLIAGE_SIDE);
+		level_ground += (height == 0.0f || height == 0.15f) && v >= 2.0f;
+		house += height == 8.0f && v >= 2.0f;
+	}
+	const uint32_t in_open = lumps_level(vertices, 16, 31);
+	app_log("earth: the lumps' check: %u vertices go down onto a road; the car's roof has level %u, the car against "
+		"the wall %u, the car at the edge %u and %u, the hedge %u; %u vertices of level ground have a level and "
+		"%u of the house; the ground's grey is %.3f %.3f %.3f", (unsigned)lumps.vertices, (unsigned)in_open,
+		(unsigned)lumps_level(vertices, 16, 6), (unsigned)lumps_level(vertices, 47, 11),
+		(unsigned)lumps_level(vertices, 48, 11), (unsigned)lumps_level(vertices, 30, 25), (unsigned)level_ground,
+		(unsigned)house, (double)lumps.grey[0], (double)lumps.grey[1], (double)lumps.grey[2]);
+	check("earth: a parked car's roof goes down by its height onto the road, in steps of 9 cm",
+		fabsf((float)in_open * (float)EARTH_LUMP_STEP_M - 1.4f) < 0.06f && lumps_level(vertices, 17, 32) == in_open);
+	check("earth: the road, a pavement and a house stay as they are, and so does a hedge, which is green",
+		level_ground == 0 && house == 0 && lumps_level(vertices, 30, 25) == 0 && lumps_level(vertices, 31, 22) == 0);
+	check("earth: a car against a wall stays, as the wall's foot would go with it, and one at the mesh's edge goes "
+		"down less, and not at all on the edge itself, where the next mesh's vertices wouldn't go with it",
+		lumps_level(vertices, 16, 6) == 0 && lumps_level(vertices, 15, 6) == 0 && lumps_level(vertices, 47, 11) > 0 &&
+		lumps_level(vertices, 47, 11) < in_open && lumps_level(vertices, 48, 11) == 0);
+	check("earth: a vertex keeps its second picture coordinate, within the picture, under its lump's level, and "
+		"only a few vertices have one", wrong_v == 0 && lumps.vertices >= 8 && lumps.vertices <= 24);
+	check("earth: the grey a pressed car is painted is the road's own, from the picture at the ground's vertices",
+		lumps.has_grey && fabsf(lumps.grey[0] - 90.0f / 255.0f) < 0.01f &&
+		fabsf(lumps.grey[2] - 92.0f / 255.0f) < 0.01f);
+
+	// With no grid, and with a mesh too coarse to tell a car from the ground, nothing goes down.
+	for (uint32_t i = 0; i < FOLIAGE_VERTICES; i++) {
+		float *const vertex = vertices + (size_t)i * EARTH_VERTEX_FLOATS;
+		vertex[4] = (float)(i / FOLIAGE_SIDE) / (float)(FOLIAGE_SIDE - 1);
+	}
+	EarthLumps none;
+	earth_lumps(NULL, origin, &part, 1, &none);
+	uint32_t without = none.vertices;
+	for (uint32_t i = 0; i < FOLIAGE_VERTICES; i++) {
+		float *const vertex = vertices + (size_t)i * EARTH_VERTEX_FLOATS;
+		vertex[0] *= 5.0f;
+		vertex[1] *= 5.0f;
+	}
+	earth_grid_make(grid, origin, &grid_part, 1);
+	earth_lumps(grid, origin, &part, 1, &none);
+	without += none.vertices;
+	for (uint32_t i = 0; i < FOLIAGE_VERTICES; i++)
+		without += vertices[(size_t)i * EARTH_VERTEX_FLOATS + 4] >= 2.0f;
+	check("earth: a mesh with no grid, or one too coarse to tell a car from the ground, has nothing that goes down",
+		without == 0 && !none.has_grey);
+	free(grid);
+	free(shade);
+	free(leafy);
+	free(indices);
+	free(vertices);
+}
+
 // The tiles the little map's ground is drawn of, from straight above.
 static void check_earth_map(void)
 {
@@ -3270,6 +3396,223 @@ static void check_minimap(void)
 		vertices[2 * 4 * MINIMAP_VERTEX_FLOATS + 4] > vertices[4 * MINIMAP_VERTEX_FLOATS + 4] &&
 		minimap_width_m(MINIMAP_MAIN) > minimap_width_m(MINIMAP_LANE) && indices[6] == 4 && indices[7] == 5 &&
 		indices[8] == 6 && indices[9] == 6 && indices[10] == 5 && indices[11] == 7);
+}
+
+// The roads a mesh is told of, and how far a place is from a road.
+static void check_roadway(void)
+{
+	static MinimapWindow ways;
+	memset(&ways, 0, sizeof ways);
+	ways.known = true;
+	ways.road_count = 4;
+	// A lane far off, a street to the north through the middle, and a main road along the east in two pieces.
+	ways.roads[0] = (MinimapShown){ { 200.0f, 200.0f }, { 240.0f, 200.0f }, MINIMAP_LANE, 0xFF };
+	ways.roads[1] = (MinimapShown){ { 0.0f, -100.0f }, { 0.0f, 100.0f }, MINIMAP_STREET, 0xFF };
+	ways.roads[2] = (MinimapShown){ { -100.0f, 0.0f }, { -40.0f, 0.0f }, MINIMAP_MAIN, 0xFF };
+	ways.roads[3] = (MinimapShown){ { -40.0f, 0.0f }, { 100.0f, 0.0f }, MINIMAP_MAIN, 0xFF };
+	const float main_half = minimap_roadway_half_m(MINIMAP_MAIN);
+	const float street_half = minimap_roadway_half_m(MINIMAP_STREET);
+
+	// About a place 10 m east and 5 m north of the crossing, 30 m about: the main road and the street, each
+	// cut to the circle, the longer first.
+	MinimapRoadway roadway;
+	const uint32_t count = minimap_roadway(&ways, 10.0f, 5.0f, 30.0f, &roadway);
+	const float *const first = roadway.pieces[0];
+	const float *const second = roadway.pieces[1];
+	const float main_reach = sqrtf(powf(30.0f + main_half + MINIMAP_ROADWAY_SOFT_M, 2.0f) - 25.0f);
+	app_log("minimap: the roadway's check: %u pieces; the first from %.1f %.1f on by %.1f %.1f, %.1f wide to its "
+		"soft edge; the second from %.1f %.1f on by %.1f %.1f", (unsigned)count, (double)first[0], (double)first[1],
+		(double)first[2], (double)first[3], (double)first[5], (double)second[0], (double)second[1],
+		(double)second[2], (double)second[3]);
+	check("minimap: a mesh's roadway is the roads that come within its reach, each cut to it, from its own middle",
+		count == 2 && fabsf(first[0] + main_reach) < 0.05f && fabsf(first[1] + 5.0f) < 0.01f &&
+		fabsf(first[2] - 2.0f * main_reach) < 0.1f && fabsf(first[3]) < 0.01f &&
+		fabsf(first[4] * first[2] * first[2] - 1.0f) < 0.001f &&
+		fabsf(first[5] - main_half - MINIMAP_ROADWAY_SOFT_M) < 0.001f && fabsf(second[0] + 10.0f) < 0.01f &&
+		fabsf(second[2]) < 0.01f && second[3] > 60.0f && fabsf(second[5] - street_half - MINIMAP_ROADWAY_SOFT_M) < 0.001f);
+	check("minimap: a spot on a road is all road, one over its soft edge half, and one beside it none",
+		minimap_roadway_share(&roadway, 0.0f, -5.0f) == 1.0f &&
+		minimap_roadway_share(&roadway, 20.0f, -5.0f + main_half - 0.1f) == 1.0f &&
+		fabsf(minimap_roadway_share(&roadway, 20.0f, -5.0f + main_half + MINIMAP_ROADWAY_SOFT_M / 2.0f) - 0.5f) < 0.01f &&
+		minimap_roadway_share(&roadway, 20.0f, 12.0f) == 0.0f &&
+		minimap_roadway_share(&roadway, -10.0f + street_half - 0.1f, 20.0f) == 1.0f);
+
+	// Where the main road's two pieces meet they are one piece, as they go on straight; and a mesh with no
+	// road within its reach has none.
+	MinimapRoadway joined;
+	const uint32_t joined_count = minimap_roadway(&ways, -40.0f, 0.0f, 28.0f, &joined);
+	const float joined_reach = 28.0f + main_half + MINIMAP_ROADWAY_SOFT_M;
+	MinimapRoadway none;
+	check("minimap: pieces of a road that go on straight from one another are one piece of the roadway",
+		joined_count == 1 && fabsf(fabsf(joined.pieces[0][2]) - 2.0f * joined_reach) < 0.1f &&
+		fabsf(joined.pieces[0][3]) < 0.01f && fabsf(fabsf(joined.pieces[0][0]) - joined_reach) < 0.1f);
+	check("minimap: a mesh with no road within its reach has no roadway",
+		minimap_roadway(&ways, 60.0f, 60.0f, 20.0f, &none) == 0 && none.count == 0 &&
+		minimap_roadway_share(&none, 0.0f, 0.0f) == 0.0f);
+
+	MinimapNear near;
+	minimap_near(&ways, 30.0f, 10.0f, 40.0f, &near);
+	float half = 0.0f;
+	const float beside = minimap_road_away(&ways, &near, 30.0f, 15.0f, 12.0f, &half);
+	const bool beside_right = fabsf(beside - (15.0f - main_half)) < 0.01f && half == main_half;
+	const float on = minimap_road_away(&ways, &near, 30.0f, 3.0f, 12.0f, &half);
+	const bool on_right = fabsf(on - (3.0f - main_half)) < 0.01f && half == main_half;
+	const float by_street = minimap_road_away(&ways, &near, 2.0f, 30.0f, 12.0f, &half);
+	const bool street_right = fabsf(by_street - (2.0f - street_half)) < 0.01f && half == street_half;
+	MinimapNear far;
+	minimap_near(&ways, 300.0f, -300.0f, 40.0f, &far);
+	check("minimap: a place is so far from the nearest road's edge, under 0 on the road, and nowhere near one where "
+		"none is", near.count == 2 && beside_right && on_right && street_right && far.count == 0 &&
+		minimap_road_away(&ways, &far, 300.0f, -300.0f, 12.0f, &half) == 12.0f && half == 0.0f);
+}
+
+// The ground for the leaves' check: level at 5 m, with a road 8 m wide that goes north through the middle
+// and a wall of a house 14 m east of it.
+static bool leaves_test_ground(void *context, const double towards[3], float *metres, float *off_road, float *half_m)
+{
+	uint32_t *const asked = context;
+	(*asked)++;
+	const float east = (float)(towards[0] * EARTH_RADIUS_M);
+	*metres = east > 14.0f ? 11.0f : 5.0f;
+	if (off_road) {
+		*off_road = fabsf(east) - 4.0f;
+		*half_m = 4.0f;
+	}
+	return true;
+}
+
+static void check_leaves(void)
+{
+	// The picture: leaves over about half of it, the same every time, each a little other in its lightness.
+	enum { SIDE = LEAVES_PICTURE_SIDE };
+	uint32_t *const picture = malloc((size_t)SIDE * SIDE * 2 * sizeof picture[0]);
+	Leaves *const leaves = malloc(sizeof *leaves);
+	float *const vertices = malloc((size_t)LEAVES_FALLEN * 4 * LEAVES_VERTEX_FLOATS * sizeof vertices[0]);
+	if (!picture || !leaves || !vertices) {
+		check("leaves: there is memory for their check", false);
+		return;
+	}
+	leaves_picture(picture, SIDE);
+	leaves_picture(picture + SIDE * SIDE, SIDE);
+	uint32_t leaf = 0;
+	uint32_t thin = 0;
+	uint32_t lightest = 0;
+	uint32_t darkest = 255;
+	uint32_t off_plain = 0;
+	for (uint32_t i = 0; i < SIDE * SIDE; i++) {
+		const uint32_t alpha = picture[i] >> 24;
+		const uint32_t green = picture[i] >> 8 & 0xFF;
+		leaf += alpha > 0;
+		thin += alpha > 0 && alpha < 128;
+		off_plain += alpha == 0 && (picture[i] & 0xFFFFFF) != 0x808080;
+		if (alpha > 0) {
+			lightest = green > lightest ? green : lightest;
+			darkest = green < darkest ? green : darkest;
+		}
+	}
+	app_log("leaves: the picture's check: %u of %u pixels are leaf, their green from %u to %u", (unsigned)leaf,
+		(unsigned)(SIDE * SIDE), (unsigned)darkest, (unsigned)lightest);
+	check("leaves: the crowns' picture is a third to two thirds leaf, each from half to whole in its alpha, lighter "
+		"and darker than the photograph under it, and nothing where there is none",
+		leaf > SIDE * SIDE / 3 && leaf < SIDE * SIDE * 2 / 3 && thin == 0 && off_plain == 0 && lightest > 150 &&
+		darkest < 110);
+	check("leaves: the picture is the same every time",
+		memcmp(picture, picture + SIDE * SIDE, (size_t)SIDE * SIDE * sizeof picture[0]) == 0);
+
+	// A car that stands on a road: leaves come to lie on the road and beside its kerbs, and nowhere else.
+	uint32_t asked = 0;
+	leaves_clear(leaves);
+	LeavesCar car = { .towards = { 0.0, 0.0, 1.0 }, .heading = 0.0f, .speed = 0.0f, .height = 5.0f,
+		.radius_m = EARTH_RADIUS_M };
+	for (uint32_t step = 0; step < 60; step++)
+		leaves_step(leaves, &car, 1.0f / 60.0f, leaves_test_ground, &asked);
+	uint32_t off_road = 0;
+	uint32_t off_ground = 0;
+	uint32_t at_kerb = 0;
+	uint32_t mid_road = 0;
+	uint32_t near_car = 0;
+	for (uint32_t i = 0; i < LEAVES_FALLEN; i++) {
+		const Leaf *const one = &leaves->leaf[i];
+		if (one->state == LEAVES_NOWHERE)
+			continue;
+		// By where each first lay: a breath of wind moves one a little now and then.
+		off_road += fabsf(one->home[0]) > 4.0f + 0.8f + 0.01f;
+		off_ground += one->state == LEAVES_LIES && fabsf(one->at[2] - 5.0f - LEAVES_LIE_OVER_M) > 0.001f;
+		at_kerb += fabsf(one->home[0]) > 2.0f && fabsf(one->home[0]) <= 4.0f;
+		mid_road += fabsf(one->home[0]) <= 2.0f;
+		near_car += hypotf(one->at[0], one->at[1]) < 10.0f;
+	}
+	const uint32_t lay = leaves->lying;
+	const uint32_t first_asked = asked;
+	app_log("leaves: their check: %u lie about a car that stands, %u of them by the kerbs and %u down the road's "
+		"middle, %u within 10 m of the car; the ground was asked after %u times in 60 steps", (unsigned)lay,
+		(unsigned)at_kerb, (unsigned)mid_road, (unsigned)near_car, (unsigned)first_asked);
+	check("leaves: leaves lie on the road about a car and just off it, on the ground, more by the kerbs than down "
+		"the middle, and none anywhere else",
+		lay > 150 && lay < LEAVES_FALLEN && leaves->flying < 10 && off_road == 0 && off_ground == 0 &&
+		at_kerb > mid_road && near_car > 10);
+	const uint32_t count = leaves_vertices(leaves, vertices);
+	bool corners = count == leaves->lying + leaves->flying;
+	for (uint32_t i = 0; i < count * 4 && corners; i++) {
+		const float *const corner = vertices + (size_t)i * LEAVES_VERTEX_FLOATS;
+		corners = fabsf(corner[0]) < LEAVES_FIELD_HALF_M + 1.0f && fabsf(corner[1]) < LEAVES_FIELD_HALF_M + 1.0f &&
+			fabsf(corner[2]) < 0.5f && fabsf(corner[3]) == 1.0f && fabsf(corner[4]) == 1.0f && corner[5] >= 0.0f &&
+			corner[5] < (float)LEAVES_SHADES;
+	}
+	uint16_t indices[12];
+	leaves_indices(indices, 2);
+	check("leaves: each leaf is four corners about its place, a few centimetres over the ground, and two triangles",
+		corners && indices[0] == 0 && indices[5] == 3 && indices[6] == 4 && indices[11] == 7);
+
+	// The car drives north along the road at 14 m/s for four seconds: leaves rise behind it, none of them
+	// before it has come, and none faster than a leaf goes.
+	uint32_t most_flying = 0;
+	uint32_t ahead_raised = 0;
+	float highest = 0.0f;
+	bool sound = true;
+	car.speed = 14.0f;
+	for (uint32_t step = 0; step < 240; step++) {
+		const double north = (double)step * 14.0 / 60.0 / EARTH_RADIUS_M;
+		car.towards[1] = sin(north);
+		car.towards[2] = cos(north);
+		leaves_step(leaves, &car, 1.0f / 60.0f, leaves_test_ground, &asked);
+		most_flying = leaves->flying > most_flying ? leaves->flying : most_flying;
+		const float car_north = (float)step * 14.0f / 60.0f;
+		for (uint32_t i = 0; i < LEAVES_FALLEN; i++) {
+			const Leaf *const one = &leaves->leaf[i];
+			if (one->state != LEAVES_FLIES)
+				continue;
+			// A breath of wind moves one now and then anywhere: those hardly leave the ground.
+			ahead_raised += one->at[1] > car_north + 6.0f && one->at[2] - one->ground > 0.4f;
+			highest = fmaxf(highest, one->at[2] - one->ground);
+			sound = sound && isfinite(one->at[0]) && isfinite(one->at[1]) && isfinite(one->at[2]) &&
+				fabsf(one->speed[0]) < 20.0f && fabsf(one->speed[1]) < 20.0f && fabsf(one->speed[2]) < 5.0f &&
+				one->at[0] < 14.5f;
+		}
+	}
+	const uint32_t raised = leaves->raised;
+	app_log("leaves: a car at 14 m/s raised %u in four seconds, %u in the air at once at the most, the highest "
+		"%.2f m over the road", (unsigned)raised, (unsigned)most_flying, (double)highest);
+	check("leaves: a car that drives along the road raises the leaves it goes over and by, behind it and not ahead "
+		"of it, no higher than a few metres, and none goes through a wall",
+		raised > 20 && most_flying > 8 && ahead_raised == 0 && highest > 0.3f && highest < 4.0f && sound);
+	// The car stops, and the leaves settle on the ground again within a few seconds.
+	car.speed = 0.0f;
+	for (uint32_t step = 0; step < 720; step++)
+		leaves_step(leaves, &car, 1.0f / 60.0f, leaves_test_ground, &asked);
+	uint32_t still_high = 0;
+	for (uint32_t i = 0; i < LEAVES_FALLEN; i++)
+		still_high += leaves->leaf[i].state == LEAVES_FLIES && leaves->leaf[i].at[2] - leaves->leaf[i].ground > 0.5f;
+	app_log("leaves: twelve seconds after the car stopped %u lie and %u are in the air, %u of them over half a metre",
+		(unsigned)leaves->lying, (unsigned)leaves->flying, (unsigned)still_high);
+	check("leaves: once the car has stopped the leaves settle on the ground again, and it raised no more",
+		still_high == 0 && leaves->flying < 10 && leaves->raised == raised && leaves->lying > 100);
+	// With no car to follow there are none.
+	leaves_clear(leaves);
+	check("leaves: cleared, there are none", leaves_vertices(leaves, vertices) == 0 && !leaves->placed);
+	free(vertices);
+	free(leaves);
+	free(picture);
 }
 
 static uint32_t parts_apart(uint32_t a, uint32_t b)
@@ -4909,6 +5252,7 @@ int main(void)
 	check_earth_view();
 	check_earth_map();
 	check_earth_foliage();
+	check_earth_lumps();
 	check_earth_prune();
 	check_earth_mesh();
 	check_dxt();
@@ -4920,6 +5264,8 @@ int main(void)
 	check_roadbed();
 	check_roads();
 	check_minimap();
+	check_roadway();
+	check_leaves();
 	app_log_checks();
 	return failed ? 1 : 0;
 }

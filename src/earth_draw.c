@@ -9,6 +9,8 @@
 #include "app_log.h"
 #include "app_shaders.h"
 #include "clouds.h"
+#include "image.h"
+#include "leaves.h"
 #include "xsdk/kernel.h"
 #include "xsdk/shader.h"
 #include "xsdk/texture.h"
@@ -87,8 +89,13 @@ static const XsdkVertexElement layout[] = {
 };
 
 _Static_assert(EARTH_VERT_PUSH_REGISTERS == 8, "earth.vert takes a mat4 and four vec4");
-_Static_assert(EARTH_FRAG_PUSH_REGISTERS == 5, "earth.frag takes five vec4");
-_Static_assert(LEAF_VERT_PUSH_REGISTERS == 9, "leaf.vert takes a mat4 and five vec4");
+_Static_assert(EARTH_FRAG_PUSH_REGISTERS == 6, "earth.frag takes six vec4");
+// earth_road.vert takes what earth.vert does and, after it, three vec4 of the mesh's axes and nine of roads.
+enum { ROAD_REGISTERS = 12 };
+_Static_assert(EARTH_ROAD_VERT_PUSH_REGISTERS == EARTH_VERT_PUSH_REGISTERS + ROAD_REGISTERS,
+	"earth_road.vert takes earth.vert's and twelve vec4");
+_Static_assert(MINIMAP_ROADWAY_PIECES == 6, "earth_road.vert takes six pieces of road");
+_Static_assert(LEAF_VERT_PUSH_REGISTERS == 10, "leaf.vert takes a mat4 and six vec4");
 _Static_assert(LEAF_FRAG_PUSH_REGISTERS == 4, "leaf.frag takes four vec4");
 
 static const XsdkVertexElement crown_layout[] = {
@@ -119,6 +126,57 @@ static uint32_t memory_free_mb(void)
 static volatile uint32_t *unit_memory(const EarthDraw *earth, uint32_t unit)
 {
 	return earth->chunks[unit / CHUNK_UNITS] + (size_t)(unit % CHUNK_UNITS) * (UNIT_BYTES / 4);
+}
+
+// The picture the leaves about a crown are drawn with (leaves.h), as a texture that repeats. False, and
+// logged, if it can't be made: the trees then have no leaves drawn about them.
+static bool make_leaves_picture(EarthDraw *earth)
+{
+	Image picture = { .width = LEAVES_PICTURE_SIDE, .height = LEAVES_PICTURE_SIDE };
+	picture.argb = malloc((size_t)LEAVES_PICTURE_SIDE * LEAVES_PICTURE_SIDE * sizeof picture.argb[0]);
+	if (!picture.argb) {
+		app_log("earth: no memory for the leaves' picture, so the trees have none");
+		return false;
+	}
+	leaves_picture(picture.argb, LEAVES_PICTURE_SIDE);
+	uint32_t levels = 1;
+	for (uint32_t side = LEAVES_PICTURE_SIDE; side > 1; side /= 2)
+		levels++;
+	const NTSTATUS status = xsdk_texture_create(&earth->leaves_picture, XSDK_FORMAT_A8R8G8B8, LEAVES_PICTURE_SIDE,
+		LEAVES_PICTURE_SIDE, levels, true);
+	if (!NT_SUCCESS(status)) {
+		app_log("earth: xsdk_texture_create failed for the leaves' picture, so the trees have none: 0x%08X",
+			(unsigned)status);
+		image_free(&picture);
+		return false;
+	}
+	xsdk_texture_upload(&earth->leaves_picture, 0, picture.argb, picture.width * 4);
+	bool ok = true;
+	for (uint32_t level = 1; level < levels && ok; level++) {
+		Image half;
+		ok = image_halve(&half, &picture);
+		if (!ok)
+			break;
+		image_free(&picture);
+		picture = half;
+		xsdk_texture_upload(&earth->leaves_picture, level, picture.argb, picture.width * 4);
+	}
+	image_free(&picture);
+	xsdk_gpu_invalidate(earth->leaves_picture.address, earth->leaves_picture.size_bytes);
+	if (!ok) {
+		app_log("earth: no memory for the levels of the leaves' picture, so the trees have none");
+		xsdk_texture_free(&earth->leaves_picture);
+		return false;
+	}
+	const XsdkSampler sampler = {
+		.mag_filter = XSDK_FILTER_LINEAR,
+		.min_filter = XSDK_FILTER_LINEAR,
+		.mip_filter = XSDK_FILTER_LINEAR,
+		.address_u = XSDK_ADDRESS_WRAP,
+		.address_v = XSDK_ADDRESS_WRAP,
+	};
+	xsdk_texture_sampler_state(&earth->leaves_sampler, &sampler);
+	return true;
 }
 
 void earth_draw_create(EarthDraw *earth)
@@ -220,6 +278,17 @@ void earth_draw_create(EarthDraw *earth)
 	earth->leaves_ready = NT_SUCCESS(status);
 	if (!earth->leaves_ready)
 		app_log("earth: the leaves' shaders couldn't be made, so the trees have none: 0x%08X", (unsigned)status);
+	// The meshes about a car are drawn with the roads known, by a vertex shader of their own; without it
+	// they are drawn as the others are.
+	status = xsdk_shader_load(&earth->road_vertex, earth_road_vert.container, earth_road_vert.container_bytes);
+	if (NT_SUCCESS(status))
+		status = xsdk_shader_set_vertex_layout(&earth->road_vertex, layout, 2, (const uint32_t[]){ VERTEX_BYTES });
+	earth->road_ready = NT_SUCCESS(status);
+	if (!earth->road_ready)
+		app_log("earth: the roads' shader couldn't be made, so what stands on a road stays: 0x%08X", (unsigned)status);
+	// The leaves' picture, with every level down to a pixel, each half the one before.
+	if (earth->leaves_ready)
+		earth->leaves_ready = make_leaves_picture(earth);
 	earth->ready = true;
 }
 
@@ -235,6 +304,8 @@ void earth_draw_destroy(EarthDraw *earth)
 		earth_tree_free(&earth->root);
 	for (uint32_t i = 0; earth->held && i < EARTH_HELD_MAX; i++)
 		free(earth->held[i].grid);
+	if (earth->leaves_ready)
+		xsdk_texture_free(&earth->leaves_picture);
 	free(earth->held);
 	free(earth->unit_owner);
 	free(earth->remap);
@@ -616,6 +687,17 @@ static Placing place_mesh(EarthDraw *earth, uint32_t node, uint32_t *units_wante
 	earth->tree.nodes[node].held = place;
 	earth->meshes_taken++;
 	earth->crown_triangles += held->crown_triangles;
+	held->lumps = loaded->lumps.vertices;
+	memcpy(held->grey, loaded->lumps.grey, sizeof held->grey);
+	held->roadway_known = false;
+	held->roadway.count = 0;
+	if (loaded->lumps.vertices > 0) {
+		earth->lump_vertices += loaded->lumps.vertices;
+		if (earth->lump_meshes++ == 0)
+			app_log("earth: the first mesh with a lump on its ground, a parked car or the like: %u of its vertices "
+				"stand over the ground, whose grey is %.2f %.2f %.2f", (unsigned)loaded->lumps.vertices,
+				(double)loaded->lumps.grey[0], (double)loaded->lumps.grey[1], (double)loaded->lumps.grey[2]);
+	}
 	if (loaded->leaves > 0) {
 		earth->leafy_vertices += loaded->leaves;
 		if (earth->leafy_meshes++ == 0)
@@ -829,6 +911,64 @@ static void wind_constants(const Camera *camera, const EarthLook *look, float wi
 	wind[7] = fmodf(look->seconds / (float)EARTH_GUST_SECONDS, 1.0f);
 }
 
+// The roads over a mesh near the car (minimap.h, the roadway), which earth_road.vert presses the mesh's lumps
+// down onto. A mesh's are worked out when it is first drawn near the car and again for each new window of
+// roads, a few meshes a frame; until then it keeps those it had, which are from its own middle and so as
+// good as they were. False for a mesh too far from the car, too coarse to have a grid, or with no road.
+static bool take_roadway(EarthHeld *held, const EarthLook *look, uint32_t *left)
+{
+	if (!look->roads || !look->roads->known || !held->grid)
+		return false;
+	double away_squared = 0.0;
+	double length_squared = 0.0;
+	for (uint32_t axis = 0; axis < 3; axis++) {
+		const double away = held->origin[axis] - look->roads_about[axis];
+		away_squared += away * away;
+		length_squared += held->origin[axis] * held->origin[axis];
+	}
+	const double within = (double)look->roads_within + (double)held->reach;
+	if (away_squared > within * within || length_squared <= 0.0)
+		return false;
+	if ((!held->roadway_known || held->roadway_number != look->roads_number) && *left > 0) {
+		(*left)--;
+		// Where the mesh's middle is in the window, by its place as a map has it.
+		const double sphere_lat = asin(fmin(fmax(held->origin[1] / sqrt(length_squared), -1.0), 1.0));
+		float east = 0.0f;
+		float north = 0.0f;
+		minimap_place(look->roads, earth_latitude(sphere_lat), atan2(held->origin[0], held->origin[2]), &east,
+			&north);
+		(void)minimap_roadway(look->roads, east, north, held->reach * (float)EARTH_RADIUS_M, &held->roadway);
+		held->roadway_known = true;
+		held->roadway_number = look->roads_number;
+	}
+	return held->roadway_known && held->roadway.count > 0;
+}
+
+// What earth_road.vert takes after the mesh's middle and its grain: east and north at the mesh, by the
+// metres in an Earth radius; a level of a lump as a step up; and the roadway's pieces.
+static void road_constants(const EarthHeld *held, float constants[ROAD_REGISTERS * 4])
+{
+	memset(constants, 0, (size_t)ROAD_REGISTERS * 4 * sizeof constants[0]);
+	const double length = sqrt(held->origin[0] * held->origin[0] + held->origin[1] * held->origin[1] +
+		held->origin[2] * held->origin[2]);
+	for (uint32_t axis = 0; axis < 3; axis++) {
+		constants[axis] = (float)(held->grid->east[axis] * EARTH_RADIUS_M);
+		constants[4 + axis] = (float)(held->grid->north[axis] * EARTH_RADIUS_M);
+		constants[8 + axis] = (float)(held->origin[axis] / length * (EARTH_LUMP_STEP_M / EARTH_RADIUS_M));
+	}
+	constants[11] = (float)EARTH_LUMP_STEP_M;
+	for (uint32_t i = 0; i < MINIMAP_ROADWAY_PIECES; i++) {
+		const float *const piece = held->roadway.pieces[i];
+		const bool has = i < held->roadway.count;
+		float *const size = constants + 36 + i / 2 * 4 + i % 2 * 2;
+		if (has)
+			memcpy(constants + 12 + i * 4, piece, 4 * sizeof piece[0]);
+		size[0] = has ? piece[4] : 0.0f;
+		// A piece there isn't is further than any road reaches.
+		size[1] = has ? piece[5] : -1000.0f;
+	}
+}
+
 // With a tile standing in, every tile writes its mark to the frame's stencil where it is seen, and one
 // standing in is drawn only where the stencil is no more than its own mark: not through the finer tiles
 // over its own ground (earth.h, EarthChosen).
@@ -885,12 +1025,18 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 	const bool marked = chosen->standing_count > 0;
 	uint32_t state_of = 0xFFFFFFFFu;
 	earth->standing_drawn = 0;
+	// Which vertex shader is set: the meshes' own, or the one that knows the roads as well, which the
+	// meshes about a car are drawn with.
+	bool with_road = false;
+	uint32_t roadways_left = EARTH_ROADWAYS_A_FRAME;
+	uint32_t road_lumps = 0;
+	earth->road_meshes = 0;
 	uint32_t finest = 0;
 	for (uint32_t i = 0; i < chosen->drawn_count; i++) {
 		const EarthNode *const node = &earth->tree.nodes[chosen->drawn[i]];
 		if (node->state != EARTH_HELD || node->held >= EARTH_HELD_MAX)
 			continue;
-		const EarthHeld *const held = &earth->held[node->held];
+		EarthHeld *const held = &earth->held[node->held];
 		if (held->dying || held->node != chosen->drawn[i])
 			continue;
 		const uint32_t state_wanted = (uint32_t)chosen->marks[i] | (uint32_t)chosen->standing[i] << 8;
@@ -912,7 +1058,25 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 			(float)fmod(held->origin[2] * repeats, 1.0),
 			(float)repeats,
 		};
-		xsdk_gpu_set_vertex_constants(EARTH_VERT_PUSH + 4, centre, 2);
+		const bool road = earth->road_ready && take_roadway(held, look, &roadways_left);
+		if (road != with_road) {
+			with_road = road;
+			xsdk_gpu_set_shaders(road ? &earth->road_vertex : &earth->vertex, &earth->pixel);
+			xsdk_built_shader_set_literals(road ? &earth_road_vert : &earth_vert);
+			xsdk_gpu_set_vertex_constants(road ? EARTH_ROAD_VERT_PUSH : EARTH_VERT_PUSH,
+				camera->ground_projection.m, 4);
+			xsdk_gpu_set_vertex_constants((road ? EARTH_ROAD_VERT_PUSH : EARTH_VERT_PUSH) + 6, wind, 2);
+		}
+		xsdk_gpu_set_vertex_constants((road ? EARTH_ROAD_VERT_PUSH : EARTH_VERT_PUSH) + 4, centre, 2);
+		if (road) {
+			float constants[ROAD_REGISTERS * 4];
+			road_constants(held, constants);
+			xsdk_gpu_set_vertex_constants(EARTH_ROAD_VERT_PUSH + 8, constants, ROAD_REGISTERS);
+			earth->road_meshes++;
+			road_lumps += held->lumps;
+		}
+		const float grey[4] = { held->grey[0], held->grey[1], held->grey[2], 0.0f };
+		xsdk_gpu_set_pixel_constants(EARTH_FRAG_PUSH + 5, grey, 1);
 		for (uint32_t p = 0; p < held->part_count; p++) {
 			const EarthHeldPart *const part = &held->parts[p];
 			xsdk_gpu_set_texture(EARTH_FRAG_SAMPLER_0_0, &part->picture, &earth->sampler);
@@ -932,6 +1096,10 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 	}
 	xsdk_gpu_set_depth_stencil(&earth->depth_off);
 	earth->frames_drawn++;
+	earth->road_frames += earth->road_meshes > 0;
+	earth->road_meshes_most =
+		earth->road_meshes > earth->road_meshes_most ? earth->road_meshes : earth->road_meshes_most;
+	earth->road_lumps_most = road_lumps > earth->road_lumps_most ? road_lumps : earth->road_lumps_most;
 	earth->tiles_most = earth->tiles_drawn > earth->tiles_most ? earth->tiles_drawn : earth->tiles_most;
 	earth->triangles_most =
 		earth->triangles_drawn > earth->triangles_most ? earth->triangles_drawn : earth->triangles_most;
@@ -940,12 +1108,13 @@ void earth_draw(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLoo
 
 
 // What a layer of leaves is: how far out of the crown it stands, metres; how many times further than the crown
-// it goes with the gust; how much of the noise it leaves out, over the noise's middle; and how light it is.
+// it goes with the gust; how much of the noise that says where leaves clump it leaves out, over the noise's
+// middle; and how light it is.
 // The outer layers have fewer leaves, lighter, that move more.
 static const float LEAF_LAYERS[EARTH_LEAF_LAYERS][4] = {
-	{ 0.14f, 1.4f, -0.03f, 0.76f },
-	{ 0.28f, 1.9f, 0.03f, 0.88f },
-	{ 0.43f, 2.5f, 0.09f, 1.00f },
+	{ 0.14f, 1.4f, -0.15f, 0.76f },
+	{ 0.28f, 1.9f, -0.02f, 0.88f },
+	{ 0.43f, 2.5f, 0.10f, 1.00f },
 };
 
 void earth_draw_leaves(EarthDraw *earth, const Camera *camera, Vec3 sun, const EarthLook *look)
@@ -997,10 +1166,16 @@ void earth_draw_leaves(EarthDraw *earth, const Camera *camera, Vec3 sun, const E
 			xsdk_gpu_set_pixel_constants(LEAF_FRAG_PUSH, pixel_constants, LEAF_FRAG_PUSH_REGISTERS - 1);
 			xsdk_gpu_set_texture(LEAF_FRAG_SAMPLER_0_1, look->cover, look->cover_sampler);
 			xsdk_gpu_set_texture(LEAF_FRAG_SAMPLER_0_2, look->grain, look->grain_sampler);
+			xsdk_gpu_set_texture(LEAF_FRAG_SAMPLER_0_3, &earth->leaves_picture, &earth->leaves_sampler);
 			xsdk_gpu_set_vertex_constants(LEAF_VERT_PUSH, camera->ground_projection.m, 4);
 			float wind[8];
 			wind_constants(camera, look, wind);
 			xsdk_gpu_set_vertex_constants(LEAF_VERT_PUSH + 6, wind, 2);
+			// How many texels of the leaves' picture a pixel is, at a distance of an Earth radius: the level
+			// of the picture a leaf is read at is the logarithm of that by the leaf's distance.
+			const float detail[4] = { (float)(LEAVES_PICTURE_SIDE * EARTH_LEAF_FINER / EARTH_GRAIN_REPEAT_M *
+				EARTH_RADIUS_M) * look->pixel, 0.0f, 0.0f, 0.0f };
+			xsdk_gpu_set_vertex_constants(LEAF_VERT_PUSH + 9, detail, 1);
 		}
 		// A mesh's leaves keep to where the mesh itself may show (earth_draw).
 		if (marked) {

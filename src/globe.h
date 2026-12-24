@@ -17,6 +17,7 @@
 #include "clouds.h"
 #include "earth_draw.h"
 #include "image.h"
+#include "leaves_draw.h"
 #include "minimap_draw.h"
 #include "terrain.h"
 #include "tiles.h"
@@ -184,6 +185,8 @@ typedef struct {
 	RoadsDraw roads;
 	// The little map of the roads about the car (minimap_draw.h).
 	MinimapDraw minimap;
+	// The leaves that lie on the road about the car (leaves_draw.h).
+	LeavesDraw fallen;
 	XsdkTexture logos[EARTH_LOGOS];
 	uint32_t logo_width[EARTH_LOGOS];
 	uint32_t logo_height[EARTH_LOGOS];
@@ -210,6 +213,12 @@ typedef struct {
 	float legend[4];
 	// The car to draw where it stands, or NULL for none.
 	const Car *car;
+	// The leaves that lie on the road about the car, or NULL for none (leaves.h).
+	const Leaves *leaves;
+	// The roads about the car, or NULL for none, and the window's number: Google's meshes near the car are
+	// drawn with them known (earth_draw.h, EarthLook).
+	const MinimapWindow *roads;
+	uint32_t roads_number;
 	// Whether the street's photographs are drawn in place of the ground and what stands on it.
 	bool street;
 	// The view Google's tiles are chosen and asked for by, if not the frame's own: on the street's photographs
