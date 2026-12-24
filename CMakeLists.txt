@@ -81,6 +81,7 @@ add_executable(app
 	src/threads.c
 	src/tile_loader.c
 	src/tiles.c
+	src/traffic.c
 	src/weather.c
 )
 set_target_properties(app PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)

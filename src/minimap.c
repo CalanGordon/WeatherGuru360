@@ -19,6 +19,9 @@ enum {
 	FEATURE_KIND = 3,
 	FEATURE_GEOMETRY = 4,
 	VALUE_TEXT = 1,
+	VALUE_INT = 4,
+	VALUE_SINT = 6,
+	VALUE_BOOL = 7,
 	KIND_POINT = 1,
 	KIND_LINE = 2,
 	// The commands of a geometry: go to a place, draw a line to one, close a ring.
@@ -34,12 +37,18 @@ enum {
 	TAG_NAME,
 	TAG_NAME_LATIN,
 	TAG_REF,
+	TAG_ONEWAY,
 	TAGS,
 	NO_ROAD = 0xFF,
 	NO_LABEL = 0xFF,
 };
 
-static const char *const TAG_NAMES[TAGS] = { "class", "subclass", "brunnel", "name", "name:latin", "ref" };
+static const char *const TAG_NAMES[TAGS] = { "class", "subclass", "brunnel", "name", "name:latin", "ref",
+	"oneway" };
+// A value that is a number over 0 or under it is read as one of these texts: a road's "oneway" is 1 for a
+// road driven only the way it is drawn, and -1 for one driven only the other way.
+static const uint8_t NUMBER_OVER[] = "+";
+static const uint8_t NUMBER_UNDER[] = "-";
 static const double PI = 3.14159265358979323846;
 static const double AROUND_M = 40075016.686;
 // How wide each kind of road is drawn, metres, and how light.
@@ -282,8 +291,16 @@ static bool layer_words(Run run, Layer *layer)
 			uint64_t inner_value;
 			Run inner_bytes;
 			while (field(&inside, &inner, &inner_value, &inner_bytes))
-				if (inner == VALUE_TEXT && !text.at)
+				if (inner == VALUE_TEXT && !text.at) {
 					text = inner_bytes;
+				} else if (inner >= VALUE_INT && inner <= VALUE_BOOL && !text.at) {
+					// A signed one is folded as a geometry's steps are; a plain one under 0 is its 64 bits.
+					const int64_t number_value = inner == VALUE_SINT ? zigzag(inner_value) : (int64_t)inner_value;
+					if (number_value > 0)
+						text = (Run){ NUMBER_OVER, NUMBER_OVER + 1, false };
+					else if (number_value < 0)
+						text = (Run){ NUMBER_UNDER, NUMBER_UNDER + 1, false };
+				}
 			layer->values[layer->value_count++] = text;
 		} else if (number == LAYER_EXTENT && value > 0) {
 			layer->scale = (double)MINIMAP_EXTENT / (double)value;
@@ -356,8 +373,8 @@ static uint16_t name_number(MinimapTile *tile, const char name[MINIMAP_NAME_MAX]
 
 // A line's pieces, into `pieces`: those in the tile itself, as its edges' are its neighbours' too, and each
 // long enough to tell on the map.
-static bool line_pieces(Run run, double scale, uint32_t kind, uint16_t name, MinimapPiece *pieces, uint32_t *count,
-	uint32_t room, uint32_t *left_out)
+static bool line_pieces(Run run, double scale, uint32_t kind, uint32_t oneway, uint16_t name, MinimapPiece *pieces,
+	uint32_t *count, uint32_t room, uint32_t *left_out)
 {
 	int64_t x = 0;
 	int64_t y = 0;
@@ -392,7 +409,7 @@ static bool line_pieces(Run run, double scale, uint32_t kind, uint16_t name, Min
 			if (inside && long_squared > 0.0) {
 				if (*count < room)
 					pieces[(*count)++] = (MinimapPiece){ { (int16_t)lround(from_x), (int16_t)lround(from_y) },
-						{ (int16_t)lround(to_x), (int16_t)lround(to_y) }, name, (uint8_t)kind };
+						{ (int16_t)lround(to_x), (int16_t)lround(to_y) }, name, (uint8_t)kind, (uint8_t)oneway };
 				else
 					(*left_out)++;
 			}
@@ -460,16 +477,21 @@ static bool read_feature(MinimapTile *tile, const Layer *layer, uint32_t which, 
 	const uint32_t road = road_kind(texts);
 	if (kind != KIND_LINE || road == NO_ROAD)
 		return true;
+	// Which way it is driven, if only one: 1 the way its line is drawn, 2 the other.
+	const Run way = texts[TAG_ONEWAY];
+	// And 3 for a street for walking, which nothing is driven along.
+	const uint32_t oneway = same_text(texts[TAG_CLASS], "path") ? 3u : !way.at ? 0u : same_text(way, "+") ? 1u :
+		same_text(way, "-") ? 2u : 0u;
 	if (which == LAYER_ROADS)
-		return line_pieces(geometry, layer->scale, road, MINIMAP_NO_NAME, tile->roads, &tile->road_count,
+		return line_pieces(geometry, layer->scale, road, oneway, MINIMAP_NO_NAME, tile->roads, &tile->road_count,
 			MINIMAP_ROADS_MAX, &tile->left_out);
 	if (!feature_name(texts, name))
 		return true;
 	const uint16_t named = name_number(tile, name);
 	if (named == MINIMAP_NO_NAME)
 		return true;
-	return line_pieces(geometry, layer->scale, road, named, tile->named, &tile->named_count, MINIMAP_NAMED_MAX,
-		&tile->left_out);
+	return line_pieces(geometry, layer->scale, road, oneway, named, tile->named, &tile->named_count,
+		MINIMAP_NAMED_MAX, &tile->left_out);
 }
 
 static bool read_layer(MinimapTile *tile, Run run)
@@ -602,7 +624,7 @@ void minimap_window(MinimapWindow *window, const MinimapTile *const *tiles, uint
 				const MinimapPiece *const piece = &tile->roads[i];
 				if (piece->kind != kind)
 					continue;
-				MinimapShown shown = { .kind = (uint8_t)kind, .name = NO_LABEL };
+				MinimapShown shown = { .kind = (uint8_t)kind, .name = NO_LABEL, .oneway = piece->oneway };
 				from_middle(&middle, tile, piece->from, &shown.from[0], &shown.from[1]);
 				from_middle(&middle, tile, piece->to, &shown.to[0], &shown.to[1]);
 				if (fminf(shown.from[0], shown.to[0]) > reach || fmaxf(shown.from[0], shown.to[0]) < -reach ||
@@ -658,6 +680,16 @@ void minimap_place(const MinimapWindow *window, double lat, double lon, float *e
 	x -= around * floor(x / around + 0.5);
 	*east = (float)(x * middle.unit);
 	*north = (float)(-(place.y - middle.y) * middle.unit);
+}
+
+void minimap_unplace(const MinimapWindow *window, float east, float north, double *lat, double *lon)
+{
+	const Middle middle = middle_of(window->lat, window->lon);
+	const double around = (double)TILES_ACROSS * MINIMAP_EXTENT;
+	const double across = (middle.x + (double)east / middle.unit) / around;
+	const double down = (middle.y - (double)north / middle.unit) / around;
+	*lon = (across - floor(across)) * 2.0 * PI - PI;
+	*lat = atan(sinh(PI * (1.0 - 2.0 * down)));
 }
 
 // How far a place is from a piece, squared.

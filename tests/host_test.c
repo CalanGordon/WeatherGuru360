@@ -42,6 +42,7 @@
 #include "../src/sun.h"
 #include "../src/terrain.h"
 #include "../src/tiles.h"
+#include "../src/traffic.h"
 #include "../src/vecmath.h"
 
 static uint32_t failed;
@@ -3774,6 +3775,10 @@ static bool minimap_has_name(const MinimapTile *tile, const char *name)
 	return false;
 }
 
+// The window of Vienna's middle that the little map's test makes, for the traffic's.
+static MinimapWindow sample_window;
+static bool sample_window_made;
+
 static void check_minimap(void)
 {
 	enum { SAMPLE_X = 8937, SAMPLE_Y = 5681 };
@@ -3901,6 +3906,29 @@ static void check_minimap(void)
 		fabs(((double)first->to[1] - MINIMAP_EXTENT / 2) * unit) < reach;
 	check("minimap: a piece of the tile is in the window where the tile has it, or is out of its reach",
 		placed || !first_near);
+	// Which roads are driven one way only, and a place of the window back as a map has it.
+	uint32_t oneway = 0;
+	uint32_t against = 0;
+	uint32_t walked = 0;
+	for (uint32_t i = 0; i < tile.road_count; i++) {
+		oneway += tile.roads[i].oneway == 1;
+		against += tile.roads[i].oneway == 2;
+		walked += tile.roads[i].oneway == 3;
+	}
+	app_log("minimap: %u of its pieces are driven one way only, %u of them against the way they are drawn, and %u "
+		"are of streets for walking", (unsigned)(oneway + against), (unsigned)against, (unsigned)walked);
+	check("minimap: an old city's middle has its one-way streets, its streets for walking, and streets that are "
+		"neither", oneway + against > 50 && walked > 20 && oneway + against + walked < tile.road_count);
+	double back_lat = 0.0;
+	double back_lon = 0.0;
+	minimap_unplace(&window, 50.0f, 100.0f, &back_lat, &back_lon);
+	minimap_place(&window, back_lat, back_lon, &east, &north);
+	check("minimap: a spot of the window is the place on a map that is there in the window",
+		fabsf(east - 50.0f) < 0.01f && fabsf(north - 100.0f) < 0.01f &&
+		fabs(back_lat - (lat + 100.0 * metre)) < 0.6 * metre && fabs(back_lon - (lon + 50.0 * metre / cos(lat))) <
+		0.6 * metre / cos(lat));
+	sample_window = window;
+	sample_window_made = true;
 	minimap_tile_free(&tile);
 
 	// A window made by hand: a main road along the east, a street across it to the north, and a lane.
@@ -3908,15 +3936,15 @@ static void check_minimap(void)
 	memset(&made_up, 0, sizeof made_up);
 	made_up.known = true;
 	made_up.road_count = 3;
-	made_up.roads[0] = (MinimapShown){ { 20.0f, 20.0f }, { 60.0f, 20.0f }, MINIMAP_LANE, 0xFF };
-	made_up.roads[1] = (MinimapShown){ { 0.0f, -100.0f }, { 0.0f, 100.0f }, MINIMAP_STREET, 0xFF };
-	made_up.roads[2] = (MinimapShown){ { -100.0f, 0.0f }, { 100.0f, 0.0f }, MINIMAP_MAIN, 0xFF };
+	made_up.roads[0] = (MinimapShown){ { 20.0f, 20.0f }, { 60.0f, 20.0f }, MINIMAP_LANE, 0xFF, 0 };
+	made_up.roads[1] = (MinimapShown){ { 0.0f, -100.0f }, { 0.0f, 100.0f }, MINIMAP_STREET, 0xFF, 0 };
+	made_up.roads[2] = (MinimapShown){ { -100.0f, 0.0f }, { 100.0f, 0.0f }, MINIMAP_MAIN, 0xFF, 0 };
 	made_up.named_count = 5;
-	made_up.named[0] = (MinimapShown){ { -100.0f, 0.0f }, { -40.0f, 0.0f }, MINIMAP_MAIN, 0 };
-	made_up.named[1] = (MinimapShown){ { -40.0f, 0.0f }, { 100.0f, 0.0f }, MINIMAP_MAIN, 0 };
-	made_up.named[2] = (MinimapShown){ { 0.0f, -100.0f }, { 0.0f, 0.0f }, MINIMAP_STREET, 1 };
-	made_up.named[3] = (MinimapShown){ { 0.0f, 0.0f }, { 0.0f, 100.0f }, MINIMAP_STREET, 1 };
-	made_up.named[4] = (MinimapShown){ { 20.0f, 20.0f }, { 60.0f, 20.0f }, MINIMAP_LANE, 2 };
+	made_up.named[0] = (MinimapShown){ { -100.0f, 0.0f }, { -40.0f, 0.0f }, MINIMAP_MAIN, 0, 0 };
+	made_up.named[1] = (MinimapShown){ { -40.0f, 0.0f }, { 100.0f, 0.0f }, MINIMAP_MAIN, 0, 0 };
+	made_up.named[2] = (MinimapShown){ { 0.0f, -100.0f }, { 0.0f, 0.0f }, MINIMAP_STREET, 1, 0 };
+	made_up.named[3] = (MinimapShown){ { 0.0f, 0.0f }, { 0.0f, 100.0f }, MINIMAP_STREET, 1, 0 };
+	made_up.named[4] = (MinimapShown){ { 20.0f, 20.0f }, { 60.0f, 20.0f }, MINIMAP_LANE, 2, 0 };
 	made_up.name_count = 3;
 	(void)snprintf(made_up.names[0], MINIMAP_NAME_MAX, "Main Road");
 	(void)snprintf(made_up.names[1], MINIMAP_NAME_MAX, "North St");
@@ -4019,10 +4047,10 @@ static void check_roadway(void)
 	ways.known = true;
 	ways.road_count = 4;
 	// A lane far off, a street to the north through the middle, and a main road along the east in two pieces.
-	ways.roads[0] = (MinimapShown){ { 200.0f, 200.0f }, { 240.0f, 200.0f }, MINIMAP_LANE, 0xFF };
-	ways.roads[1] = (MinimapShown){ { 0.0f, -100.0f }, { 0.0f, 100.0f }, MINIMAP_STREET, 0xFF };
-	ways.roads[2] = (MinimapShown){ { -100.0f, 0.0f }, { -40.0f, 0.0f }, MINIMAP_MAIN, 0xFF };
-	ways.roads[3] = (MinimapShown){ { -40.0f, 0.0f }, { 100.0f, 0.0f }, MINIMAP_MAIN, 0xFF };
+	ways.roads[0] = (MinimapShown){ { 200.0f, 200.0f }, { 240.0f, 200.0f }, MINIMAP_LANE, 0xFF, 0 };
+	ways.roads[1] = (MinimapShown){ { 0.0f, -100.0f }, { 0.0f, 100.0f }, MINIMAP_STREET, 0xFF, 0 };
+	ways.roads[2] = (MinimapShown){ { -100.0f, 0.0f }, { -40.0f, 0.0f }, MINIMAP_MAIN, 0xFF, 0 };
+	ways.roads[3] = (MinimapShown){ { -40.0f, 0.0f }, { 100.0f, 0.0f }, MINIMAP_MAIN, 0xFF, 0 };
 	const float main_half = minimap_roadway_half_m(MINIMAP_MAIN);
 	const float street_half = minimap_roadway_half_m(MINIMAP_STREET);
 	const float away_main = minimap_road_half_m(MINIMAP_MAIN);
@@ -6380,6 +6408,343 @@ static void check_cams(void)
 	cams_free(&cams);
 }
 
+// The traffic (src/traffic.h) on roads made up by hand: a main road east and west through the middle, a street
+// north and south across it, a street driven one way, to the east, 80 m north of the main road, and a lane
+// that ends.
+static void traffic_window(MinimapWindow *window, double lat, double lon)
+{
+	static const struct {
+		float from[2];
+		float to[2];
+		uint8_t kind;
+		uint8_t oneway;
+	} roads[] = {
+		{ { 100.0f, 0.0f }, { 100.0f, -60.0f }, MINIMAP_LANE, 0 },
+		{ { 0.0f, -200.0f }, { 0.0f, 0.0f }, MINIMAP_STREET, 0 },
+		{ { 0.0f, 0.0f }, { 0.0f, 80.0f }, MINIMAP_STREET, 0 },
+		{ { 0.0f, 80.0f }, { 0.0f, 200.0f }, MINIMAP_STREET, 0 },
+		{ { -200.0f, 80.0f }, { 0.0f, 80.0f }, MINIMAP_STREET, 1 },
+		{ { 0.0f, 80.0f }, { 200.0f, 80.0f }, MINIMAP_STREET, 1 },
+		{ { -200.0f, 0.0f }, { -100.0f, 0.0f }, MINIMAP_MAIN, 0 },
+		{ { -100.0f, 0.0f }, { 0.0f, 0.0f }, MINIMAP_MAIN, 0 },
+		{ { 0.0f, 0.0f }, { 100.0f, 0.0f }, MINIMAP_MAIN, 0 },
+		{ { 100.0f, 0.0f }, { 200.0f, 0.0f }, MINIMAP_MAIN, 0 },
+	};
+	memset(window, 0, sizeof *window);
+	window->known = true;
+	window->lat = lat;
+	window->lon = lon;
+	window->road_count = sizeof roads / sizeof roads[0];
+	for (uint32_t i = 0; i < window->road_count; i++)
+		window->roads[i] = (MinimapShown){ .from = { roads[i].from[0], roads[i].from[1] },
+			.to = { roads[i].to[0], roads[i].to[1] }, .kind = roads[i].kind, .name = 0xFF, .oneway = roads[i].oneway };
+}
+
+// Ground that rises a metre in a hundred to the east; with a context, ground nobody knows.
+static bool traffic_slope(void *context, float east, float north, float *metres)
+{
+	(void)north;
+	*metres = east * 0.01f;
+	return context == NULL;
+}
+
+// What a run of the traffic came to.
+typedef struct {
+	// The least two vehicles going the same way in one lane were apart, and the least any was from the car.
+	float least_apart;
+	float least_from_car;
+	// And the least any two were apart, whichever way they went.
+	float least_any;
+	// The furthest any vehicle and any person was from a road's middle line.
+	float most_off_road;
+	float most_walker_off;
+	// Vehicles seen in the middle of a piece: on the left of its line, on its right; going west on the street
+	// driven east; and the most a vehicle's height was off its ground's.
+	uint32_t on_left;
+	uint32_t on_right;
+	uint32_t wrong_way;
+	float most_height_off;
+	// Whether one stood behind the car; the most of each on the roads; and the sum of their speeds and how many.
+	bool queued;
+	uint32_t most_vehicles;
+	uint32_t most_walkers;
+	double speeds;
+	uint32_t speeds_count;
+	// Climbing east and falling west, as the ground does.
+	uint32_t pitched_right;
+	uint32_t pitched_wrong;
+} TrafficRun;
+
+static void traffic_run(Traffic *traffic, const TrafficAbout *about, float seconds, void *context, TrafficRun *run)
+{
+	const float step = 1.0f / 60.0f;
+	for (float at = 0.0f; at < seconds; at += step) {
+		traffic_step(traffic, about, step, traffic_slope, context);
+		const uint32_t vehicles = traffic_vehicles(traffic);
+		const uint32_t walkers = traffic_walkers(traffic);
+		run->most_vehicles = vehicles > run->most_vehicles ? vehicles : run->most_vehicles;
+		run->most_walkers = walkers > run->most_walkers ? walkers : run->most_walkers;
+		for (uint32_t i = 0; i < TRAFFIC_VEHICLES_MAX; i++) {
+			const TrafficVehicle *const one = &traffic->vehicles[i];
+			if (!one->alive)
+				continue;
+			uint32_t edge_index = TRAFFIC_NONE;
+			const float off = traffic_road_away(traffic, one->at[0], one->at[1], 50.0f, &edge_index);
+			run->most_off_road = fmaxf(run->most_off_road, off);
+			run->speeds += one->speed;
+			run->speeds_count++;
+			const float way[2] = { sinf(one->heading), cosf(one->heading) };
+			const TrafficStep *const on = &one->path.steps[0];
+			const TrafficEdge *const edge = &traffic->edges[on->edge];
+			const bool middle = !one->path.between && one->path.along > 12.0f && one->path.along < edge->length - 12.0f &&
+				fabsf(one->slip[0]) + fabsf(one->slip[1]) < 0.01f;
+			if (middle) {
+				// Which side of its road's line it is on, by the way it faces.
+				const float from = on->back ? edge->length - one->path.along : one->path.along;
+				const float from_line[2] = { one->at[0] - (edge->from[0] + edge->way[0] * from),
+					one->at[1] - (edge->from[1] + edge->way[1] * from) };
+				const float right = from_line[0] * way[1] - from_line[1] * way[0];
+				if (!edge->oneway) {
+					run->on_left += right < -1.0f && right > -2.2f;
+					run->on_right += right > 1.0f && right < 2.2f;
+				} else {
+					run->wrong_way += way[0] < 0.0f;
+				}
+				if (one->height_known) {
+					run->most_height_off = fmaxf(run->most_height_off, fabsf(one->height - one->at[0] * 0.01f));
+					if (edge->kind == MINIMAP_MAIN && one->stood == 0.0f && fabsf(one->pitch) > 0.004f) {
+						run->pitched_right += (one->pitch > 0.0f) == (way[0] > 0.0f);
+						run->pitched_wrong += (one->pitch > 0.0f) != (way[0] > 0.0f);
+					}
+				}
+			}
+			if (about->car) {
+				const float from_car = sqrtf((one->at[0] - about->car_at[0]) * (one->at[0] - about->car_at[0]) +
+					(one->at[1] - about->car_at[1]) * (one->at[1] - about->car_at[1]));
+				run->least_from_car = fminf(run->least_from_car, from_car);
+				run->queued = run->queued || (from_car < 14.0f && one->speed < 0.2f &&
+					fabsf(one->at[1] - about->car_at[1]) < 1.0f);
+			}
+			for (uint32_t k = i + 1; k < TRAFFIC_VEHICLES_MAX; k++) {
+				const TrafficVehicle *const other = &traffic->vehicles[k];
+				if (!other->alive || one->shown < 0.3f || other->shown < 0.3f)
+					continue;
+				const float east = other->at[0] - one->at[0];
+				const float north = other->at[1] - one->at[1];
+				const float same = way[0] * sinf(other->heading) + way[1] * cosf(other->heading);
+				if (one->shown > 0.6f && other->shown > 0.6f)
+					run->least_any = fminf(run->least_any, sqrtf(east * east + north * north));
+				if (same > 0.8f && fabsf(east * way[1] - north * way[0]) < 1.2f)
+					run->least_apart = fminf(run->least_apart, sqrtf(east * east + north * north));
+			}
+		}
+		for (uint32_t i = 0; i < TRAFFIC_WALKERS_MAX; i++) {
+			const TrafficWalker *const walker = &traffic->walkers[i];
+			uint32_t edge_index = TRAFFIC_NONE;
+			if (walker->alive)
+				run->most_walker_off = fmaxf(run->most_walker_off,
+					traffic_road_away(traffic, walker->at[0], walker->at[1], 50.0f, &edge_index));
+		}
+	}
+}
+
+static void check_traffic(void)
+{
+	const double degrees = (double)APP_PI / 180.0;
+	static const struct {
+		const char *where;
+		float lat;
+		float lon;
+		bool left;
+	} places[] = {
+		{ "Sydney", -33.87f, 151.21f, true }, { "Brisbane", -27.47f, 153.02f, true }, { "Perth", -31.95f, 115.86f, true },
+		{ "Auckland", -36.85f, 174.76f, true }, { "London", 51.51f, -0.13f, true }, { "Dover", 51.13f, 1.31f, true },
+		{ "Dublin", 53.35f, -6.26f, true }, { "Tokyo", 35.68f, 139.69f, true }, { "Hong Kong", 22.30f, 114.17f, true },
+		{ "Singapore", 1.35f, 103.82f, true }, { "Bangkok", 13.75f, 100.50f, true }, { "Delhi", 28.61f, 77.21f, true },
+		{ "Johannesburg", -26.20f, 28.05f, true }, { "Nairobi", -1.29f, 36.82f, true },
+		{ "Paris", 48.85f, 2.35f, false }, { "Calais", 50.95f, 1.86f, false }, { "Boulogne", 50.73f, 1.61f, false },
+		{ "Seoul", 37.57f, 126.98f, false }, { "Guangzhou", 23.13f, 113.26f, false }, { "Manila", 14.60f, 121.0f, false },
+		{ "Vientiane", 17.97f, 102.60f, false }, { "Kabul", 34.53f, 69.17f, false }, { "Kigali", -1.95f, 30.06f, false },
+		{ "Noumea", -22.27f, 166.45f, false }, { "New York", 40.71f, -74.0f, false }, { "Vienna", 48.21f, 16.37f, false },
+		{ "Sao Paulo", -23.55f, -46.63f, false },
+	};
+	bool sides = true;
+	for (uint32_t i = 0; i < sizeof places / sizeof places[0]; i++) {
+		const bool left = traffic_drives_left((double)places[i].lat * degrees, (double)places[i].lon * degrees);
+		if (left != places[i].left)
+			app_log("traffic: %s is taken to drive on the %s", places[i].where, left ? "left" : "right");
+		sides = sides && left == places[i].left;
+	}
+	check("traffic: Australia, Britain, Japan and the others that drive on the left are known, and their neighbours "
+		"that don't", sides);
+	check("traffic: an hour has its share of it: little at three at night, all of it at eight, by the sun's time there",
+		near(traffic_hour_share(3.0 * 3600.0, 0.0), 0.12f, 1e-4f) && near(traffic_hour_share(8.0 * 3600.0, 0.0), 1.0f,
+		1e-4f) && near(traffic_hour_share(12.0 * 3600.0, 0.0), 0.8f, 1e-4f) &&
+		near(traffic_hour_share(22.0 * 3600.0, 150.0 * degrees), 1.0f, 1e-4f) &&
+		near(traffic_hour_share(23.0 * 3600.0, -90.0 * degrees), 1.0f, 1e-4f) &&
+		traffic_hour_share(23.5 * 3600.0, 0.0) < 0.3f);
+	float rgb[3];
+	traffic_colour(0, rgb);
+	const bool white = rgb[0] > 0.85f && rgb[1] > 0.85f && rgb[2] > 0.85f;
+	traffic_colour(8, rgb);
+	check("traffic: its paints are the colours cars are", white && rgb[0] > 0.4f && rgb[1] < 0.1f);
+
+	static const TrafficModel models[4] = {
+		{ TRAFFIC_CAR, true, 4.5f, 1.8f, 1.0f }, { TRAFFIC_VAN, true, 5.3f, 2.0f, 1.0f },
+		{ TRAFFIC_TRUCK, false, 8.5f, 2.5f, 1.0f }, { TRAFFIC_BUS, false, 12.0f, 2.55f, 1.0f },
+	};
+	static Traffic traffic;
+	static MinimapWindow window;
+	const double brisbane[2] = { -27.47 * degrees, 153.02 * degrees };
+	traffic_create(&traffic, models, 4, 3, 1234);
+	TrafficAbout about = { .at = { 0.0f, 0.0f }, .reach_m = 200.0f, .busy = 1.0f };
+	traffic_step(&traffic, &about, 1.0f, traffic_slope, NULL);
+	check("traffic: with no roads there is none", traffic_vehicles(&traffic) == 0 && traffic_walkers(&traffic) == 0);
+	traffic_window(&window, brisbane[0], brisbane[1]);
+	traffic_roads(&traffic, &window);
+	check("traffic: a window's roads are a graph: its ten pieces, and the eleven places they meet or end at",
+		traffic.known && traffic.left && traffic.edge_count == 10 && traffic.node_count == 11);
+	uint32_t edge_index = TRAFFIC_NONE;
+	check("traffic: a place's nearest road is found, and none where none is near",
+		near(traffic_road_away(&traffic, 50.0f, 3.0f, 30.0f, &edge_index), 3.0f, 1e-3f) && edge_index != TRAFFIC_NONE &&
+		traffic.edges[edge_index].kind == MINIMAP_MAIN &&
+		traffic_road_away(&traffic, 150.0f, -150.0f, 30.0f, &edge_index) == 30.0f && edge_index == TRAFFIC_NONE);
+
+	TrafficRun run = { .least_apart = 1000.0f, .least_any = 1000.0f, .least_from_car = 1000.0f };
+	traffic_run(&traffic, &about, 90.0f, NULL, &run);
+	app_log("traffic: a crossroads for 90 s: %u vehicles and %u people at the most of %.1f and %.1f wanted, built up "
+		"%.2f; %u appeared and %u left; the least two in a lane were apart %.1f m; the furthest off a road's line "
+		"%.1f m, a person %.1f m; any two %.1f m; %u seen on the left and %u on the right, %u the wrong way; they "
+		"went %.1f m/s; "
+		"height off by %.2f m at the most; pitched %u right and %u wrong", (unsigned)run.most_vehicles,
+		(unsigned)run.most_walkers, (double)traffic.wanted_vehicles, (double)traffic.wanted_walkers,
+		(double)traffic.built, (unsigned)traffic.appeared, (unsigned)traffic.left_count, (double)run.least_apart,
+		(double)run.most_off_road, (double)run.most_walker_off, (double)run.least_any, (unsigned)run.on_left,
+		(unsigned)run.on_right,
+		(unsigned)run.wrong_way, run.speeds_count ? run.speeds / run.speeds_count : 0.0, (double)run.most_height_off,
+		(unsigned)run.pitched_right, (unsigned)run.pitched_wrong);
+	check("traffic: vehicles and people appear on the roads, as many as the roads are good for and no more",
+		run.most_vehicles >= 3 && (float)run.most_vehicles <= traffic.wanted_vehicles + 4.0f && run.most_walkers >= 3 &&
+		(float)run.most_walkers <= traffic.wanted_walkers + 4.0f && traffic.built > 0.2f && traffic.built < 0.6f);
+	check("traffic: in Australia they keep to the left of the road's line, every one", run.on_left > 1000 &&
+		run.on_right == 0);
+	check("traffic: nobody drives a one-way street the wrong way", run.wrong_way == 0);
+	check("traffic: every vehicle keeps to a road, and every person beside one",
+		run.most_off_road < 6.0f && run.most_walker_off < 14.0f && run.most_walker_off > 2.0f);
+	check("traffic: two in a lane keep apart, none is inside another, and they get somewhere",
+		run.least_apart > 4.0f && run.least_any > 1.2f && run.speeds_count > 0 &&
+		run.speeds / run.speeds_count > 3.0);
+	check("traffic: a vehicle is as high as the road under it, nose up on the way up",
+		run.most_height_off < 0.25f && run.pitched_right > 100 && run.pitched_wrong == 0);
+
+	// The driven car stands in the lane going east: what comes up behind it stops, and nothing drives into it.
+	about.car = true;
+	about.car_at[0] = 60.0f;
+	about.car_at[1] = 1.75f;
+	about.car_heading = 90.0f * APP_DEGREES;
+	TrafficRun behind = { .least_apart = 1000.0f, .least_any = 1000.0f, .least_from_car = 1000.0f };
+	traffic_run(&traffic, &about, 90.0f, NULL, &behind);
+	app_log("traffic: with the car in the lane for 90 s: the nearest came to %.1f m of it, and one %s behind it",
+		(double)behind.least_from_car, behind.queued ? "stood" : "never stood");
+	check("traffic: the traffic stops behind the driven car, and none drives into it",
+		behind.queued && behind.least_from_car > 3.2f);
+	about.car = false;
+
+	// A new window, its middle 30 m further east: everything stays where it is on the ground.
+	static float before[TRAFFIC_VEHICLES_MAX][2];
+	static bool alive_before[TRAFFIC_VEHICLES_MAX];
+	for (uint32_t i = 0; i < TRAFFIC_VEHICLES_MAX; i++) {
+		alive_before[i] = traffic.vehicles[i].alive;
+		before[i][0] = traffic.vehicles[i].at[0];
+		before[i][1] = traffic.vehicles[i].at[1];
+	}
+	const uint32_t vehicles_before = traffic_vehicles(&traffic);
+	const uint32_t walkers_before = traffic_walkers(&traffic);
+	static MinimapWindow moved;
+	moved = window;
+	minimap_unplace(&window, 30.0f, 0.0f, &moved.lat, &moved.lon);
+	for (uint32_t i = 0; i < moved.road_count; i++) {
+		moved.roads[i].from[0] -= 30.0f;
+		moved.roads[i].to[0] -= 30.0f;
+	}
+	traffic_roads(&traffic, &moved);
+	bool stayed = true;
+	for (uint32_t i = 0; i < TRAFFIC_VEHICLES_MAX; i++)
+		if (alive_before[i] && traffic.vehicles[i].alive)
+			stayed = stayed && fabsf(traffic.vehicles[i].at[0] - (before[i][0] - 30.0f)) < 0.2f &&
+				fabsf(traffic.vehicles[i].at[1] - before[i][1]) < 0.2f;
+	check("traffic: a new window of the same roads keeps everything on them, where it was on the ground",
+		stayed && vehicles_before > 0 && traffic_vehicles(&traffic) + 3 >= vehicles_before &&
+		traffic_walkers(&traffic) + 3 >= walkers_before && traffic.edge_count == 10);
+	about.at[0] = -30.0f;
+	TrafficRun after = { .least_apart = 1000.0f, .least_any = 1000.0f, .least_from_car = 1000.0f };
+	traffic_run(&traffic, &about, 20.0f, NULL, &after);
+	check("traffic: and they go on along them", after.most_off_road < 6.0f && after.on_right == 0 && after.on_left > 100);
+
+	// Ground nobody knows: they are on the roads all the same, with no height to draw them at.
+	traffic_clear(&traffic);
+	check("traffic: cleared, none is left", traffic_vehicles(&traffic) == 0 && traffic_walkers(&traffic) == 0);
+	TrafficRun unknown = { .least_apart = 1000.0f, .least_any = 1000.0f, .least_from_car = 1000.0f };
+	traffic_run(&traffic, &about, 5.0f, &traffic, &unknown);
+	bool heights = false;
+	for (uint32_t i = 0; i < TRAFFIC_VEHICLES_MAX; i++)
+		heights = heights || (traffic.vehicles[i].alive && traffic.vehicles[i].height_known);
+	check("traffic: where the ground isn't known a vehicle has no height", unknown.most_vehicles >= 3 && !heights);
+
+	// The same roads in Vienna are driven on the right.
+	traffic_window(&window, 48.21 * degrees, 16.37 * degrees);
+	traffic_create(&traffic, models, 4, 3, 99);
+	traffic_roads(&traffic, &window);
+	about.at[0] = 0.0f;
+	TrafficRun right = { .least_apart = 1000.0f, .least_any = 1000.0f, .least_from_car = 1000.0f };
+	traffic_run(&traffic, &about, 60.0f, NULL, &right);
+	check("traffic: in Austria they keep to the right", !traffic.left && right.on_right > 1000 && right.on_left == 0);
+	about.busy = 0.12f;
+	TrafficRun night = { .least_apart = 1000.0f, .least_any = 1000.0f, .least_from_car = 1000.0f };
+	traffic_run(&traffic, &about, 60.0f, NULL, &night);
+	check("traffic: by night there is little of it, and those there were have gone",
+		traffic.wanted_vehicles < 1.5f && traffic_vehicles(&traffic) <= 5 && traffic_walkers(&traffic) <= 4);
+	window.known = false;
+	traffic_roads(&traffic, &window);
+	check("traffic: with no window there are no roads and nothing on them",
+		!traffic.known && traffic_vehicles(&traffic) == 0 && traffic.edge_count == 0);
+
+	// A real city's middle: Vienna's, as the little map's test read it.
+	if (!sample_window_made) {
+		check("traffic: the middle of Vienna has its roads", false);
+		return;
+	}
+	traffic_create(&traffic, models, 4, 3, 7);
+	traffic_roads(&traffic, &sample_window);
+	about.busy = 1.0f;
+	uint32_t oneway = 0;
+	uint32_t ends = 0;
+	for (uint32_t i = 0; i < traffic.edge_count; i++)
+		oneway += traffic.edges[i].oneway != 0;
+	for (uint32_t i = 0; i < traffic.node_count; i++)
+		ends += traffic.nodes[i].count == 1;
+	TrafficRun city = { .least_apart = 1000.0f, .least_any = 1000.0f, .least_from_car = 1000.0f };
+	const clock_t start = clock();
+	traffic_run(&traffic, &about, 120.0f, NULL, &city);
+	const double seconds = (double)(clock() - start) / CLOCKS_PER_SEC;
+	app_log("traffic: Vienna's middle for 120 s: %u pieces, %u of them one-way, %u places they meet at, %u of those "
+		"an end; %u vehicles and %u people at the most of %.1f and %.1f wanted, built up %.2f; %u appeared, %u left, "
+		"%u lost; the least two in a lane were apart %.1f m, any two %.1f m; the furthest off a road's line %.1f m, a "
+		"person %.1f m; "
+		"they went %.1f m/s; %u heights kept; %.0f microseconds a step", (unsigned)traffic.edge_count,
+		(unsigned)oneway, (unsigned)traffic.node_count, (unsigned)ends, (unsigned)city.most_vehicles,
+		(unsigned)city.most_walkers, (double)traffic.wanted_vehicles, (double)traffic.wanted_walkers,
+		(double)traffic.built, (unsigned)traffic.appeared, (unsigned)traffic.left_count, (unsigned)traffic.lost,
+		(double)city.least_apart, (double)city.least_any, (double)city.most_off_road, (double)city.most_walker_off,
+		city.speeds_count ? city.speeds / city.speeds_count : 0.0, (unsigned)traffic.heights_used,
+		seconds * 1e6 / (120.0 * 60.0));
+	check("traffic: a city's middle is built up, has its one-way streets, and traffic and people on its roads",
+		traffic.built > 0.5f && oneway > 20 && oneway < traffic.edge_count && city.most_vehicles >= 3 &&
+		city.most_walkers >= 20);
+	check("traffic: there too every vehicle keeps to a road, and they get somewhere",
+		city.most_off_road < 6.0f && city.speeds_count > 0 && city.speeds / city.speeds_count > 1.5);
+}
+
 int main(void)
 {
 	check_axes();
@@ -6423,6 +6788,7 @@ int main(void)
 	check_leaves();
 	check_aircraft();
 	check_cams();
+	check_traffic();
 	app_log_checks();
 	return failed ? 1 : 0;
 }

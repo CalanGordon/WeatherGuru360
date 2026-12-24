@@ -51,6 +51,8 @@ typedef struct {
 	int16_t to[2];
 	uint16_t name;
 	uint8_t kind;
+	// 0: driven both ways; 1: only from its start to its end; 2: only from its end to its start; 3: walked only.
+	uint8_t oneway;
 } MinimapPiece;
 
 // A place with a name: a quarter, a suburb, a village, a town.
@@ -90,12 +92,13 @@ void minimap_tile_free(MinimapTile *tile);
 bool minimap_name(const uint8_t *text, size_t size_bytes, char name[MINIMAP_NAME_MAX]);
 
 // A piece of road in a window: metres east and north of the window's middle, its kind, and which of the
-// window's names it has, or 0xFF.
+// window's names it has, or 0xFF, and which way it is driven, as a tile's piece has it.
 typedef struct {
 	float from[2];
 	float to[2];
 	uint8_t kind;
 	uint8_t name;
+	uint8_t oneway;
 } MinimapShown;
 
 // The roads within reach of a place, the least kind first so that the greater are drawn over them; the pieces
@@ -121,6 +124,8 @@ void minimap_window(MinimapWindow *window, const MinimapTile *const *tiles, uint
 	double lon, double reach_m);
 // Where a place is in a window: metres east and north of its middle.
 void minimap_place(const MinimapWindow *window, double lat, double lon, float *east, float *north);
+// And the other way: the place that is so far east and north of the window's middle, as a map has it.
+void minimap_unplace(const MinimapWindow *window, float east, float north, double *lat, double *lon);
 // The road at a place of the window: which of the window's names the nearest named piece within reach_m has,
 // or 0xFF.
 uint32_t minimap_street(const MinimapWindow *window, float east, float north, float reach_m);
