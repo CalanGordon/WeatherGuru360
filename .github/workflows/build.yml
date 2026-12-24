@@ -337,18 +337,19 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/preview"
           mkdir -p "$work" "$RUNNER_TEMP/previews"
-          for name in atmo car city cloud globe line over plane street; do
+          for name in atmo car city cloud fleet globe line over plane street; do
             sed 1d "src/shaders/$name.frag" > "$work/$name.frag.h"
           done
           sed 1d src/shaders/car.vert > "$work/car.vert.h"
+          sed 1d src/shaders/fleet.vert > "$work/fleet.vert.h"
           sed 1d src/shaders/street.vert > "$work/street.vert.h"
           sed 1d src/shaders/city.vert > "$work/city.vert.h"
           sed 1d src/shaders/tile.vert > "$work/tile.vert.h"
           sed 1d src/shaders/line.vert > "$work/line.vert.h"
           sed 1d src/shaders/road.vert > "$work/road.vert.h"
           sed 1d src/shaders/plane.vert > "$work/plane.vert.h"
-          for name in aircraft app_log atlas camera car city cloudcast clouds earth forecast gzip image json roads \
-            street sun terrain tiles; do
+          for name in aircraft app_log atlas camera car city cloudcast clouds earth fleet forecast gzip image json \
+            roads street sun terrain tiles traffic; do
             cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb -c "src/$name.c" -o "$work/$name.o"
           done
           # The names of places are drawn in the font xsdk draws text in: from its source where the toolchain

@@ -39,6 +39,7 @@ extern "C" {
 #include "../src/cloudcast.h"
 #include "../src/clouds.h"
 #include "../src/earth.h"
+#include "../src/fleet.h"
 #include "../src/gzip.h"
 #include "../src/image.h"
 #include "../src/roads.h"
@@ -393,6 +394,12 @@ namespace street_frag {
 }
 namespace car_vert {
 #include "car.vert.h"
+}
+namespace fleet_vert {
+#include "fleet.vert.h"
+}
+namespace fleet_frag {
+#include "fleet.frag.h"
 }
 namespace car_frag {
 #include "car.frag.h"
@@ -2154,6 +2161,474 @@ static CarDrawn draw_car_frame(const CarModel &model, const CarView &view, const
 	return drawn;
 }
 
+// The traffic's vehicles (src/fleet.h), drawn as the console draws them (src/traffic_draw.c): fleet.vert for
+// every vertex, with the constants src/fleet.c makes, and fleet.frag for every pixel, with a model's picture
+// and its marks; the shadows first, then each vehicle's body and its wheels.
+struct FleetCorner {
+	vec4 clip;
+	vec3 normal;
+	vec3 from_eye;
+	vec4 coords;
+};
+
+static FleetCorner between(const FleetCorner &a, const FleetCorner &b, float t)
+{
+	FleetCorner c;
+	c.clip = a.clip + (b.clip - a.clip) * t;
+	c.normal = a.normal + (b.normal - a.normal) * t;
+	c.from_eye = a.from_eye + (b.from_eye - a.from_eye) * t;
+	c.coords = a.coords + (b.coords - a.coords) * t;
+	return c;
+}
+
+// A vehicle of a frame: which model, which of the traffic's paints, and how it stands.
+struct FleetPlaced {
+	uint32_t model;
+	uint32_t colour;
+	FleetStand stand;
+	bool braking;
+};
+
+// What came of drawing them: how far, in pixels, the worst of their vertices in the frame is from where its
+// vehicle's place and axes have it, worked out another way; how many were in the frame; the pixels the first
+// vehicle covers and the sum of their colours; and the brightest pixel of any.
+struct FleetDrawn {
+	double worst_pixels;
+	uint32_t in_frame;
+	uint32_t pixels;
+	double red;
+	double green;
+	double blue;
+	float brightest;
+};
+
+// A picture of the fleet's as the GPU shows it, level by level.
+static std::vector<Level> fleet_levels(const Fleet &fleet, uint32_t index)
+{
+	const FleetPicture &picture = fleet.pictures[index];
+	std::vector<Level> levels(picture.levels);
+	uint32_t word = picture.first_word;
+	for (uint32_t l = 0; l < picture.levels; l++) {
+		Level &level = levels[l];
+		level.width = picture.width >> l;
+		level.height = picture.height >> l;
+		level.texels.resize((size_t)level.width * level.height * 4);
+		for (uint32_t block_y = 0; block_y < level.height / 4; block_y++) {
+			for (uint32_t block_x = 0; block_x < level.width / 4; block_x++) {
+				uint16_t block[4];
+				for (int k = 0; k < 4; k++)
+					block[k] = fleet_picture_word(&fleet, word++);
+				for (uint32_t y = 0; y < 4; y++) {
+					for (uint32_t x = 0; x < 4; x++) {
+						const uint32_t rgb = image_dxt1_pixel(block, x, y);
+						uint8_t *const to =
+							&level.texels[(((size_t)block_y * 4 + y) * level.width + block_x * 4 + x) * 4];
+						to[0] = (uint8_t)(rgb >> 16);
+						to[1] = (uint8_t)(rgb >> 8);
+						to[2] = (uint8_t)rgb;
+						to[3] = 255;
+					}
+				}
+			}
+		}
+	}
+	return levels;
+}
+
+// Draws the triangle's part in rows row_from to row_to with fleet.frag, where it is no further than what
+// `depth` holds, laid over what is there as the console's blend has it: its colour is multiplied by its cover
+// already. What is solid takes the pixel's depth, and marks the pixel as its vehicle's.
+static void fill_fleet(const FleetCorner corner[3], uint32_t row_from, uint32_t row_to, bool solid, uint8_t mark,
+	std::vector<vec3> &colour, std::vector<float> &depth, std::vector<uint8_t> &covered)
+{
+	float x[3];
+	float y[3];
+	float z[3];
+	float over_w[3];
+	for (int i = 0; i < 3; i++) {
+		over_w[i] = 1.0f / corner[i].clip.w;
+		x[i] = (corner[i].clip.x * over_w[i] * 0.5f + 0.5f) * (float)WIDTH;
+		y[i] = (0.5f - corner[i].clip.y * over_w[i] * 0.5f) * (float)HEIGHT;
+		z[i] = corner[i].clip.z * over_w[i];
+	}
+	const float area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+	if (std::fabs(area) < 1e-6f)
+		return;
+	const float left = std::fmin(x[0], std::fmin(x[1], x[2]));
+	const float right = std::fmax(x[0], std::fmax(x[1], x[2]));
+	const float top = std::fmin(y[0], std::fmin(y[1], y[2]));
+	const float bottom = std::fmax(y[0], std::fmax(y[1], y[2]));
+	if (right < 0.0f || left >= (float)WIDTH || bottom < (float)row_from || top >= (float)row_to)
+		return;
+	const uint32_t x_from = (uint32_t)std::fmax(std::floor(left), 0.0f);
+	const uint32_t x_to = (uint32_t)std::fmin(std::ceil(right) + 1.0f, (float)WIDTH);
+	const uint32_t y_from = (uint32_t)std::fmax(std::floor(top), (float)row_from);
+	const uint32_t y_to = (uint32_t)std::fmin(std::ceil(bottom) + 1.0f, (float)row_to);
+	using namespace glsl::fleet_frag;
+	for (uint32_t row = y_from; row < y_to; row++) {
+		for (uint32_t column = x_from; column < x_to; column++) {
+			const float px = (float)column + 0.5f;
+			const float py = (float)row + 0.5f;
+			const float b0 = ((x[1] - px) * (y[2] - py) - (x[2] - px) * (y[1] - py)) / area;
+			const float b1 = ((x[2] - px) * (y[0] - py) - (x[0] - px) * (y[2] - py)) / area;
+			const float b2 = 1.0f - b0 - b1;
+			if (b0 < 0.0f || b1 < 0.0f || b2 < 0.0f)
+				continue;
+			const size_t at = (size_t)row * WIDTH + column;
+			const float far = b0 * z[0] + b1 * z[1] + b2 * z[2];
+			if (far > depth[at])
+				continue;
+			const float q0 = b0 * over_w[0];
+			const float q1 = b1 * over_w[1];
+			const float q2 = b2 * over_w[2];
+			const float q = 1.0f / (q0 + q1 + q2);
+			v_normal = (corner[0].normal * q0 + corner[1].normal * q1 + corner[2].normal * q2) * q;
+			v_from_eye = (corner[0].from_eye * q0 + corner[1].from_eye * q1 + corner[2].from_eye * q2) * q;
+			v_coords = (corner[0].coords * q0 + corner[1].coords * q1 + corner[2].coords * q2) * q;
+			glsl::fleet_frag::main();
+			colour[at] = vec3(o_color.r, o_color.g, o_color.b) + colour[at] * (1.0f - o_color.a);
+			if (solid) {
+				depth[at] = far;
+				covered[at] = mark;
+			}
+		}
+	}
+}
+
+// A vertex's five words as the console unpacks them for fleet.vert: two of four signed 16-bit numbers as -1
+// to 1, twice, and four signed bytes as -1 to 1, each component after the first in the bits above it.
+static FleetCorner fleet_corner(const uint32_t words[FLEET_VERTEX_WORDS])
+{
+	using namespace glsl::fleet_vert;
+	a_place = vec4((float)(int16_t)(words[0] & 0xFFFFu) / 32767.0f, (float)(int16_t)(words[0] >> 16) / 32767.0f,
+		(float)(int16_t)(words[1] & 0xFFFFu) / 32767.0f, (float)(int16_t)(words[1] >> 16) / 32767.0f);
+	a_coords = vec4((float)(int16_t)(words[2] & 0xFFFFu) / 32767.0f, (float)(int16_t)(words[2] >> 16) / 32767.0f,
+		(float)(int16_t)(words[3] & 0xFFFFu) / 32767.0f, (float)(int16_t)(words[3] >> 16) / 32767.0f);
+	a_normal = vec4((float)(int8_t)(words[4] & 0xFFu) / 127.0f, (float)(int8_t)((words[4] >> 8) & 0xFFu) / 127.0f,
+		(float)(int8_t)((words[4] >> 16) & 0xFFu) / 127.0f, (float)(int8_t)(words[4] >> 24) / 127.0f);
+	glsl::fleet_vert::main();
+	FleetCorner corner;
+	corner.clip = glsl::gl_Position;
+	corner.normal = v_normal;
+	corner.from_eye = v_from_eye;
+	corner.coords = v_coords;
+	return corner;
+}
+
+// Draws triangles of corners, each cut at the near plane, a band of rows to a thread, with a picture and its
+// marks at the level of each that the vehicle's distance calls for.
+static void fill_fleet_triangles(const std::vector<FleetCorner> &corners, const std::vector<uint32_t> &indices,
+	const float light[FLEET_PIXEL_CONSTANTS], const std::vector<Level> &picture, const std::vector<Level> &marks,
+	float level, bool solid, uint8_t mark, std::vector<vec3> &colour, std::vector<float> &depth,
+	std::vector<uint8_t> &covered)
+{
+	const int32_t bands = 24;
+#pragma omp parallel for schedule(dynamic, 1)
+	for (int32_t band = 0; band < bands; band++) {
+		static_assert(sizeof glsl::fleet_frag::pc == sizeof(float) * FLEET_PIXEL_CONSTANTS, "fleet.frag's constants");
+		memcpy(&glsl::fleet_frag::pc, light, sizeof glsl::fleet_frag::pc);
+		glsl::fleet_frag::u_picture.levels = &picture;
+		glsl::fleet_frag::u_picture.channels = 4;
+		glsl::fleet_frag::u_picture.wraps = false;
+		glsl::fleet_frag::u_picture.level = level;
+		glsl::fleet_frag::u_marks.levels = &marks;
+		glsl::fleet_frag::u_marks.channels = 4;
+		glsl::fleet_frag::u_marks.wraps = false;
+		// The marks are half the picture's size a side.
+		glsl::fleet_frag::u_marks.level = level - 1.0f;
+		const uint32_t row_from = (uint32_t)band * HEIGHT / (uint32_t)bands;
+		const uint32_t row_to = ((uint32_t)band + 1) * HEIGHT / (uint32_t)bands;
+		for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+			const FleetCorner *const triangle[3] = {
+				&corners[indices[i]], &corners[indices[i + 1]], &corners[indices[i + 2]] };
+			FleetCorner kept[4];
+			int count = 0;
+			for (int k = 0; k < 3; k++) {
+				const FleetCorner &a = *triangle[k];
+				const FleetCorner &b = *triangle[(k + 1) % 3];
+				if (a.clip.z >= 0.0f)
+					kept[count++] = a;
+				if ((a.clip.z >= 0.0f) != (b.clip.z >= 0.0f))
+					kept[count++] = between(a, b, a.clip.z / (a.clip.z - b.clip.z));
+			}
+			for (int k = 1; k + 1 < count; k++) {
+				const FleetCorner fan[3] = { kept[0], kept[k], kept[k + 1] };
+				fill_fleet(fan, row_from, row_to, solid, mark, colour, depth, covered);
+			}
+		}
+	}
+}
+
+// Where a vertex of a vehicle is from the camera, worked out apart from src/fleet.c's constants, in doubles:
+// its place in the vehicle's axes, a turned wheel's taken about its wheel's middle, rolled and then steered,
+// then along the vehicle's axes from its place on its road.
+static void fleet_from_eye(const FleetGround &ground, const FleetModel &model, uint32_t part, bool turned,
+	const FleetStand &stand, const float place_m[3], const double eye[3], double from_eye[3])
+{
+	double in_car[3] = { (double)place_m[0], (double)place_m[1], (double)place_m[2] };
+	if (turned && part != FLEET_BODY) {
+		const float *const middle = model.parts[part].middle;
+		const double from[3] = { in_car[0] - (double)middle[0], in_car[1] - (double)middle[1],
+			in_car[2] - (double)middle[2] };
+		const double spin = (double)stand.rolled / (double)model.wheel_radius;
+		// To the right over 0: the front of a front wheel then goes right, which is against the vehicle's x.
+		const double steer = part == FLEET_WHEELS_REAR ? 0.0 : (double)stand.steer;
+		// Rolling forwards, the top of the wheel goes forwards.
+		const double up = from[1] * cos(spin) - from[2] * sin(spin);
+		const double ahead = from[1] * sin(spin) + from[2] * cos(spin);
+		in_car[0] = from[0] * cos(steer) - ahead * sin(steer) + (double)middle[0];
+		in_car[1] = up + (double)middle[1];
+		in_car[2] = ahead * cos(steer) + from[0] * sin(steer) + (double)middle[2];
+	}
+	double towards[3];
+	float left[3];
+	float up[3];
+	float ahead[3];
+	fleet_axes(&ground, &stand, towards, left, up, ahead);
+	const double lift = 1.0 + (double)stand.height / ground.radius_m;
+	for (int axis = 0; axis < 3; axis++)
+		from_eye[axis] = towards[axis] * lift - eye[axis] + ((double)left[axis] * in_car[0] +
+			(double)up[axis] * in_car[1] + (double)ahead[axis] * in_car[2]) / ground.radius_m;
+}
+
+static FleetDrawn draw_fleet(const Fleet &fleet, const std::vector<std::vector<Level>> &pictures,
+	const FleetGround &ground, const std::vector<FleetPlaced> &placed, const Camera &camera, Vec3 sun,
+	std::vector<vec3> &colour, std::vector<float> &depth)
+{
+	FleetDrawn drawn = { 0.0, 0, 0, 0.0, 0.0, 0.0, 0.0f };
+	const float to_sun[3] = { sun.x, sun.y, sun.z };
+	const float no_paint[3] = { 0.93f, 0.93f, 0.92f };
+	std::vector<uint8_t> covered(colour.size(), 0);
+	const float *const m = camera.ground_projection.m;
+	const auto set_part = [&](const FleetPlaced &one, uint32_t part, bool turned) {
+		using namespace glsl::fleet_vert;
+		float constants[FLEET_VERTEX_CONSTANTS];
+		fleet_part_constants(&ground, &fleet.models[one.model], part, &one.stand, turned, camera.eye_exact, constants);
+		static_assert(sizeof pc == sizeof camera.ground_projection.m + sizeof constants, "fleet.vert's constants");
+		memcpy(&pc, camera.ground_projection.m, sizeof camera.ground_projection.m);
+		memcpy((char *)&pc + sizeof camera.ground_projection.m, constants, sizeof constants);
+	};
+
+	// The shadows, each a sheet with its vehicle's body's constants.
+	for (const FleetPlaced &one : placed) {
+		const FleetModel &model = fleet.models[one.model];
+		static uint32_t words[FLEET_SHADOW_VERTICES][FLEET_VERTEX_WORDS];
+		static uint16_t sheet[FLEET_SHADOW_INDICES];
+		fleet_shadow(&model, words, sheet);
+		set_part(one, FLEET_BODY, false);
+		std::vector<FleetCorner> corners(FLEET_SHADOW_VERTICES);
+		for (uint32_t i = 0; i < FLEET_SHADOW_VERTICES; i++)
+			corners[i] = fleet_corner(words[i]);
+		const std::vector<uint32_t> indices(sheet, sheet + FLEET_SHADOW_INDICES);
+		double towards[3];
+		fleet_towards(&ground, one.stand.east, one.stand.north, towards);
+		float light[FLEET_PIXEL_CONSTANTS];
+		fleet_pixel_constants(towards, to_sun, no_paint, 1.0f, false, true, light);
+		fill_fleet_triangles(corners, indices, light, pictures[model.parts[FLEET_BODY].picture],
+			pictures[model.parts[FLEET_BODY].marks], 0.0f, false, 0, colour, depth, covered);
+	}
+
+	for (size_t v = 0; v < placed.size(); v++) {
+		const FleetPlaced &one = placed[v];
+		const FleetModel &model = fleet.models[one.model];
+		double towards[3];
+		fleet_towards(&ground, one.stand.east, one.stand.north, towards);
+		float paint[3];
+		if (model.painted)
+			traffic_colour(one.colour, paint);
+		else
+			memcpy(paint, no_paint, sizeof paint);
+		float light[FLEET_PIXEL_CONSTANTS];
+		fleet_pixel_constants(towards, to_sun, paint, 1.0f, one.braking, false, light);
+		// How far it is, for whether its wheels are turned, as the console decides it, and for which level of
+		// its pictures a pixel is about a texel of: a picture is laid over a vehicle a centimetre or so a texel.
+		const double lift = 1.0 + (double)one.stand.height / ground.radius_m;
+		double away = 0.0;
+		for (int axis = 0; axis < 3; axis++) {
+			const double step = towards[axis] * lift - camera.eye_exact[axis];
+			away += step * step;
+		}
+		const double away_m = sqrt(away) * ground.radius_m;
+		const bool near = away_m < 90.0;
+		const double pixel_m = away_m * 2.0 * (double)camera.tan_half_fov_y / (double)HEIGHT;
+		for (uint32_t p = 0; p < FLEET_PARTS; p++) {
+			const FleetPart &part = model.parts[p];
+			if (part.index_count == 0)
+				continue;
+			const bool turned = near && p != FLEET_BODY;
+			set_part(one, p, turned);
+			const std::vector<Level> &picture = pictures[part.picture];
+			const double texel_m = (double)model.length_m * (p == FLEET_BODY ? 1.2 : 0.3) / (double)picture[0].width;
+			const float level = glsl::clamp((float)std::log2(pixel_m / texel_m), 0.0f, (float)(picture.size() - 1));
+			// The part's vertices, each once, in the order its triangles first name them.
+			std::vector<int32_t> made(model.vertex_count, -1);
+			std::vector<FleetCorner> corners;
+			std::vector<uint32_t> indices(part.index_count);
+			for (uint32_t i = 0; i < part.index_count; i++) {
+				const uint32_t index = fleet_index(&fleet, part.first_index + i);
+				if (made[index] < 0) {
+					made[index] = (int32_t)corners.size();
+					uint32_t words[FLEET_VERTEX_WORDS];
+					for (uint32_t word = 0; word < FLEET_VERTEX_WORDS; word++)
+						words[word] = fleet_word(&fleet, model.first_vertex + index, word);
+					corners.push_back(fleet_corner(words));
+
+					float place_m[3];
+					float normal[3];
+					float coords[2];
+					fleet_vertex_place(&model, words, place_m, normal, coords);
+					double from_eye[3];
+					fleet_from_eye(ground, model, p, turned, one.stand, place_m, camera.eye_exact, from_eye);
+					const double clip_x = m[0] * from_eye[0] + m[4] * from_eye[1] + m[8] * from_eye[2] + m[12];
+					const double clip_y = m[1] * from_eye[0] + m[5] * from_eye[1] + m[9] * from_eye[2] + m[13];
+					const double clip_w = m[3] * from_eye[0] + m[7] * from_eye[1] + m[11] * from_eye[2] + m[15];
+					if (clip_w > 0.0 && std::fabs(clip_x) <= clip_w && std::fabs(clip_y) <= clip_w) {
+						const vec4 &clip = corners.back().clip;
+						const double across = ((double)clip.x / (double)clip.w - clip_x / clip_w) * 0.5 * (double)WIDTH;
+						const double down = ((double)clip.y / (double)clip.w - clip_y / clip_w) * 0.5 * (double)HEIGHT;
+						const double off = sqrt(across * across + down * down);
+						if (!(off <= drawn.worst_pixels))
+							drawn.worst_pixels = off == off ? off : 1e9;
+						drawn.in_frame++;
+					}
+				}
+				indices[i] = (uint32_t)made[index];
+			}
+			fill_fleet_triangles(corners, indices, light, picture, pictures[part.marks], level, true, (uint8_t)(v + 1),
+				colour, depth, covered);
+		}
+	}
+	for (size_t at = 0; at < covered.size(); at++) {
+		if (!covered[at])
+			continue;
+		const vec3 &pixel = colour[at];
+		drawn.brightest = std::fmax(drawn.brightest, std::fmax(pixel.r, std::fmax(pixel.g, pixel.b)));
+		if (covered[at] != 1)
+			continue;
+		drawn.pixels++;
+		drawn.red += pixel.r;
+		drawn.green += pixel.g;
+		drawn.blue += pixel.b;
+	}
+	return drawn;
+}
+
+struct FleetView {
+	const char *name;
+	// Which way the camera looks along the ground, degrees clockwise from north; how far from straight down;
+	// from how many metres; and the place it looks at, metres east and north of the street's middle.
+	float about;
+	float tilt;
+	float metres;
+	float east;
+	float north;
+	float hours;
+	// Whether the sun is up, so that paint shows as it is; and whether it is night, with the lamps lit.
+	bool by_day;
+	bool lamps;
+};
+
+// A frame of a street of the traffic's vehicles on level ground under an empty sky, both the colours
+// fleet.frag has them mirror. They keep left: those that go north are to the west of the street's middle. The
+// first is a red hatchback, by which a frame's paint is judged.
+static FleetDrawn draw_fleet_frame(const Fleet &fleet, const std::vector<std::vector<Level>> &pictures,
+	const FleetView &view, const char *path)
+{
+	const double pi = 3.14159265358979323846;
+	const double lat = -33.9 * pi / 180.0;
+	const double lon = 18.4 * pi / 180.0;
+	const double radius_m = 6378137.0;
+	FleetGround ground = {};
+	const double middle[3] = { cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon) };
+	const double east[3] = { cos(lon), 0.0, -sin(lon) };
+	const double north[3] = { -sin(lat) * sin(lon), cos(lat), -sin(lat) * cos(lon) };
+	for (int axis = 0; axis < 3; axis++) {
+		ground.middle[axis] = middle[axis];
+		ground.east[axis] = east[axis] / radius_m;
+		ground.north[axis] = north[axis] / radius_m;
+	}
+	ground.radius_m = radius_m;
+
+	const float back = (float)pi;
+	const auto stand = [](float at_east, float at_north, float heading, float steer, float rolled) {
+		FleetStand one = {};
+		one.east = at_east;
+		one.north = at_north;
+		one.height = CAR_GROUND_M;
+		one.heading = heading;
+		one.steer = steer;
+		one.rolled = rolled;
+		return one;
+	};
+	// The models as tools/fleet.c has them: a hatchback, an SUV, a box van, a box truck and a coach.
+	const std::vector<FleetPlaced> placed = {
+		{ 0, 8, stand(-1.8f, 0.0f, 0.0f, 0.0f, 0.3f), false },
+		{ 1, 9, stand(-1.8f, 8.5f, 0.0f, 0.25f, 1.1f), false },
+		{ 0, 0, stand(1.8f, 4.5f, back, 0.0f, 0.7f), true },
+		{ 2, 1, stand(1.9f, -5.5f, back, 0.0f, 0.2f), false },
+		{ 3, 0, stand(-1.9f, -11.0f, 0.0f, 0.0f, 0.5f), false },
+		{ 4, 0, stand(2.0f, 19.0f, back, 0.0f, 0.9f), false },
+		{ 1, 5, stand(-1.8f, 19.0f, 0.0f, 0.0f, 1.9f), true },
+		{ 0, 7, stand(-1.8f, 28.0f, 0.0f, -0.2f, 2.4f), false },
+		{ 2, 10, stand(-1.9f, 37.0f, 0.0f, 0.0f, 0.1f), false },
+		{ 1, 2, stand(1.8f, 34.0f, back, 0.0f, 1.3f), false },
+		{ 0, 11, stand(5.6f, 1.0f, back, 0.0f, 0.0f), false },
+	};
+
+	Camera camera = {};
+	camera.lat = lat + (double)view.north / radius_m;
+	camera.lon = lon + (double)view.east / (radius_m * cos(lat));
+	camera.heading = view.about * APP_DEGREES;
+	camera.tilt = view.tilt * APP_DEGREES;
+	camera.altitude = (float)((double)view.metres / radius_m);
+	camera.ground = (float)(((double)CAR_GROUND_M + 0.9) / radius_m);
+	camera.under = (float)((double)CAR_GROUND_M / radius_m);
+	camera_update(&camera, (float)WIDTH / (float)HEIGHT);
+	const time_t utc = (time_t)(1797940800.0 + (double)view.hours * 3600.0);
+	const Vec3 sun = sun_direction(utc);
+	const float to_sun[3] = { sun.x, sun.y, sun.z };
+	const float white[3] = { 1.0f, 1.0f, 1.0f };
+	float light[FLEET_PIXEL_CONSTANTS];
+	fleet_pixel_constants(middle, to_sun, white, 1.0f, false, false, light);
+
+	std::vector<vec3> colour((size_t)WIDTH * HEIGHT);
+	std::vector<float> depth((size_t)WIDTH * HEIGHT, 2.0f);
+	const vec3 up = vec3((float)middle[0], (float)middle[1], (float)middle[2]);
+	const vec3 high = vec3(light[8], light[9], light[10]);
+	const vec3 low = vec3(light[12], light[13], light[14]);
+	const vec3 floor = vec3(light[16], light[17], light[18]);
+	for (uint32_t y = 0; y < HEIGHT; y++) {
+		for (uint32_t x = 0; x < WIDTH; x++) {
+			const float cx = ((float)x + 0.5f) / (float)WIDTH * 2.0f - 1.0f;
+			const float cy = 1.0f - ((float)y + 0.5f) / (float)HEIGHT * 2.0f;
+			const vec3 ray = glsl::normalize(to_glsl(camera.forward) +
+				to_glsl(camera.right) * (camera.tan_half_fov_x * cx) + to_glsl(camera.up) * (camera.tan_half_fov_y * cy));
+			const float lift = glsl::dot(ray, up);
+			colour[(size_t)y * WIDTH + x] = lift < 0.0f ? floor : glsl::mix(low, high, glsl::clamp(lift, 0.0f, 1.0f));
+		}
+	}
+	const FleetDrawn drawn = draw_fleet(fleet, pictures, ground, placed, camera, sun, colour, depth);
+
+	std::vector<uint8_t> frame((size_t)WIDTH * HEIGHT * 3);
+	for (size_t at = 0; at < colour.size(); at++) {
+		frame[at * 3 + 0] = (uint8_t)(glsl::clamp(colour[at].r, 0.0f, 1.0f) * 255.0f + 0.5f);
+		frame[at * 3 + 1] = (uint8_t)(glsl::clamp(colour[at].g, 0.0f, 1.0f) * 255.0f + 0.5f);
+		frame[at * 3 + 2] = (uint8_t)(glsl::clamp(colour[at].b, 0.0f, 1.0f) * 255.0f + 0.5f);
+	}
+	FILE *const file = fopen(path, "wb");
+	if (!file || !stbi_write_jpg_to_func(write_bytes, file, (int)WIDTH, (int)HEIGHT, 3, frame.data(), 90)) {
+		fprintf(stderr, "preview: couldn't write %s\n", path);
+		exit(1);
+	}
+	fclose(file);
+	const double pixels = drawn.pixels > 0 ? (double)drawn.pixels : 1.0;
+	printf("%s: %s: the red hatchback covers %u pixels, its colour %.2f %.2f %.2f on average; the brightest pixel "
+		"of any vehicle is %.2f; %u of their vertices are in the frame, the worst %.3f pixels from its place\n", path,
+		view.name, (unsigned)drawn.pixels, drawn.red / pixels, drawn.green / pixels, drawn.blue / pixels,
+		(double)drawn.brightest, (unsigned)drawn.in_frame, drawn.worst_pixels);
+	return drawn;
+}
+
 // Draws a view into a file. With `land`, a view of the land has the ground as the app draws it, standing at the
 // land's heights, the camera on it, and `ground` says what came of that; `on_land` is then the buildings
 // it shows, made on that land.
@@ -2876,6 +3351,54 @@ int main(int argc, char **argv)
 			if (view.lamps) {
 				const bool lit = drawn.brightest > 0.9f;
 				printf("%s: preview: by night the car's lamps are lit: %s\n", lit ? "PASS" : "FAIL", view.name);
+				failed = failed || !lit;
+			}
+		}
+	}
+	// The traffic's vehicles (src/fleet.h), from the file the build makes of the Open Source Robotics
+	// Foundation's models (tools/fleet.c), through fleet.vert and fleet.frag as the console runs them: a street
+	// of them on level ground, in frames of their own. A test too: fleet.vert, with the constants the app gives
+	// it, puts every vertex where its vehicle's place and axes have it, a turned wheel's as it has rolled and is
+	// steered; by day a red car is red; and by night the lamps are lit.
+	{
+		const char *const fleet_folder = getenv("APP_ATLAS");
+		const std::string fleet_path = std::string(fleet_folder ? fleet_folder : ".") + "/fleet.bin";
+		const std::vector<uint8_t> fleet_file = read_file(fleet_path.c_str());
+		static Fleet fleet;
+		if (fleet_file.empty() || !fleet_open(&fleet, fleet_file.data(), fleet_file.size())) {
+			fprintf(stderr, "preview: %s isn't the fleet the build makes (tools/fleet.c)\n", fleet_path.c_str());
+			return 1;
+		}
+		std::vector<std::vector<Level>> pictures(fleet.picture_count);
+		for (uint32_t i = 0; i < fleet.picture_count; i++)
+			pictures[i] = fleet_levels(fleet, i);
+		const FleetView fleet_views[] = {
+			{ "a street of them by day, from behind", 0.0f, 74.0f, 17.0f, 0.0f, 6.0f, 1.5f, true, false },
+			{ "from above, as a driven car's camera has it", 20.0f, 28.0f, 48.0f, 0.0f, 10.0f, 1.5f, true, false },
+			{ "the red hatchback and the SUV from their left, close", 78.0f, 80.0f, 9.0f, -1.8f, 4.0f, 1.5f, true, false },
+			{ "the truck, the van and the cars from the front, low", 205.0f, 82.0f, 15.0f, 0.0f, -2.0f, -1.0f, true, false },
+			{ "the coach's side at dusk", 250.0f, 80.0f, 15.0f, 2.0f, 19.0f, 5.6f, false, false },
+			{ "by night, from behind: rear lights, and a brake's", 0.0f, 74.0f, 17.0f, 0.0f, 6.0f, 10.0f, false, true },
+			{ "by night, from the front: headlights", 180.0f, 78.0f, 18.0f, 0.0f, 14.0f, 10.0f, false, true },
+			{ "from 160 m up", 0.0f, 12.0f, 160.0f, 0.0f, 12.0f, 1.5f, true, false },
+		};
+		for (size_t i = 0; i < sizeof fleet_views / sizeof fleet_views[0]; i++) {
+			char path[512];
+			snprintf(path, sizeof path, "%s/preview_traffic_%u.jpg", folder, (unsigned)i);
+			const FleetView &view = fleet_views[i];
+			const FleetDrawn drawn = draw_fleet_frame(fleet, pictures, view, path);
+			const bool placed = drawn.in_frame > 1500 && drawn.worst_pixels < 0.5;
+			printf("%s: preview: fleet.vert puts the vehicles' vertices where their places and their axes have them, "
+				"a turned wheel's as it has rolled and is steered: %s\n", placed ? "PASS" : "FAIL", view.name);
+			failed = failed || !placed;
+			if (view.by_day) {
+				const bool red = drawn.pixels > 150 && drawn.red > drawn.green * 1.3 && drawn.red > drawn.blue * 1.3;
+				printf("%s: preview: by day the red hatchback is red: %s\n", red ? "PASS" : "FAIL", view.name);
+				failed = failed || !red;
+			}
+			if (view.lamps) {
+				const bool lit = drawn.brightest > 0.9f;
+				printf("%s: preview: by night the vehicles' lamps are lit: %s\n", lit ? "PASS" : "FAIL", view.name);
 				failed = failed || !lit;
 			}
 		}

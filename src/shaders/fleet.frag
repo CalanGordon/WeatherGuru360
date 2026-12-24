@@ -40,14 +40,13 @@ void main()
 	vec3 sky = mix(pc.low.rgb, pc.high.rgb, clamp(lift, 0.0, 1.0));
 	vec3 around = mix(sky, pc.ground.rgb, clamp(-lift * 5.0, 0.0, 1.0));
 
-	vec4 texel = texture(u_picture, v_coords.xy);
 	vec4 marks = texture(u_marks, v_coords.xy);
-	vec3 picture = texel.rgb;
+	vec3 picture = texture(u_picture, v_coords.xy).rgb;
 	float painted = marks.r;
 	float glass = marks.g;
 	// Paint is grey in the picture, as light as the shape's own shade leaves it.
 	vec3 coat = pc.paint.rgb;
-	vec3 base = mix(picture, coat * (texel.g * 1.08), painted);
+	vec3 base = mix(picture, coat * (picture.g * 1.08), painted);
 	float gloss = 0.10 + 0.50 * painted + 0.55 * glass;
 
 	float rim = pow(1.0 - towards, 5.0);
@@ -60,7 +59,7 @@ void main()
 	vec3 shine = around * (mirror * gloss) + pc.light.rgb * glint;
 
 	// A rear light is what is red; a headlight is what is bright and no paint, at the front.
-	float bright = smoothstep(0.50, 0.80, texel.g) * (1.0 - painted);
+	float bright = smoothstep(0.50, 0.80, picture.g) * (1.0 - painted);
 	vec3 lit = picture * (marks.b * pc.low.w * 1.5 + v_coords.z * bright * pc.high.w);
 	vec3 color = matte + shine + lit;
 	// Glass shows what it mirrors over a little of what the picture has of it.
