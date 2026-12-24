@@ -73,6 +73,41 @@ The app then fetches none of EOX's tiles nor OpenStreetMap's buildings, and give
 meshes. Without the token it is as described above, and both ways are kept working.
 
 - `src/main.c`: the frame loop, the controls, the text on screen, and the check of the first frames.
+- **The text on screen** is `src/main.c`'s: a card at the top left with the app's name, whose it is (Calan
+  Gordon Technologies), the place, the moment and the forecast there (`hud_rows` has its lines' places, which
+  the forecast's bar and the names' keep-out go by); two lines of what the buttons do at the bottom left
+  (`hints_for`), the pad's four as dots of their colours, which xsdk's font has (U+25CF); under those the
+  lines of whose things are (`credits_for`, one list, of which Google's and Mapillary's stay when X hides the
+  rest); and the timeline and the little map over the buttons' lines, so a line more of credit moves all of
+  them up. The panels under the text, the cross at the frame's middle and the ring about a chosen aircraft
+  are rounded rectangles the globe draws before the text (`GlobePanel`, 24 at the most;
+  `src/shaders/panel.frag` with `bar.vert`). X goes from the text, to the text with the lines of how each
+  source stands and the frame rate (`App.details`), to none; D-pad down goes through the layers, all of
+  them, the borders and names without the aircraft, none. A line of text is 115 letters across the part of
+  a 720p frame every television shows.
+- `src/aircraft.c`: the aircraft in the air now, with no xsdk call in it. The OpenSky Network's `states/all`
+  is the whole world's in one answer, 1.1 MB of JSON, an array a state, to anybody, 400 credits a day of
+  which the world costs 4; adsb.lol's `v2/point/<lat>/<lon>/250`, and adsb.fi's the same under another
+  address, is readsb's JSON of those within 250 nautical miles, with each one's type and registration.
+  Both are read into one list in order of address (`aircraft_merge`): the later word of an aircraft wins
+  and keeps what the other knew, and one unheard for five minutes is forgotten. What is drawn is a fix
+  each (`aircraft_fix`): its place on the unit sphere, how far that moves a second, its height, and when it
+  was there, in seconds from the list's own start, as a float has no room for seconds since 1970; under
+  Google's tiles at that sphere's latitude. `src/aircraft_loader.c` asks on a thread: the world's every
+  three minutes, which is five hours of the app a day, and the place looked at, rounded to a hundredth of
+  a degree, every eight seconds from under 2,500 km, adsb.fi after two failures of adsb.lol.
+  `src/aircraft_draw.c` holds each as a picture of four corners, twice over, a new list written 400 a
+  frame into the one no queued frame reads. `src/shaders/plane.vert` moves each on along its way by the
+  moment drawn, so nothing is written between two answers; turns its nose the way it goes as the screen
+  shows that; keeps it `aircraft_least_px` pixels by half at the least, 4 from far out and 9 from near, and
+  as large as it is from close by; and puts it away when the Earth is between. `plane.frag` works an
+  airliner's shape out, with a dark edge. No depth is tested, so one shows through a mountain or a house.
+  `src/globe.c` draws them after the borders. `src/main.c` (`aircraft_frame`) lays the run's seconds over
+  the clock's, which counts whole ones, finds the ten nearest the frame's middle (`aircraft_spots`), names
+  them from under 3,000 km, and gives the one within 26 pixels of the cross a ring and a line of what is
+  known of it. They show only while the clock stands at now. All three sources give their data for use
+  that earns nothing, and OpenSky's isn't to be passed on, so the previews draw a made-up sky
+  (`preview_air_<n>.jpg`) and the host test reads answers made up in the servers' shapes.
 - `src/globe.c` and `src/shaders/`: the maps and the tiles as textures, the ground, the stars and the air;
   `src/camera.c` the view, `src/sun.c` the sun's place, `src/mesh.c` the stars. Axes and matrix conventions are in
   `src/vecmath.h`.
@@ -496,9 +531,11 @@ meshes. Without the token it is as described above, and both ways are kept worki
   saw it, whatever the mesh's shape, and so again at the end of a glide to the next. The yellow lines it
   runs through `road.vert`, and fails the build unless every corner of a ribbon is on its piece, its width
   across, a piece that goes behind the camera cut off and not put away, and every depth a little nearer
-  than the ground's. The shaders it takes, `cloud.frag`,
+  than the ground's. The aircraft it draws through `plane.vert` and `plane.frag`, a made-up sky of 7,000
+  (`preview_air_<n>.jpg`), and fails the build unless each picture's middle is where its aircraft has flown
+  on to, its nose the way it goes, and only those the Earth hides are put away. The shaders it takes, `cloud.frag`,
   `globe.frag`, `atmo.frag`, `over.frag`, `tile.vert`, `city.vert`, `city.frag`, `line.vert`, `line.frag`,
-  `car.vert`, `car.frag`, `street.vert`, `street.frag` and `road.vert`,
+  `car.vert`, `car.frag`, `street.vert`, `street.frag`, `road.vert`, `plane.vert` and `plane.frag`,
   keep to what GLSL and C++
   both take:
   of swizzles only `.xy`, `.zw`, `.xyz` and `.rgb`, read and never stored to.
