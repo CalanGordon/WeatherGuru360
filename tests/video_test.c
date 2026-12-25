@@ -616,6 +616,51 @@ static void check_made_stream(void)
 	const int found = hls_demux_segment(fresh, junk, BEFORE + stream.count, take_unit, &made_units);
 	check("demux: packets that are out of step are found again", found == 4 && made_units.count == 4);
 	hls_demux_close(fresh);
+
+	// A picture in several PES packets: a sender whose packets say their length has 65,535 bytes a packet at the
+	// most, and cuts a longer picture into several with one time, of which only the first starts as a unit does.
+	// New South Wales's waterway cameras' sender does, and their pictures are all longer than that.
+	static Stream cut;
+	memset(&cut, 0, sizeof cut);
+	stream_add_section(&cut, 0, PAT, sizeof PAT);
+	stream_add_section(&cut, 0x30, PMT, sizeof PMT);
+	stream_add_unit(&cut, 0x41, units[0], 150, 3000, false);
+	const size_t second_at = cut.count;
+	stream_add_unit(&cut, 0x41, units[0] + 150, 200, 3000, false);
+	stream_add_unit(&cut, 0x41, units[0] + 350, counts[0] - 350, 3000, false);
+	stream_add_unit(&cut, 0x41, units[1], counts[1], 6000, false);
+	// A unit of two slices, cut where the second starts: by its time, and its having no delimiter, the second
+	// packet is still the unit's.
+	static uint8_t pair[1024];
+	const size_t first_slice = make_unit(pair, false, 0x41, 0x55);
+	const uint8_t second_slice[] = { 0, 0, 1, 0x41 };
+	memcpy(pair + first_slice, second_slice, sizeof second_slice);
+	memset(pair + first_slice + sizeof second_slice, 0x56, 100);
+	const size_t pair_count = first_slice + sizeof second_slice + 100;
+	stream_add_unit(&cut, 0x41, pair, first_slice, 9000, false);
+	stream_add_unit(&cut, 0x41, pair + first_slice, pair_count - first_slice, 9000, false);
+	stream_add_unit(&cut, 0x41, units[3], counts[3], 12000, false);
+	HlsDemux *const joiner = hls_demux_open();
+	units_clear(&made_units);
+	const int joined = hls_demux_segment(joiner, cut.bytes, cut.count, take_unit, &made_units);
+	check("demux: a picture that comes in three PES packets is one unit, byte for byte, and so is the next",
+		joined == 4 && made_units.count == 4 && made_units.units[0].count == counts[0] &&
+			memcmp(made_units.units[0].bytes, units[0], counts[0]) == 0 && made_units.units[0].key &&
+			made_units.units[1].count == counts[1] && memcmp(made_units.units[1].bytes, units[1], counts[1]) == 0);
+	check("demux: a packet of a unit's own time that has no delimiter is more of it, though it starts as a NAL unit",
+		joined == 4 && made_units.count == 4 && made_units.units[2].count == pair_count &&
+			memcmp(made_units.units[2].bytes, pair, pair_count) == 0 && made_units.units[3].count == counts[3] &&
+			fabs(made_units.units[2].seconds - 0.1) < 1e-6);
+	// With the second of the three packets lost part of the way, the third isn't added to the first: what is
+	// given of that picture is its start alone, and the next is whole.
+	cut.bytes[second_at + TS_PACKET] = 0;
+	units_clear(&made_units);
+	const int broken = hls_demux_segment(joiner, cut.bytes, cut.count, take_unit, &made_units);
+	check("demux: after a packet that is lost nothing more is added to the unit it was part of",
+		broken == 4 && made_units.count == 4 && made_units.units[0].count == 150 &&
+			memcmp(made_units.units[0].bytes, units[0], 150) == 0 && made_units.units[1].count == counts[1] &&
+			memcmp(made_units.units[1].bytes, units[1], counts[1]) == 0);
+	hls_demux_close(joiner);
 }
 
 // ---- The decoder -----------------------------------------------------------------------------------------------
@@ -1242,12 +1287,22 @@ static void check_live(void)
 		keys += live_units.units[i].key;
 	const double span = live_units.count > 1 ?
 		live_units.units[live_units.count - 1].seconds - live_units.units[0].seconds : 0.0;
-	app_log("live: a segment of %zu KB has %d units, %d of them key frames, over %.1f s", segment.count >> 10,
-		live_units.count, keys, span);
+	size_t longest = 0;
+	for (int i = 0; i < live_units.count; i++)
+		longest = live_units.units[i].count > longest ? live_units.units[i].count : longest;
+	app_log("live: a segment of %zu KB has %d units, %d of them key frames, over %.1f s; the longest is %zu KB",
+		segment.count >> 10, live_units.count, keys, span, longest >> 10);
 	check("live: the segment is taken apart into its units, the first a key frame", result > 0 &&
 		result == live_units.count && live_units.started && live_units.units[0].key);
 	if (result > 0) {
+		const uint32_t before = video_complaints();
 		const Decoded whole = decode_all(&live_units, 0, true);
+		const uint32_t complaints = video_complaints() - before;
+		// A picture that reaches the decoder cut short has it complain: with only the first PES packet taken of
+		// each picture, as the first builds did, it complained of every one of these.
+		app_log("live: FFmpeg complained %u times of its %d units", (unsigned)complaints, live_units.count);
+		check("live: FFmpeg complains of fewer than a tenth of its units, as it does of one that comes cut short",
+			complaints * 10 < (uint32_t)live_units.count);
 		decode_quick = true;
 		const Decoded quick = decode_all(&live_units, 0, false);
 		decode_quick = false;

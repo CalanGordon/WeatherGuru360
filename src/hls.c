@@ -91,6 +91,21 @@ struct HlsDemux {
 	bool unit_open;
 	bool unit_marked;
 	bool unit_bad;
+	// A transport stream's access unit, which may come in more PES packets than one: a sender whose PES
+	// packets say their length has 65,535 bytes a packet at the most, and cuts a longer picture into several
+	// with one time, of which only the first starts as an access unit does. Its bytes so far, without the
+	// packets' headers; its time, if its first packet had one; whether that packet was marked, and started
+	// with a delimiter; whether one is being put together; and whether something after it was lost, so that
+	// nothing more is added to it.
+	uint8_t *whole;
+	size_t whole_count;
+	size_t whole_room;
+	int64_t whole_clock;
+	bool whole_timed;
+	bool whole_marked;
+	bool whole_delimited;
+	bool whole_open;
+	bool whole_shut;
 };
 
 // Whom the units are given to, how many have been, and whether that was the last one wanted.
@@ -472,23 +487,28 @@ bool hls_playlist_read(const char *text, size_t length, const char *address, Hls
 
 // Room for so many bytes of an access unit, keeping what it has; false if that is past the most taken or there
 // is no memory.
-static bool unit_fit(HlsDemux *demux, size_t wanted)
+static bool fit(uint8_t **bytes, size_t *held, size_t wanted)
 {
 	if (wanted > UNIT_MAX)
 		return false;
-	if (wanted <= demux->unit_room)
+	if (wanted <= *held)
 		return true;
-	size_t room = demux->unit_room ? demux->unit_room : 64 << 10;
+	size_t room = *held ? *held : 64 << 10;
 	while (room < wanted)
 		room *= 2;
 	if (room > UNIT_MAX)
 		room = UNIT_MAX;
-	uint8_t *const unit = realloc(demux->unit, room);
-	if (!unit)
+	uint8_t *const grown = realloc(*bytes, room);
+	if (!grown)
 		return false;
-	demux->unit = unit;
-	demux->unit_room = room;
+	*bytes = grown;
+	*held = room;
 	return true;
+}
+
+static bool unit_fit(HlsDemux *demux, size_t wanted)
+{
+	return fit(&demux->unit, &demux->unit_room, wanted);
 }
 
 static void give(Giving *giving, const uint8_t *bytes, size_t count, double seconds, bool key)
@@ -562,6 +582,7 @@ static void read_pat(HlsDemux *demux)
 		if (pid != demux->pmt_pid) {
 			demux->pmt_pid = pid;
 			demux->video_pid = -1;
+			demux->whole_open = false;
 			demux->pmt.count = 0;
 			demux->unit_open = false;
 		}
@@ -586,27 +607,31 @@ static void read_pmt(HlsDemux *demux)
 	}
 	if (video != demux->video_pid) {
 		demux->video_pid = video;
+		demux->whole_open = false;
 		demux->unit_open = false;
 	}
 }
 
 // What an access unit in Annex B starts with: whether it starts with a start code at all, and, of the NAL units
-// up to its picture's first slice, whether there is a sequence's parameter set and whether the picture is an IDR.
+// up to its picture's first slice, whether the first is an access unit's delimiter, whether there is a sequence's
+// parameter set and whether the picture is an IDR.
 typedef struct {
 	bool sound;
+	bool delimited;
 	bool sps;
 	bool idr;
 } Look;
 
 static Look look(const uint8_t *bytes, size_t count)
 {
-	Look found = { false, false, false };
+	Look found = { false, false, false, false };
 	size_t at = 0;
 	while (at < count && bytes[at] == 0)
 		at++;
 	if (at < 2 || at >= count || bytes[at] != 1)
 		return found;
 	found.sound = true;
+	found.delimited = at + 1 < count && (bytes[at + 1] & 0x1F) == NAL_AUD;
 	// `at` is on a start code's 1, and the NAL unit's first byte, which says its kind, is the next.
 	while (++at < count) {
 		const uint32_t kind = bytes[at] & 0x1F;
@@ -634,41 +659,78 @@ static int64_t unwrapped(const HlsDemux *demux, int64_t ticks)
 	return ticks + rounds * round;
 }
 
-// Gives the PES packet that has been put together, if it is a whole one that holds an access unit.
+// Gives the access unit that has been put together of PES packets, if there is one.
 static void ts_give(HlsDemux *demux, Giving *giving)
 {
-	const bool whole_unit = demux->unit_open && !demux->unit_bad;
+	const bool held = demux->whole_open;
+	demux->whole_open = false;
+	if (!held || giving->stopped)
+		return;
+	const Look found = look(demux->whole, demux->whole_count);
+	give(giving, demux->whole, demux->whole_count, (double)demux->whole_clock / CLOCK_HZ,
+		found.idr || (demux->whole_marked && found.sps));
+}
+
+// Ends the PES packet that has been put together: the start of an access unit, which ends the one before, or
+// more of the one before. A packet that isn't whole is nobody's, and nothing after it is added to the unit it
+// may have been part of.
+static void ts_packet_end(HlsDemux *demux, Giving *giving)
+{
+	const bool opened = demux->unit_open;
 	const size_t count = demux->unit_count;
 	const uint8_t *const bytes = demux->unit;
 	demux->unit_open = false;
 	demux->unit_count = 0;
-	if (!whole_unit || count < PES_HEADER || bytes[0] != 0 || bytes[1] != 0 || bytes[2] != 1 ||
-		(bytes[6] & 0xC0) != 0x80)
+	if (!opened)
 		return;
+	const bool headed = !demux->unit_bad && count >= PES_HEADER && bytes[0] == 0 && bytes[1] == 0 &&
+		bytes[2] == 1 && (bytes[6] & 0xC0) == 0x80;
 	// A length of 0 is a packet that ends where the next starts; one that says its length and is shorter was
 	// cut off.
-	size_t end = count;
-	const size_t said = be16(bytes + 4);
-	if (said != 0) {
-		if (count - 6 < said)
-			return;
-		end = 6 + said;
-	}
-	const size_t from = PES_HEADER + (size_t)bytes[8];
-	if (from >= end)
+	const size_t said = headed ? be16(bytes + 4) : 0;
+	const size_t end = said != 0 ? 6 + said : count;
+	const size_t from = headed ? PES_HEADER + (size_t)bytes[8] : 0;
+	if (!headed || end > count || from >= end) {
+		demux->whole_shut = true;
 		return;
+	}
 	// The time it is shown at: 33 bits in five bytes, a marker bit after each part.
-	if ((bytes[7] & 0x80) && bytes[8] >= 5) {
+	const bool timed = (bytes[7] & 0x80) && bytes[8] >= 5;
+	if (timed) {
 		const int64_t ticks = (int64_t)(bytes[9] >> 1 & 7) << 30 | (int64_t)bytes[10] << 22 |
 			(int64_t)(bytes[11] >> 1) << 15 | (int64_t)bytes[12] << 7 | (int64_t)(bytes[13] >> 1);
 		demux->clock = unwrapped(demux, ticks);
 		demux->timed = true;
 	}
-	const Look found = look(bytes + from, end - from);
-	if (!found.sound)
+	const uint8_t *const data = bytes + from;
+	const size_t size = end - from;
+	const Look found = look(data, size);
+	// More of the unit before: data that doesn't start as a NAL unit does, or, in a stream whose units start
+	// with a delimiter, a packet of the unit's own time that starts with none.
+	const bool same_time = timed && demux->whole_timed && demux->clock == demux->whole_clock;
+	if (!found.sound || (demux->whole_open && demux->whole_delimited && !found.delimited && same_time)) {
+		if (!demux->whole_open || demux->whole_shut)
+			return;
+		if (!fit(&demux->whole, &demux->whole_room, demux->whole_count + size)) {
+			// Longer than any unit taken: none of it is given.
+			demux->whole_open = false;
+			return;
+		}
+		memcpy(demux->whole + demux->whole_count, data, size);
+		demux->whole_count += size;
 		return;
-	give(giving, bytes + from, end - from, (double)demux->clock / CLOCK_HZ,
-		found.idr || (demux->unit_marked && found.sps));
+	}
+	ts_give(demux, giving);
+	demux->whole_shut = false;
+	if (giving->stopped || !fit(&demux->whole, &demux->whole_room, size))
+		return;
+	memcpy(demux->whole, data, size);
+	demux->whole_count = size;
+	demux->whole_clock = demux->clock;
+	demux->whole_timed = timed;
+	demux->whole_marked = demux->unit_marked;
+	demux->whole_delimited = found.delimited;
+	demux->whole_open = true;
 }
 
 static bool is_ts(const uint8_t *segment, size_t count)
@@ -685,6 +747,9 @@ static int ts_segment(HlsDemux *demux, const uint8_t *segment, size_t count, Giv
 	demux->pmt.count = 0;
 	demux->unit_open = false;
 	demux->unit_count = 0;
+	demux->whole_open = false;
+	demux->whole_count = 0;
+	demux->whole_shut = false;
 	size_t at = 0;
 	bool in_step = true;
 	while (count - at >= TS_PACKET && !giving->stopped) {
@@ -694,6 +759,7 @@ static int ts_segment(HlsDemux *demux, const uint8_t *segment, size_t count, Giv
 			(!in_step && count - at >= 2 * TS_PACKET && packet[TS_PACKET] != TS_SYNC)) {
 			in_step = false;
 			demux->unit_open = false;
+			demux->whole_shut = true;
 			at++;
 			continue;
 		}
@@ -731,7 +797,7 @@ static int ts_segment(HlsDemux *demux, const uint8_t *segment, size_t count, Giv
 		} else if (pid == demux->video_pid) {
 			// A packet that starts a PES packet ends the one before.
 			if (starts) {
-				ts_give(demux, giving);
+				ts_packet_end(demux, giving);
 				demux->unit_open = true;
 				demux->unit_marked = marked;
 				demux->unit_bad = false;
@@ -746,11 +812,13 @@ static int ts_segment(HlsDemux *demux, const uint8_t *segment, size_t count, Giv
 			}
 		}
 	}
-	// The last one ends with the segment.
+	// The last packet ends with the segment, and the last unit with it.
 	if (!giving->stopped)
-		ts_give(demux, giving);
+		ts_packet_end(demux, giving);
+	ts_give(demux, giving);
 	demux->unit_open = false;
 	demux->unit_count = 0;
+	demux->whole_count = 0;
 	return demux->video_pid < 0 ? -1 : giving->given;
 }
 
@@ -1132,6 +1200,7 @@ void hls_demux_close(HlsDemux *demux)
 	if (!demux)
 		return;
 	free(demux->unit);
+	free(demux->whole);
 	free(demux);
 }
 
