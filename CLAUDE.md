@@ -896,8 +896,8 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   and the people drew, 18 vehicles and 23 people in a frame at the most, at the 30 frames a second the
   place had without them; `fleet.frag`, the first shader here to read two DXT1 pictures at once, works.
   The decoder's check passed: a picture of 480 by 270 takes the console's plain C 16 ms, 56 at the most,
-  and 2.9 ms more to make into colours, which is 32 times GitHub's machine. **No stream has played on
-  the console yet:** the five cameras watched in that run were New South Wales's roads', which have
+  and 2.9 ms more to make into colours, which is 32 times GitHub's machine. **No stream played in that
+  run:** the five cameras watched in it were New South Wales's roads', which have
   stills only, and every still was refused, for the app's name (above).
 - **A picture that A held kept A from the car.** That build held a camera's picture in its corner with
   one press of A and filled the frame with the next, and the box lay over the buttons' lines; with a
@@ -909,6 +909,26 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   (NOMADS) is retired, and PacIOOS's copy of the GFS has no cloud cover; UCAR's THREDDS has it, by step
   number only, 3 to 14 s a layer from the Mac. All three layers in one request are over `src/http.c`'s
   16 MB an answer, hence a request each.
+- **Build e2c1699's run played video on the console, and stopped once at its start.** A waterway
+  camera's 1080p stream showed, its key frames only, 186 ms each to decode and 291 at the most, 169
+  pictures of 22 segments in 24 minutes, at 60 frames a second by the end. **Every key frame came out
+  short:** FFmpeg said of each that its data ran out about macroblock row 46 to 48 of 68 (`video:
+  FFmpeg's complaint ...: error while decoding MB 68 48, bytestream -24`), so the bottom third of those
+  pictures is whatever the decoder made up; why isn't known, and nobody has looked.
+- **TLS is used from many threads with no lock, and that is a crash.** The same run was started again
+  by the guard 6 s in: a store to address 0xC in newlib's `_malloc_r`, called from `calloc` in
+  `mbedtls_md_setup`, in `mbedtls_entropy_func`, in a reseed of the random generator inside a handshake
+  (`mac/symbols.sh` on the guard's addresses). `guard.log` has two more of 23 December with return
+  addresses the same distances apart. curl's Mbed TLS backend (`lib/vtls/mbedtls.c` of curl-xenon) has
+  **one random generator for all connections**, with prediction resistance on, so every random number
+  any handshake asks for reseeds it, which frees and makes again a hash context of the one entropy
+  context; and mbedtls-xenon is built without `MBEDTLS_THREADING_C`, so nothing keeps two threads out of
+  it at once. Two handshakes at the same moment free that context twice, and the heap is broken. This is
+  most likely also why four of a run's first six handshakes never finish (above), and it may be the
+  silences. **Not fixed as this is written.** The fix is in this app's own build: Mbed TLS with
+  `MBEDTLS_THREADING_C` and `MBEDTLS_THREADING_PTHREAD` (`deps/CMakeLists.txt`), if xsdk's pthread
+  mutexes do; else a lock of the app's own around every handshake, which `src/http.c` can't take from
+  outside libcurl.
 
 ## Where to look in xsdk
 
