@@ -3211,7 +3211,7 @@ static const char SOUND_CREDIT[] =
 
 // Whose the aircraft's models are, as their licences ask (src/hangar.h has which is whose).
 static const char HANGAR_CREDIT[] =
-	"Aircraft models, changed: amvlab, S. Kurniawan (CC BY 4.0); V. Balak, Zsky (CC BY 3.0); Zuujis, SkyDeck (CC0).";
+	"Aircraft models, changed: amvlab (CC BY 4.0), Sofyan Kurniawan (CC BY 4.0), Zuujis (CC0), SkyDeck (CC0).";
 
 // Whether the lines of where the street's photographs are show, and so are said to be Mapillary's.
 static bool lines_drawn(const App *app)

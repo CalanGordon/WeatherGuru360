@@ -7,8 +7,8 @@
 //
 // The models: an Airbus A320, a Boeing 737, a Boeing 787, an Airbus A350 and an Airbus A380 (amvlab,
 // CC BY 4.0); a Boeing 747-400, a Gulfstream G650, a Cessna 208B Caravan and an F-16 (Zuujis, CC0); an
-// ATR 72-600 (Sofyan Kurniawan, CC BY 4.0); a Beech King Air (SkyDeck, CC0); a light aircraft ("Small
-// Airplane", Vojtech Balak, CC BY 3.0); and a helicopter ("Helicopter", Zsky, CC BY 3.0).
+// ATR 72-600 (Sofyan Kurniawan, CC BY 4.0); and a Beech King Air, a light aircraft, which is a Cessna 172, and
+// a helicopter (SkyDeck, CC0).
 #ifndef APP_HANGAR_H
 #define APP_HANGAR_H
 

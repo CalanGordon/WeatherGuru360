@@ -731,8 +731,8 @@ The template's toolchain release holds neither glslang nor an HTTPS library, and
   is added; made into one file by `tools/fleet.c`, compiled and run there, beside `atlas.bin`. Nothing of
   the models is in the repository.
 - **The aircraft's models**, `hangar.bin`: thirteen binary glTFs, of one commit each of four repositories
-  on GitHub (`HANGAR_AMVLAB_SHA`, `HANGAR_ZUUJIS_SHA`, `HANGAR_VIEWER_SHA`, `HANGAR_SKYDECK_SHA`) and two
-  files of poly.pizza, each held to its SHA-256 (`tools/hangar.sha256`) and kept in the Actions cache;
+  on GitHub (`HANGAR_AMVLAB_SHA`, `HANGAR_ZUUJIS_SHA`, `HANGAR_VIEWER_SHA`, `HANGAR_SKYDECK_SHA`),
+  each held to its SHA-256 (`tools/hangar.sha256`) and kept in the Actions cache;
   made into one file by `tools/hangar.c`, compiled and run there, beside `atlas.bin`. Nothing of the
   models is in the repository.
 - **The car's sounds**, `sounds.bin`: seven recordings of an engine and one of a hit, of one commit of

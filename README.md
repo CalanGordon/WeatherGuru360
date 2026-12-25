@@ -155,7 +155,7 @@ OpenFreeMap's tiles; the borders and the names are Natural Earth's, built into t
 "Car Concept" by Eric Chadwick of Darmstadt Graphics Group, built into the app too, and its sounds CryHam's
 (Stunt Rally 3), qubodup's and looneybits'; the time is asked of
 Open-Meteo; the aircraft are the OpenSky Network's, adsb.lol's and adsb.fi's, and their models amvlab's,
-Zuujis's, Sofyan Kurniawan's, SkyDeck's, Vojtech Balak's and Zsky's; the cameras are their owners',
+Zuujis's, Sofyan Kurniawan's and SkyDeck's; the cameras are their owners',
 each named with its picture; the traffic's vehicles are the Open Source Robotics Foundation's and Open
 Robotics's models and the people Open Robotics's, built into the app; and the video is decoded by FFmpeg
 (`assets/README.md`).

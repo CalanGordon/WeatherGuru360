@@ -47,7 +47,7 @@ env:
   # The aircraft the app has built in, which tools/hangar.c makes of others' models: one commit each of
   # github.com/amvlab/aircraft-models, github.com/zuujis-cc0/free-game-assets-aircraft,
   # github.com/germanengineerchris209/World-Viewer (which carries Sofyan Kurniawan's ATR 72) and
-  # github.com/quincolson-maker/skydeck, and two files of poly.pizza, each file held to its SHA-256.
+  # github.com/quincolson-maker/skydeck, each file held to its SHA-256.
   HANGAR_AMVLAB_SHA: 91d835e8e851b2317fe79af291c9fed6153fd525
   HANGAR_ZUUJIS_SHA: 89c8edd14966e587d7dc1fbec628eabcf2a43092
   HANGAR_VIEWER_SHA: ba6c1a0e46985fe39908eb9d6b6cc9b740068715
@@ -385,8 +385,8 @@ jobs:
         run: |
           # Thirteen models of aircraft, each a binary glTF: five airliners (amvlab, CC BY 4.0), a 747, a
           # business jet, a Caravan and an F-16 (Zuujis, CC0), an ATR 72 (Sofyan Kurniawan, CC BY 4.0), a King
-          # Air (SkyDeck, CC0), a light aircraft (Vojtech Balak, CC BY 3.0) and a helicopter (Zsky, CC BY 3.0),
-          # the last two from poly.pizza, whose files have no version in their address. Each is kept in the
+          # Air, a Cessna 172 and a helicopter (SkyDeck, CC0). poly.pizza, which has better of the last two,
+          # answers this machine with a 403, so nothing is taken from it. Each is kept in the
           # cache from a build to the next and held to its SHA-256 (tools/hangar.sha256), and all are made
           # into the one file the app has built in (tools/hangar.c, src/hangar.h).
           set -euo pipefail
@@ -394,7 +394,6 @@ jobs:
           zuujis="https://raw.githubusercontent.com/zuujis-cc0/free-game-assets-aircraft/$HANGAR_ZUUJIS_SHA/models"
           viewer="https://raw.githubusercontent.com/germanengineerchris209/World-Viewer/$HANGAR_VIEWER_SHA"
           skydeck="https://raw.githubusercontent.com/quincolson-maker/skydeck/$HANGAR_SKYDECK_SHA"
-          pizza="https://static.poly.pizza"
           mkdir -p "$RUNNER_TEMP/hangar-models" "$XSDK_HOME/cache/atlas"
           while read -r name from; do
             file="$RUNNER_TEMP/hangar-models/$name"
@@ -414,8 +413,8 @@ jobs:
           f16.glb $zuujis/f16/F16.glb
           atr72.glb $viewer/assets/models/atr72.glb
           kingair.glb $skydeck/assets/models/kingair.glb
-          light.glb $pizza/077afae1-24b7-4bac-a31d-53d367002a04.glb
-          helicopter.glb $pizza/6f3cef79-867c-4b3c-9d97-346e465e4079.glb
+          light.glb $skydeck/assets/models/c172.glb
+          helicopter.glb $skydeck/assets/models/heli.glb
           LIST
           (cd "$RUNNER_TEMP/hangar-models" && sha256sum -c --quiet "$GITHUB_WORKSPACE/tools/hangar.sha256")
           cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tools/hangar.c src/image.c src/json.c \

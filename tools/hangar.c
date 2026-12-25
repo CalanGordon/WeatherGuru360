@@ -1,8 +1,8 @@
 // Makes hangar.bin, the aircraft the app draws as models (src/hangar.h), of thirteen models as their makers
 // publish them, each a binary glTF: an Airbus A320, a Boeing 737, a Boeing 787, an Airbus A350 and an Airbus
 // A380 (amvlab, CC BY 4.0), each a mesh with a picture; a Boeing 747-400, a Gulfstream G650, a Cessna 208B and
-// an F-16 (Zuujis, CC0), an ATR 72-600 (Sofyan Kurniawan, CC BY 4.0), a Beech King Air (SkyDeck, CC0), a light
-// aircraft (Vojtech Balak, CC BY 3.0) and a helicopter (Zsky, CC BY 3.0), each parts in plain colours. Run by
+// an F-16 (Zuujis, CC0), an ATR 72-600 (Sofyan Kurniawan, CC BY 4.0), and a Beech King Air, a Cessna 172 and a
+// helicopter (SkyDeck, CC0), each parts in plain colours. Run by
 // the build on GitHub's machine, never on the console:
 //
 //     hangar <the folder of the models> <hangar.bin>
@@ -86,8 +86,9 @@ static const Source SOURCES[HANGAR_MODELS] = {
 	[HANGAR_KING_AIR] = { "kingair.glb", 2, 1, 14.2, true, 0.8, 1.4, { "gear", "disc" } },
 	[HANGAR_CARAVAN] = { "caravan.glb", 2, -1, 12.67, true, 0.9, 1.5, { NULL } },
 	[HANGAR_G650] = { "g650.glb", 2, -1, 30.4, true, 0.7, 1.2, { "gear" } },
-	[HANGAR_LIGHT] = { "light.glb", 2, -1, 8.3, false, 0.8, 1.5, { NULL } },
-	[HANGAR_HELICOPTER] = { "helicopter.glb", 2, 1, 12.2, false, 0.1, 1.2, { NULL } },
+	// Its wheels stay down, as a Cessna 172's do, and a helicopter's skids.
+	[HANGAR_LIGHT] = { "light.glb", 2, 1, 8.3, false, 0.8, 1.5, { "disc" } },
+	[HANGAR_HELICOPTER] = { "helicopter.glb", 2, 1, 12.2, false, 0.1, 1.2, { "disc" } },
 	[HANGAR_F16] = { "f16.glb", 2, -1, 15.0, true, 0.5, 0.9, { "gear" } },
 };
 

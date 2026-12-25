@@ -159,10 +159,9 @@ the files without an airline's marks: "3D aircraft models © 2026 amvlab", CC BY
 (https://creativecommons.org/licenses/by/4.0/). A Boeing 747-400, a Gulfstream G650, a Cessna 208B Caravan
 and an F-16 are Zuujis's, from https://github.com/zuujis-cc0/free-game-assets-aircraft, given to the public
 domain (CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/). An ATR 72-600 is by Sofyan Kurniawan,
-CC BY 4.0, as https://github.com/germanengineerchris209/World-Viewer carries it. A Beech King Air is from
-https://github.com/quincolson-maker/skydeck, CC0. A light aircraft is "Small Airplane" by Vojtech Balak and a
-helicopter "Helicopter" by Zsky, both from https://poly.pizza under the Creative Commons Attribution 3.0
-licence (https://creativecommons.org/licenses/by/3.0/). The build fetches them, each at the commit
+CC BY 4.0, as https://github.com/germanengineerchris209/World-Viewer carries it. A Beech King Air, a Cessna 172,
+which every light aircraft is drawn as, and a helicopter are from https://github.com/quincolson-maker/skydeck,
+CC0. The build fetches them, each at the commit
 `.github/workflows/build.yml` names and held to its SHA-256 (`tools/hangar.sha256`), and `tools/hangar.c`
 makes of them the one file the app has built in; none of them is in the repository. They are changed: each is
 turned to the app's axes at its kind's length; wheels and the discs of turning propellers are left out of
