@@ -525,7 +525,8 @@ meshes. Without the token it is as described above, and both ways are kept worki
   of live video of Australia's roads was found, only of stills, so most of Australia's cameras are stills
   that their owners make anew every minute or few. `src/hls.c`, with no xsdk call and no library in it,
   reads the playlists (a stream's variants, then a variant's last few segments) and takes a segment apart,
-  an MPEG transport stream or a fragment of an MP4, into the access units it holds, every length held
+  an MPEG transport stream or a fragment of an MP4, into the access units it holds, a picture that comes
+  in several PES packets put together again, every length held
   against what is left of the file. `src/video.c` is FFmpeg's H.264 decoder behind the few calls the app
   needs (`video_decode`, `video_to_argb`, `video_sum`); `src/video_port.c` gives FFmpeg the `times`
   that xsdk's C library lacks. In `src/cams_loader.c` the picture's thread follows the stream (the page,
@@ -542,8 +543,8 @@ meshes. Without the token it is as described above, and both ways are kept worki
   the build fetches as it runs, if one is up (`check_live`, `VIDEO_LIVE`). **New South Wales's waterway
   cameras** are the only live video of Australia here: 23 of them, 21 up when looked at, each a player
   page of CoastalCOMS's that names a stream of 1920 by 1080, four to eight pictures a second, a key frame
-  every seven or eight, in segments of 10 s or so and 2 to 6 MB. GitHub's machine takes 15.6 ms over one
-  of their pictures and 11.2 with the blocks' edges left unsmoothed (`video_quick`); the console, 32
+  every seven or eight, in segments of 10 s or so and 2 to 6 MB. GitHub's machine takes 16.6 ms over one
+  of their pictures and 10.8 with the blocks' edges left unsmoothed (`video_quick`); the console, 32
   times slower by its own check, would take a third of a second and more, so of a video wider than
   1,280 only the key frames are decoded, from the first picture on, and the screen says "a picture a
   second or so" (`CamsFeed.sparse`). A segment has to arrive whole before its first picture shows.
@@ -916,7 +917,15 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   pictures of 22 segments in 24 minutes, at 60 frames a second by the end. **Every key frame came out
   short:** FFmpeg said of each that its data ran out about macroblock row 46 to 48 of 68 (`video:
   FFmpeg's complaint ...: error while decoding MB 68 48, bytestream -24`), so the bottom third of those
-  pictures is whatever the decoder made up; why isn't known, and nobody has looked.
+  pictures was whatever the decoder made up. **A picture may come in more PES packets than one:** those
+  cameras' sender has 65,490 bytes of a picture to a PES packet, and cuts a longer one into two or more
+  with one time, of which only the first starts as an access unit does; every picture of theirs is longer,
+  66 KB or more and a key frame 90 to 120. `src/hls.c` took each packet for a unit, gave the decoder the
+  first and dropped the rest, so GitHub's machine too decoded every picture cut short, and its test passed,
+  as FFmpeg makes up what is missing and says so only in the log. Now a packet whose data starts as no NAL
+  unit does is more of the unit before (`ts_packet_end`), and the build holds a live segment to FFmpeg
+  complaining of fewer than a tenth of its pictures; of 66 it complained of none. No run has shown it on
+  the console yet: `video: FFmpeg's complaint` in the log is where to look.
 - **TLS is used from many threads with no lock, and that is a crash.** The same run was started again
   by the guard 6 s in: a store to address 0xC in newlib's `_malloc_r`, called from `calloc` in
   `mbedtls_md_setup`, in `mbedtls_entropy_func`, in a reseed of the random generator inside a handshake
