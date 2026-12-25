@@ -139,14 +139,15 @@ const AircraftShown *aircraft_draw_shown(const AircraftDraw *draw)
 	return draw->ready && draw->lists_drawn > 0 ? draw->lists[draw->drawn] : NULL;
 }
 
-void aircraft_draw(AircraftDraw *draw, const Camera *camera, double now, float width, float height, float shown)
+void aircraft_draw(AircraftDraw *draw, const Camera *camera, double now, float width, float height, float shown,
+	float models_within)
 {
 	const AircraftShown *const list = aircraft_draw_shown(draw);
 	if (!list || list->count == 0 || shown <= 0.0f)
 		return;
 	float vertex_constants[AIRCRAFT_VERTEX_CONSTANTS];
 	float pixel_constants[AIRCRAFT_PIXEL_CONSTANTS];
-	aircraft_vertex_constants(camera, (float)(now - list->base), width, height, vertex_constants);
+	aircraft_vertex_constants(camera, (float)(now - list->base), width, height, models_within, vertex_constants);
 	aircraft_pixel_constants(shown, pixel_constants);
 	xsdk_gpu_set_depth_stencil(&draw->depth_off);
 	xsdk_gpu_set_blend(&draw->blend);

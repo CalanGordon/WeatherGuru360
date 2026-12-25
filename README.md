@@ -26,6 +26,14 @@ the car, looking down and a little ahead of it, as in the old top-down driving g
 right stick puts it close behind the car or far behind it instead; from behind
 it comes nearer rather than have a house or a tree between.
 
+**The car is heard.** Its engine is recordings of one at seven steady speeds, played to the speed an
+engine would turn at in a car going so fast, through an automatic gearbox of five gears: it rises as the
+car gathers speed, drops at each change, and falls back when the foot comes off. Over it are the road
+under the tyres and the wind, more of both the faster the car goes; the tyres' squeal when it is turned or
+braked harder than they hold; a scrape along a wall and a thump into one; the starter when a car is
+placed; and the traffic's vehicles as they pass, from the side each is on. It comes from the front
+speakers and, more quietly, the back ones.
+
 While the car is driven a **little map** shows at the bottom left, turned as the camera is, with the car's
 mark at its middle: the roads about the car, wider and lighter the greater they are, the names of a few of
 them written on them, the road the car is on and the part of town beside it, and an N where north is. The
@@ -95,10 +103,23 @@ show for no other hour of the timeline. All three sources are volunteers' receiv
 for use that earns nothing: OpenSky's terms and adsb.fi's say so, and adsb.lol's is under the Open
 Database License.
 
-**Public cameras** are on it too, each a mark where its owner says it stands, **blue** for one that
-gives still pictures and **red** for one with **live video**: Queensland's and New
+**From under 300 km the nearest aircraft are 3D models,** 24 at the most, each the model of its type:
+an Airbus A320, a Boeing 737, 787 and 747, an Airbus A350 and A380, an ATR 72, a King Air, a Cessna
+Caravan, a Gulfstream business jet, a light aircraft, a helicopter and an F-16, each as long as its type
+is (an A321 is the A320 drawn 44.5 m long), turned the way it flies, nose up as it climbs and leaning as
+it says it does in a turn. The type comes from adsb.lol and adsb.fi, which give it for the aircraft
+within 250 nautical miles of the place looked at; one with no type goes by the kind of thing its
+transponder says it is, and failing that by how high and fast it flies, which is a guess. A model is
+never drawn shorter than 22 to 40 pixels, as an airliner ten kilometres off would be four, so from far off
+they are larger than life; come close to one, over an airport, and it is the size it is. The models are
+others' work, named on screen while they show (`assets/README.md`).
+
+**Public cameras** are on it too, 12,800 or so, each a mark where its owner says it stands, **blue** for
+one that gives still pictures and **red** for one with **live video**: Queensland's and New
 South Wales's roads, floods and waterways first, then Hong Kong's, London's, Finland's, British
-Columbia's, Iowa's and California's. Put the **cross** at the screen's middle on a mark and the camera's
+Columbia's, Iowa's and California's, Washington's and Oregon's highways, the U.S. Geological Survey's
+cameras by rivers all over the United States, the City of Surrey's, Iceland's roads, and the cameras on
+NOAA's buoys out at sea. Put the **cross** at the screen's middle on a mark and the camera's
 picture opens at the right, over the buttons' lines, with its name and its owner's; **A** then shows it
 over the whole screen, and **B** goes back. Where a camera's owner
 streams it openly, Iowa's, California's and New South Wales's waterways' along its coast (those at a
@@ -107,7 +128,9 @@ picture is **live video**: the stream is fetched piece by piece and decoded on t
 H.264 decoder, and says "Live video" beside it. Everywhere else, which is most of Australia's, the owner
 publishes a still that is made anew every so often, a quarter of a minute to five, and the app shows
 each new one as
-it comes: no open list of live video of Australia's roads was found, only of stills. A stream that stops,
+it comes: no open list of live video of Australia's roads was found, only of stills, and of the other states'
+cameras none that anybody may read: Victoria's wants a key, Western Australia's list is retired and
+Tasmania's sits behind a check for browsers. A stream that stops,
 or is of a kind the app doesn't take, leaves the camera to its still.
 
 **The screen.** At the top left a card has the app's name, the place looked at, the moment shown and what
@@ -129,8 +152,10 @@ for other hours NOAA's GFS through UCAR Unidata's THREDDS server; the
 forecast is NOAA's GFS, a new run a day, through PacIOOS; the land's heights are Mapzen's Terrain Tiles, kept by
 Amazon; the buildings, the woods and the parks are OpenStreetMap's, through
 OpenFreeMap's tiles; the borders and the names are Natural Earth's, built into the app; the car is Khronos's
-"Car Concept" by Eric Chadwick of Darmstadt Graphics Group, built into the app too; the time is asked of
-Open-Meteo; the aircraft are the OpenSky Network's, adsb.lol's and adsb.fi's; the cameras are their owners',
+"Car Concept" by Eric Chadwick of Darmstadt Graphics Group, built into the app too, and its sounds CryHam's
+(Stunt Rally 3), qubodup's and looneybits'; the time is asked of
+Open-Meteo; the aircraft are the OpenSky Network's, adsb.lol's and adsb.fi's, and their models amvlab's,
+Zuujis's, Sofyan Kurniawan's, SkyDeck's, Vojtech Balak's and Zsky's; the cameras are their owners',
 each named with its picture; the traffic's vehicles are the Open Source Robotics Foundation's and Open
 Robotics's models and the people Open Robotics's, built into the app; and the video is decoded by FFmpeg
 (`assets/README.md`).

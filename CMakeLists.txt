@@ -21,7 +21,9 @@ endif()
 
 # The workflow's "borders and names" step makes atlas.bin of Natural Earth's files (tools/atlas.c, src/atlas.h),
 # its "car" step car.bin of Khronos's sample model (tools/car.c, src/car.h), and its "traffic's vehicles"
-# step fleet.bin of the Open Source Robotics Foundation's models (tools/fleet.c, src/fleet.h), in the same
+# step fleet.bin of the Open Source Robotics Foundation's models (tools/fleet.c, src/fleet.h), its "aircraft"
+# step hangar.bin of thirteen models of aircraft (tools/hangar.c, src/hangar.h) and its "car's sounds" step
+# sounds.bin of recordings (tools/sounds.c, src/sound.h), in the same
 # folder.
 set(APP_ATLAS "" CACHE PATH "The folder of atlas.bin, the borders and the names, and of car.bin, the car")
 if(NOT EXISTS "${APP_ATLAS}/atlas.bin")
@@ -32,6 +34,12 @@ if(NOT EXISTS "${APP_ATLAS}/car.bin")
 endif()
 if(NOT EXISTS "${APP_ATLAS}/fleet.bin")
 	message(FATAL_ERROR "APP_ATLAS (\"${APP_ATLAS}\") must hold fleet.bin, which tools/fleet.c makes")
+endif()
+if(NOT EXISTS "${APP_ATLAS}/hangar.bin")
+	message(FATAL_ERROR "APP_ATLAS (\"${APP_ATLAS}\") must hold hangar.bin, which tools/hangar.c makes")
+endif()
+if(NOT EXISTS "${APP_ATLAS}/sounds.bin")
+	message(FATAL_ERROR "APP_ATLAS (\"${APP_ATLAS}\") must hold sounds.bin, which tools/sounds.c makes")
 endif()
 
 add_executable(app
@@ -64,6 +72,8 @@ add_executable(app
 	src/roads.c
 	src/roads_draw.c
 	src/guard_watch.c
+	src/hangar.c
+	src/hangar_draw.c
 	src/gzip.c
 	src/http.c
 	src/image.c
@@ -75,8 +85,11 @@ add_executable(app
 	src/leaves_draw.c
 	src/minimap.c
 	src/minimap_draw.c
+	src/motor.c
 	src/net.c
 	src/shot.c
+	src/sound.c
+	src/sound_out.c
 	src/stb_impl.c
 	src/street.c
 	src/street_draw.c
@@ -109,7 +122,7 @@ set_source_files_properties(src/stb_impl.c PROPERTIES COMPILE_OPTIONS "-w")
 set_source_files_properties(src/assets.c PROPERTIES
 	COMPILE_OPTIONS "--embed-dir=${APP_DEPS}/share;--embed-dir=${APP_ATLAS}"
 	OBJECT_DEPENDS
-		"${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_day.jpg;${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_night.jpg;${APP_DEPS}/share/cacert.pem;${APP_ATLAS}/atlas.bin;${APP_ATLAS}/car.bin;${APP_ATLAS}/fleet.bin;${CMAKE_CURRENT_SOURCE_DIR}/tests/video/iowa_init.mp4;${CMAKE_CURRENT_SOURCE_DIR}/tests/video/iowa_segment.mp4")
+		"${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_day.jpg;${CMAKE_CURRENT_SOURCE_DIR}/assets/earth_night.jpg;${APP_DEPS}/share/cacert.pem;${APP_ATLAS}/atlas.bin;${APP_ATLAS}/car.bin;${APP_ATLAS}/fleet.bin;${APP_ATLAS}/hangar.bin;${APP_ATLAS}/sounds.bin;${CMAKE_CURRENT_SOURCE_DIR}/tests/video/iowa_init.mp4;${CMAKE_CURRENT_SOURCE_DIR}/tests/video/iowa_segment.mp4")
 
 # GLSL goes through glslang and xost's compiler into app_shaders.h (src/globe.c). The workflow builds glslang, which
 # the toolchain release doesn't hold, and puts it where xsdk looks for it.

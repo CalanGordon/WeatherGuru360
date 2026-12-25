@@ -20,6 +20,8 @@ enum {
 	AIRCRAFT_CALL_MAX = 9,
 	AIRCRAFT_TYPE_MAX = 5,
 	AIRCRAFT_MARK_MAX = 10,
+	// What kind of thing it says it is, a letter and a digit (an ADS-B emitter category: A3, a large aircraft).
+	AIRCRAFT_EMITTER_MAX = 3,
 	// What is kept of one for drawing it: its place on the unit sphere, how far that moves a second, how high
 	// it is in Earth radii, and when it was there, seconds from the list's own start.
 	AIRCRAFT_FIX_FLOATS = 8,
@@ -42,6 +44,7 @@ typedef struct {
 	char call[AIRCRAFT_CALL_MAX];
 	char type[AIRCRAFT_TYPE_MAX];
 	char mark[AIRCRAFT_MARK_MAX];
+	char emitter[AIRCRAFT_EMITTER_MAX];
 	// Whether it is on the ground, where none is drawn, and whether a server of the place looked at said so.
 	bool ground;
 	bool near;
@@ -52,9 +55,42 @@ typedef struct {
 	float altitude_m;
 	float speed_ms;
 	float track;
+	// How far it leans, radians, its right wing down over 0, and how fast it climbs, metres a second: only
+	// a server of the place looked at says.
+	float roll;
+	float climb_ms;
 	// When it was there, seconds since 1970.
 	double seen;
 } Aircraft;
+
+// What an aircraft is, as far as which model is drawn for it goes.
+typedef enum {
+	// An airliner of one aisle with an engine under each wing: an A320, a 737.
+	AIRCRAFT_KIND_NARROW,
+	// One of two aisles and two engines: a 777, a 787, an A330, an A350.
+	AIRCRAFT_KIND_WIDE,
+	// One of four engines: a 747, an A380, an A340.
+	AIRCRAFT_KIND_FOUR,
+	// A jet with its engines at its tail: a CRJ, an ERJ, an MD-80, a 717.
+	AIRCRAFT_KIND_REGIONAL,
+	// Propellers turned by turbines: an ATR, a Dash 8, a King Air.
+	AIRCRAFT_KIND_TURBOPROP,
+	// A business jet: a Citation, a Learjet, a Gulfstream.
+	AIRCRAFT_KIND_BUSINESS,
+	// A light aircraft with a piston engine or two: a Cessna 172, a Piper.
+	AIRCRAFT_KIND_LIGHT,
+	AIRCRAFT_KIND_HELICOPTER,
+	// A fast military jet.
+	AIRCRAFT_KIND_FIGHTER,
+	AIRCRAFT_KINDS,
+} AircraftKind;
+
+// What one is: by its type where that is known (an ICAO designator, "B738"), else by what kind of thing
+// it says it is, else by how high and fast it flies. The whole world's answer has neither of the first
+// two for most, and most of those are airliners.
+AircraftKind aircraft_kind(const Aircraft *one);
+// A kind's name, for the log and the screen.
+const char *aircraft_kind_name(AircraftKind kind);
 
 // Reads OpenSky's answer for the whole world ("states"). How many aircraft it gave, at the most `room`.
 uint32_t aircraft_read_world(const char *text, size_t size_bytes, Aircraft *list, uint32_t room);
@@ -94,8 +130,9 @@ void aircraft_vertices(const float fix[AIRCRAFT_FIX_FLOATS], float vertices[4 * 
 // The indices of `count` pictures, six each.
 void aircraft_indices(uint16_t *indices, uint32_t count);
 
-// What plane.vert and plane.frag take for a view, `seconds` after the list's start.
-void aircraft_vertex_constants(const Camera *camera, float seconds, float width, float height,
+// What plane.vert and plane.frag take for a view, `seconds` after the list's start. One nearer the camera than
+// `models_within`, in Earth radii, isn't drawn, as a model of it is (src/hangar.h): 0 draws them all.
+void aircraft_vertex_constants(const Camera *camera, float seconds, float width, float height, float models_within,
 	float constants[AIRCRAFT_VERTEX_CONSTANTS]);
 void aircraft_pixel_constants(float shown, float constants[AIRCRAFT_PIXEL_CONSTANTS]);
 // Half the side of an aircraft's picture in a view from a height, pixels, for one that is far off: a view of the

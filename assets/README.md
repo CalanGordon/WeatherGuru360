@@ -77,8 +77,16 @@ While it runs, the app fetches:
   Government Licence v2.0 as Transport for London applies it; Finland's road weather cameras, Fintraffic /
   digitraffic.fi, CC BY 4.0; British Columbia's highway cameras (DriveBC), which contain information
   licensed under the Open Government Licence - British Columbia; Iowa's, the Iowa Department of
-  Transportation, in the public domain (CC0); and California's, Caltrans, the State's own and free to use.
-  The pictures are as the cameras took them, only made smaller to fit. Nothing of them is kept on disk.
+  Transportation, in the public domain (CC0); California's, Caltrans, the State's own and free to use;
+  Washington's highways' ("Camera image provided by WSDOT", which lets others show its public cameras'
+  pictures for information, as they are and with those words); Oregon's, TripCheck ("Camera courtesy of
+  ODOT"); the U.S. Geological Survey's cameras by its rivers (https://api.waterdata.usgs.gov/nims, "Credit:
+  U.S. Geological Survey", in the public domain); the City of Surrey's in British Columbia, which contain
+  information licensed under the Open Government Licence - Surrey; Iceland's road cameras, the Icelandic
+  Road and Coastal Administration (IRCA), its web cameras as its data service has them the moment each is
+  shown, CC BY 4.0; and the buoys' at sea, the BuoyCAMs of NOAA's National Data Buoy Center, in the public
+  domain. The pictures are as the cameras took them, only made smaller to fit, and of a buoy's six views
+  side by side the first. Nothing of them is kept on disk.
 - the forecast, from PacIOOS's ERDDAP server (https://pae-paha.pacioos.hawaii.edu/erddap), its dataset `ncep_global`:
   NOAA/NCEP's Global Forecast System (GFS) model, the air's temperature and relative humidity at 2 m and the rate of
   precipitation, every three hours from now to 48 hours on, on a grid a degree apart. Data provided by PacIOOS
@@ -144,6 +152,40 @@ and its picture, held to their SHA-256 likewise, and `tools/fleet.c` makes its w
 poses the app shows one after another; where its picture is a shirt, shorts or hair the colour is taken out,
 so that each walker can be given their own, and the rest, which is mostly skin, is darkened for some. The app
 names Open Robotics on screen with the vehicles' makers.
+
+The aircraft near the camera are drawn as models, thirteen of them, each somebody else's. An Airbus A320, a
+Boeing 737, a Boeing 787, an Airbus A350 and an Airbus A380 are from https://github.com/amvlab/aircraft-models,
+the files without an airline's marks: "3D aircraft models © 2026 amvlab", CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). A Boeing 747-400, a Gulfstream G650, a Cessna 208B Caravan
+and an F-16 are Zuujis's, from https://github.com/zuujis-cc0/free-game-assets-aircraft, given to the public
+domain (CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/). An ATR 72-600 is by Sofyan Kurniawan,
+CC BY 4.0, as https://github.com/germanengineerchris209/World-Viewer carries it. A Beech King Air is from
+https://github.com/quincolson-maker/skydeck, CC0. A light aircraft is "Small Airplane" by Vojtech Balak and a
+helicopter "Helicopter" by Zsky, both from https://poly.pizza under the Creative Commons Attribution 3.0
+licence (https://creativecommons.org/licenses/by/3.0/). The build fetches them, each at the commit
+`.github/workflows/build.yml` names and held to its SHA-256 (`tools/hangar.sha256`), and `tools/hangar.c`
+makes of them the one file the app has built in; none of them is in the repository. They are changed: each is
+turned to the app's axes at its kind's length; wheels and the discs of turning propellers are left out of
+some; a model's picture is made no larger than 512 pixels a side and packed for the GPU, and one that has
+only colours is given a picture of them; and the app lights them with a shader of its own. Which model an
+aircraft is drawn as goes by the type its transponder gives, and where that gives none by the kind of thing
+it says it is or by how high and fast it flies, so a model is the app's guess at an aircraft and no picture
+of the one that is there. The app names the makers and the licences on screen while models may show.
+
+The car's sounds are others' recordings. Its engine at seven steady speeds and the thump of a hit are from
+Stunt Rally 3 (https://github.com/stuntrally/stuntrally3, at the commit `build.yml` names): "Engine sounds by
+CryHam (Stunt Rally 3), CC BY 4.0", made with an engine simulator and not recorded from a car, and "Crash
+sounds by CryHam (Stunt Rally 3) from Halleck (freesound.org), CC BY 4.0". The tyres' slide is "Car tire
+squeal skid loop" by qubodup, CC BY 3.0, from https://opengameart.org, itself cut from a recording that
+audible-edge gave to the public domain; the engine being started is looneybits's, from the same site, CC0.
+The build fetches them, each held to its SHA-256 (`tools/sounds.sha256`), and `tools/sounds.c` makes of them
+the one file the app has built in; none of them is in the repository. They are changed: each is one channel
+at the rate it came in or half of it; of each engine's recording two and a half seconds are kept, cut at a
+whole number of the engine's turns and faded into their own start so that they go round with no step; the
+slide is made to go round likewise; the thump's high part is taken off; and the app plays each engine's
+faster or slower to the speed the car's engine turns at, two at a time. The road, the wind, a scrape and the
+traffic that passes are noise the app makes itself. The app names their makers and the licences on screen
+while a car is driven.
 
 A camera's live video is decoded by FFmpeg (https://ffmpeg.org; https://github.com/FFmpeg/FFmpeg at the tag
 and commit `.github/workflows/build.yml` names), of which the build takes the H.264 decoder alone, libavcodec

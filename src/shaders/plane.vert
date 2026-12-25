@@ -20,6 +20,7 @@ layout(push_constant) uniform Push {
 	// aircraft is, at a distance of one Earth radius.
 	vec4 screen;
 	// x: how far the picture reaches past the aircraft's own shape.
+	// y: one nearer the camera than this, in Earth radii, isn't drawn: a model of it is (src/hangar.h).
 	vec4 look;
 } pc;
 
@@ -47,7 +48,7 @@ void main()
 	float toward = -dot(pc.eye.xyz, from_eye) / max(away * away, 0.00000000000001);
 	vec3 nearest = pc.eye.xyz + from_eye * clamp(toward, 0.0, 1.0);
 	float clear = max(dot(nearest, nearest) - 1.0, -toward);
-	float shown = step(0.000000001, a.w) * step(0.0, clear) * step(age, pc.eye_rest.w);
+	float shown = step(0.000000001, a.w) * step(0.0, clear) * step(age, pc.eye_rest.w) * step(pc.look.y, away);
 	// Its depth is of no use, as nothing is tested against it: half the way in keeps it from being cut off.
 	vec4 here = vec4(a.x + corner.x / pc.screen.x * a.w, a.y + corner.y / pc.screen.y * a.w, a.w * 0.5, a.w);
 	float hidden = 1.0 - shown;

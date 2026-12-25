@@ -29,7 +29,8 @@ enum {
 	PICTURE_RETRY_S = 8,
 	PICTURE_FAILED_RETRY_S = 45,
 	FAILURES_LOGGED = 12,
-	LISTS_ALL = CAMS_SOURCES - 1 + 12,
+	// California has twelve lists and Washington two; the others one each.
+	LISTS_ALL = CAMS_SOURCES - 2 + 12 + 2,
 	PLAYLIST_TIMEOUT_S = 12,
 	SEGMENT_TIMEOUT_S = 30,
 	// Segments fetched and not yet shown: so many pieces at the most, and so many bytes of them.
@@ -264,6 +265,14 @@ static bool fetch_still(CURL *curl, int32_t index)
 	const bool is_picture = fetched && cams_is_picture(answer.bytes, answer.size_bytes);
 	Image image = { 0 };
 	bool had = is_picture && image_decode(&image, answer.bytes, answer.size_bytes, "a camera's picture");
+	// Several views side by side, as a buoy's are: the first is kept, each row's start moved up to the last's end.
+	const uint32_t view = had ? cams_view_width(image.width, image.height) : 0;
+	if (had && view > 0 && view < image.width) {
+		for (uint32_t row = 1; row < image.height; row++)
+			memmove(image.argb + (size_t)row * view, image.argb + (size_t)row * image.width,
+				(size_t)view * sizeof image.argb[0]);
+		image.width = view;
+	}
 	for (uint32_t halvings = had ? cams_halvings(image.width, image.height) : 0; had && halvings > 0; halvings--) {
 		Image half = { 0 };
 		had = image_halve(&half, &image);

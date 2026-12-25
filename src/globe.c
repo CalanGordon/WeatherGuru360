@@ -610,6 +610,7 @@ bool globe_create(Globe *globe, bool with_earth, bool with_street)
 	leaves_draw_create(&globe->fallen);
 	// Before Google's blocks are taken, which take what memory is left over (earth_draw.c).
 	aircraft_draw_create(&globe->aircraft);
+	hangar_draw_create(&globe->hangar);
 	cams_draw_create(&globe->cams);
 	if (with_street) {
 		street_draw_create(&globe->street);
@@ -1013,6 +1014,18 @@ static void draw_air(const Globe *globe, const Camera *camera, Vec3 sun, const G
 		ATMO_FRAG_SAMPLER_0_0, clouds ? &globe->clouds_frame : &globe->night, &globe->frame_sampler);
 	xsdk_gpu_set_vertices(0, xsdk_gpu_address(globe->quad_vertices), QUAD_VERTICES_BYTES);
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTICES);
+}
+
+// The aircraft: those nearest the camera as models, each in place of its picture, and the pictures of the
+// rest. The models take the frame's depth where they are, so nothing after them is hidden by the ground.
+static void draw_aircraft(Globe *globe, const Camera *camera, Vec3 sun, const GlobeFrame *frame)
+{
+	const AircraftShown *const sky = aircraft_draw_shown(&globe->aircraft);
+	const float models_within =
+		hangar_draw_choose(&globe->hangar, sky, camera, frame->aircraft_now, frame->height, frame->aircraft);
+	aircraft_draw(&globe->aircraft, camera, frame->aircraft_now, frame->width, frame->height, frame->aircraft,
+		models_within);
+	hangar_draw(&globe->hangar, sky, camera, sun, frame->width, frame->height, frame->aircraft);
 }
 
 // The frame's corners a little darker than its middle, as a lens leaves them (vignette.frag).
@@ -1632,8 +1645,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 		draw_roads(globe, camera, frame);
 		draw_borders(globe, camera, frame);
 		cams_draw_marks(&globe->cams, camera, frame->width, frame->height, frame->cams);
-		aircraft_draw(&globe->aircraft, camera, frame->aircraft_now, frame->width, frame->height,
-			frame->aircraft);
+		draw_aircraft(globe, camera, sun, frame);
 		draw_logos(globe, frame);
 		pass_done(globe, frame, GLOBE_PASS_LINES);
 		draw_panels(globe, frame);
@@ -1668,8 +1680,7 @@ void globe_draw(Globe *globe, const Camera *camera, const GlobeFrame *frame)
 	if (!frame->plain) {
 		draw_borders(globe, camera, frame);
 		cams_draw_marks(&globe->cams, camera, frame->width, frame->height, frame->cams);
-		aircraft_draw(&globe->aircraft, camera, frame->aircraft_now, frame->width, frame->height,
-			frame->aircraft);
+		draw_aircraft(globe, camera, sun, frame);
 	}
 	draw_panels(globe, frame);
 	draw_feed(globe, frame);
@@ -1871,6 +1882,7 @@ void globe_destroy(Globe *globe)
 	minimap_draw_destroy(&globe->minimap);
 	leaves_draw_destroy(&globe->fallen);
 	aircraft_draw_destroy(&globe->aircraft);
+	hangar_draw_destroy(&globe->hangar);
 	cams_draw_destroy(&globe->cams);
 	street_draw_destroy(&globe->street);
 	if (globe->with_earth)

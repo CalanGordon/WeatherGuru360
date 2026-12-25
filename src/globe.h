@@ -12,6 +12,7 @@
 #include "camera.h"
 #include "car_draw.h"
 #include "aircraft_draw.h"
+#include "hangar_draw.h"
 #include "cams_draw.h"
 #include "roads_draw.h"
 #include "street_draw.h"
@@ -201,6 +202,8 @@ typedef struct {
 	MinimapDraw minimap;
 	// The aircraft in the air now (aircraft_draw.h).
 	AircraftDraw aircraft;
+	// Those of them near the camera, as models (hangar_draw.h).
+	HangarDraw hangar;
 	// The cameras' marks and the picture of the one watched (cams_draw.h).
 	CamsDraw cams;
 	// The leaves that lie on the road about the car (leaves_draw.h).

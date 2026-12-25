@@ -40,6 +40,7 @@ extern "C" {
 #include "../src/clouds.h"
 #include "../src/earth.h"
 #include "../src/fleet.h"
+#include "../src/hangar.h"
 #include "../src/gzip.h"
 #include "../src/image.h"
 #include "../src/roads.h"
@@ -1105,7 +1106,7 @@ static AircraftDrawn draw_aircraft(const AircraftShown &shown, const Camera &cam
 	AircraftDrawn drawn;
 	float vertex_constants[AIRCRAFT_VERTEX_CONSTANTS];
 	float pixel_constants[AIRCRAFT_PIXEL_CONSTANTS];
-	aircraft_vertex_constants(&camera, seconds, (float)WIDTH, (float)HEIGHT, vertex_constants);
+	aircraft_vertex_constants(&camera, seconds, (float)WIDTH, (float)HEIGHT, 0.0f, vertex_constants);
 	aircraft_pixel_constants(1.0f, pixel_constants);
 	static_assert(sizeof glsl::plane_vert::pc == sizeof vertex_constants, "plane.vert takes a mat4 and four vec4");
 	static_assert(sizeof glsl::plane_frag::pc == sizeof pixel_constants, "plane.frag takes two vec4");
@@ -2755,6 +2756,332 @@ static FleetDrawn draw_fleet_frame(const Fleet &fleet, const std::vector<std::ve
 	return drawn;
 }
 
+// The aircraft as models (src/hangar.h), drawn as the console draws them (src/hangar_draw.c): the furthest
+// first, each a sheet that puts the depth behind it at the far end of its slice and then its triangles through
+// fleet.vert and fleet.frag, with the constants src/hangar.c makes.
+static std::vector<Level> hangar_levels(const Hangar &hangar, uint32_t index)
+{
+	const HangarPicture &picture = hangar.pictures[index];
+	std::vector<Level> levels(picture.levels);
+	uint32_t word = picture.first_word;
+	for (uint32_t l = 0; l < picture.levels; l++) {
+		Level &level = levels[l];
+		level.width = picture.width >> l;
+		level.height = picture.height >> l;
+		level.texels.resize((size_t)level.width * level.height * 4);
+		for (uint32_t block_y = 0; block_y < level.height / 4; block_y++) {
+			for (uint32_t block_x = 0; block_x < level.width / 4; block_x++) {
+				uint16_t block[4];
+				for (int k = 0; k < 4; k++)
+					block[k] = (uint16_t)hangar_picture_word(&hangar, word++);
+				for (uint32_t y = 0; y < 4; y++) {
+					for (uint32_t x = 0; x < 4; x++) {
+						const uint32_t rgb = image_dxt1_pixel(block, x, y);
+						uint8_t *const to =
+							&level.texels[(((size_t)block_y * 4 + y) * level.width + block_x * 4 + x) * 4];
+						to[0] = (uint8_t)(rgb >> 16);
+						to[1] = (uint8_t)(rgb >> 8);
+						to[2] = (uint8_t)rgb;
+						to[3] = 255;
+					}
+				}
+			}
+		}
+	}
+	return levels;
+}
+
+// One of a frame: which model, how it stands, and where it is from the Earth's centre, for its light.
+struct HangarPlaced {
+	HangarKind model;
+	HangarStand stand;
+	float place[3];
+};
+
+// What came of drawing them: how far, in pixels, the worst of their vertices in the frame is from where its
+// aircraft's place and axes have it, worked out another way; how many vertices were in the frame; the fewest
+// pixels any one of them covers; and how light the pixels they cover are on average.
+struct HangarDrawn {
+	double worst_pixels = 0.0;
+	uint32_t in_frame = 0;
+	uint32_t fewest_pixels = 0;
+	uint32_t pixels = 0;
+	double light = 0.0;
+};
+
+static HangarDrawn draw_hangar(const Hangar &hangar, const std::vector<std::vector<Level>> &pictures,
+	const std::vector<HangarPlaced> &placed, const Camera &camera, Vec3 sun, std::vector<vec3> &colour,
+	std::vector<float> &depth)
+{
+	HangarDrawn drawn;
+	const float to_sun[3] = { sun.x, sun.y, sun.z };
+	std::vector<uint8_t> covered(colour.size(), 0);
+	for (size_t k = 0; k < placed.size(); k++) {
+		const HangarPlaced &one = placed[k];
+		const HangarModel &model = hangar.models[one.model];
+		float nearest = 0.0f;
+		float furthest = 1.0f;
+		hangar_slice((uint32_t)k, (uint32_t)placed.size(), &nearest, &furthest);
+		float matrix[HANGAR_MATRIX_FLOATS];
+		float constants[HANGAR_VERTEX_CONSTANTS];
+		float sheet[HANGAR_VERTEX_CONSTANTS];
+		hangar_constants(&model, &one.stand, &camera, (float)WIDTH / (float)HEIGHT, nearest, furthest, matrix, constants);
+		hangar_cover(&model, &one.stand, &camera, sheet);
+		static_assert(sizeof glsl::fleet_vert::pc == sizeof matrix + sizeof constants, "fleet.vert's constants");
+		memcpy(&glsl::fleet_vert::pc, matrix, sizeof matrix);
+
+		// The sheet: four corners at 1 and -1 across and up, square to the way the camera looks, so one depth
+		// over a box of the frame. Nothing is tested and no colour is drawn.
+		memcpy((char *)&glsl::fleet_vert::pc + sizeof matrix, sheet, sizeof sheet);
+		float box[4] = { 1e9f, 1e9f, -1e9f, -1e9f };
+		float sheet_depth = 0.0f;
+		for (uint32_t corner = 0; corner < 4; corner++) {
+			const uint32_t across = corner & 1 ? 32767u : (uint32_t)(uint16_t)-32767;
+			const uint32_t upward = corner & 2 ? 32767u : (uint32_t)(uint16_t)-32767;
+			const uint32_t words[FLEET_VERTEX_WORDS] = { across | upward << 16, 0, 0, 0, 127u << 8 };
+			const FleetCorner at = fleet_corner(words);
+			const float x = (at.clip.x / at.clip.w * 0.5f + 0.5f) * (float)WIDTH;
+			const float y = (0.5f - at.clip.y / at.clip.w * 0.5f) * (float)HEIGHT;
+			box[0] = std::fmin(box[0], x);
+			box[1] = std::fmin(box[1], y);
+			box[2] = std::fmax(box[2], x);
+			box[3] = std::fmax(box[3], y);
+			sheet_depth = std::fmax(sheet_depth, at.clip.z / at.clip.w);
+		}
+		const uint32_t x_from = (uint32_t)glsl::clamp(std::floor(box[0]), 0.0f, (float)WIDTH);
+		const uint32_t x_to = (uint32_t)glsl::clamp(std::ceil(box[2]), 0.0f, (float)WIDTH);
+		const uint32_t y_from = (uint32_t)glsl::clamp(std::floor(box[1]), 0.0f, (float)HEIGHT);
+		const uint32_t y_to = (uint32_t)glsl::clamp(std::ceil(box[3]), 0.0f, (float)HEIGHT);
+		for (uint32_t row = y_from; row < y_to; row++)
+			for (uint32_t column = x_from; column < x_to; column++)
+				depth[(size_t)row * WIDTH + column] = sheet_depth;
+
+		// The model.
+		memcpy((char *)&glsl::fleet_vert::pc + sizeof matrix, constants, sizeof constants);
+		float light[FLEET_PIXEL_CONSTANTS];
+		hangar_pixel_constants(one.place, to_sun, 1.0f, light);
+		std::vector<FleetCorner> corners(model.vertex_count);
+		for (uint32_t i = 0; i < model.vertex_count; i++) {
+			uint32_t words[HANGAR_VERTEX_WORDS];
+			for (uint32_t word = 0; word < HANGAR_VERTEX_WORDS; word++)
+				words[word] = hangar_word(&hangar, model.first_vertex + i, word);
+			corners[i] = fleet_corner(words);
+			float place_m[3];
+			float normal[3];
+			hangar_vertex_place(&model, words, place_m, normal);
+			double from_eye[3];
+			for (int axis = 0; axis < 3; axis++)
+				from_eye[axis] = (double)one.stand.from_eye[axis] + ((double)one.stand.left[axis] * (double)place_m[0] +
+					(double)one.stand.up[axis] * (double)place_m[1] + (double)one.stand.nose[axis] * (double)place_m[2]) *
+					(double)one.stand.scale / EARTH_RADIUS_M;
+			double x = 0.0;
+			double y = 0.0;
+			const vec4 clip = corners[i].clip;
+			if (!frame_place(camera, from_eye, &x, &y) || clip.w <= 0.0f || x < 0.0 || x >= (double)WIDTH || y < 0.0 ||
+				y >= (double)HEIGHT)
+				continue;
+			drawn.in_frame++;
+			const double shader_x = ((double)(clip.x / clip.w) * 0.5 + 0.5) * (double)WIDTH;
+			const double shader_y = (0.5 - (double)(clip.y / clip.w) * 0.5) * (double)HEIGHT;
+			drawn.worst_pixels = std::max(drawn.worst_pixels, std::hypot(shader_x - x, shader_y - y));
+		}
+		std::vector<uint32_t> indices(model.index_count);
+		for (uint32_t i = 0; i < model.index_count; i++)
+			indices[i] = hangar_index(&hangar, model.first_index + i);
+		// Which level of its picture: a picture is laid about a model twice its length or so.
+		const double pixel_m = (double)one.stand.away * EARTH_RADIUS_M * 2.0 * (double)camera.tan_half_fov_y /
+			(double)HEIGHT / (double)one.stand.scale;
+		const std::vector<Level> &picture = pictures[model.picture];
+		const double texel_m = (double)model.length_m * 2.0 / (double)picture[0].width;
+		const float level = glsl::clamp((float)std::log2(pixel_m / texel_m), 0.0f, (float)(picture.size() - 1));
+		fill_fleet_triangles(corners, indices, light, picture, pictures[model.marks], level, true, (uint8_t)(k + 1),
+			colour, depth, covered);
+	}
+	std::vector<uint32_t> each(placed.size() + 1, 0);
+	for (size_t at = 0; at < covered.size(); at++) {
+		if (covered[at] == 0)
+			continue;
+		each[covered[at]]++;
+		drawn.pixels++;
+		drawn.light += (double)(colour[at].r * 0.3f + colour[at].g * 0.59f + colour[at].b * 0.11f);
+	}
+	drawn.fewest_pixels = placed.empty() ? 0 : 0xFFFFFFFFu;
+	for (size_t k = 0; k < placed.size(); k++)
+		drawn.fewest_pixels = std::min(drawn.fewest_pixels, each[k + 1]);
+	drawn.light = drawn.pixels > 0 ? drawn.light / (double)drawn.pixels : 0.0;
+	return drawn;
+}
+
+struct HangarView {
+	const char *name;
+	// Which of the frames' three kinds: the models each drawn a length of the frame's own choosing, in rows;
+	// one alone; or a sky of made-up aircraft as the app chooses and sizes them.
+	int kind;
+	// For the rows: the first model and how many, and how many to a row. For one alone: which.
+	uint32_t first;
+	uint32_t count;
+	uint32_t across;
+	// How long each is drawn, metres, where the frame chooses; from how many metres the camera looks, how far
+	// from straight down, and which way along the ground, degrees clockwise from north.
+	float drawn_m;
+	float metres;
+	float tilt;
+	float about;
+	// Which way the aircraft go, degrees clockwise from the way the camera looks.
+	float turned;
+	float hours;
+	bool by_day;
+};
+
+// A frame of the aircraft's models over the sea, under an empty sky, both the colours fleet.frag has them
+// mirror.
+static HangarDrawn draw_hangar_frame(const Hangar &hangar, const std::vector<std::vector<Level>> &pictures,
+	const HangarView &view, const char *path, uint32_t *wanted)
+{
+	const double pi = 3.14159265358979323846;
+	const double lat = 20.0 * pi / 180.0;
+	const double lon = -30.0 * pi / 180.0;
+	Camera camera = {};
+	camera.lat = lat;
+	camera.lon = lon;
+	camera.heading = view.about * APP_DEGREES;
+	camera.tilt = view.tilt * APP_DEGREES;
+	camera.altitude = (float)((double)view.metres / EARTH_RADIUS_M);
+	camera_update(&camera, (float)WIDTH / (float)HEIGHT);
+	const time_t utc = (time_t)(1797940800.0 + (double)view.hours * 3600.0);
+	const Vec3 sun = sun_direction(utc);
+	const float to_sun[3] = { sun.x, sun.y, sun.z };
+	const float seconds = 20.0f;
+
+	// The aircraft: each a made-up one of a type its model is drawn for, about the place looked at.
+	static const char *const types[HANGAR_MODELS] = { "A320", "B738", "B788", "A359", "A388", "B744", "AT76", "B350",
+		"C208", "GLF6", "C172", "EC35", "F16" };
+	static AircraftShown shown;
+	memset(&shown, 0, sizeof shown);
+	shown.base = 1800000000.0;
+	std::vector<HangarPlaced> placed;
+	const auto add = [&](uint32_t which, double east_m, double north_m, float altitude_m, float track, float roll,
+		float climb_ms) {
+		Aircraft *const one = &shown.list[shown.count];
+		*one = Aircraft{};
+		one->id = 0x500000u + shown.count;
+		snprintf(one->type, sizeof one->type, "%s", types[which % HANGAR_MODELS]);
+		one->lat = (float)(lat + north_m / EARTH_RADIUS_M);
+		one->lon = (float)(lon + east_m / (EARTH_RADIUS_M * cos(lat)));
+		one->altitude_m = altitude_m;
+		one->speed_ms = 120.0f;
+		one->track = track * APP_DEGREES;
+		one->roll = roll * APP_DEGREES;
+		one->climb_ms = climb_ms;
+		one->seen = shown.base + (double)seconds;
+		one->near = true;
+		aircraft_fix(one, false, shown.base, shown.fix[shown.count]);
+		shown.count++;
+	};
+	if (view.kind == 2) {
+		// A sky as the app has it: every model's type, at the heights and ways of aircraft about an airport, in
+		// rows across the view so that every one is in the frame.
+		for (uint32_t i = 0; i < HANGAR_MODELS; i++) {
+			const double across_m = ((double)(i % 5) - 2.0) * 1100.0 + ((double)(i / 5) - 1.0) * 260.0;
+			const double along_m = (1.0 - (double)(i / 5)) * 900.0 + ((double)(i % 5) - 2.0) * 90.0;
+			add(i, across_m, along_m, 250.0f + 65.0f * (float)i, 37.0f * (float)i,
+				i % 4 == 1 ? 22.0f : i % 4 == 3 ? -18.0f : 0.0f, i % 3 == 0 ? 8.0f : i % 3 == 1 ? -5.0f : 0.0f);
+		}
+		static HangarChosen chosen[HANGAR_SHOWN_MAX];
+		float within = 0.0f;
+		const uint32_t count = hangar_choose(&hangar, &shown, &camera, seconds, (float)HEIGHT, chosen, &within);
+		for (uint32_t k = 0; k < count; k++) {
+			HangarPlaced one;
+			one.model = chosen[k].model;
+			one.stand = chosen[k].stand;
+			aircraft_place(shown.fix[chosen[k].index], seconds, one.place);
+			placed.push_back(one);
+		}
+		*wanted = 0;
+		// Those of the sky whose middles are in the frame, by sums of this file's own.
+		for (uint32_t i = 0; i < shown.count; i++) {
+			float at[3];
+			aircraft_place(shown.fix[i], seconds, at);
+			const double from_eye[3] = { (double)at[0] - camera.eye_exact[0], (double)at[1] - camera.eye_exact[1],
+				(double)at[2] - camera.eye_exact[2] };
+			double x = 0.0;
+			double y = 0.0;
+			*wanted += frame_place(camera, from_eye, &x, &y) && x >= 0.0 && x < (double)WIDTH && y >= 0.0 &&
+				y < (double)HEIGHT;
+		}
+	} else {
+		const uint32_t rows = (view.count + view.across - 1) / view.across;
+		for (uint32_t i = 0; i < view.count; i++) {
+			const uint32_t which = view.first + i;
+			const double column = (double)(i % view.across) - ((double)view.across - 1.0) * 0.5;
+			const double row = ((double)rows - 1.0) * 0.5 - (double)(i / view.across);
+			const double apart = (double)view.drawn_m * 1.45;
+			// The view's own axes along the ground, so the rows lie across the frame whichever way it looks.
+			const double about = (double)view.about * pi / 180.0;
+			const double east_m = (column * cos(about) + row * 1.25 * sin(about)) * apart;
+			const double north_m = (-column * sin(about) + row * 1.25 * cos(about)) * apart;
+			add(which, east_m, north_m, 0.0f, view.about + view.turned,
+				view.kind == 1 ? -14.0f : i % 5 == 2 ? 16.0f : 0.0f, 0.0f);
+		}
+		for (uint32_t i = 0; i < shown.count; i++) {
+			HangarPlaced one;
+			float length_m = 0.0f;
+			one.model = hangar_model_for(&shown.list[i], &length_m);
+			const HangarModel &model = hangar.models[one.model];
+			hangar_stand(&model, &shown.list[i], shown.fix[i], seconds, &camera, length_m, (float)HEIGHT, &one.stand);
+			if (view.drawn_m > 0.0f)
+				one.stand.scale = view.drawn_m / model.length_m;
+			aircraft_place(shown.fix[i], seconds, one.place);
+			placed.push_back(one);
+		}
+		// The furthest first, as the console has them.
+		std::sort(placed.begin(), placed.end(), [](const HangarPlaced &a, const HangarPlaced &b) {
+			return a.stand.away > b.stand.away; });
+		*wanted = view.count;
+	}
+
+	float light[FLEET_PIXEL_CONSTANTS];
+	const float middle[3] = { (float)(cos(lat) * sin(lon)), (float)sin(lat), (float)(cos(lat) * cos(lon)) };
+	hangar_pixel_constants(middle, to_sun, 1.0f, light);
+	std::vector<vec3> colour((size_t)WIDTH * HEIGHT);
+	std::vector<float> depth((size_t)WIDTH * HEIGHT, 2.0f);
+	const vec3 up = vec3(middle[0], middle[1], middle[2]);
+	const vec3 high = vec3(light[8], light[9], light[10]);
+	const vec3 low = vec3(light[12], light[13], light[14]);
+	// The sea, as dark a blue as the hour's sky leaves it.
+	const vec3 sea = vec3(light[8] * 0.22f + 0.01f, light[9] * 0.30f + 0.015f, light[10] * 0.42f + 0.03f);
+	for (uint32_t y = 0; y < HEIGHT; y++) {
+		for (uint32_t x = 0; x < WIDTH; x++) {
+			const float cx = ((float)x + 0.5f) / (float)WIDTH * 2.0f - 1.0f;
+			const float cy = 1.0f - ((float)y + 0.5f) / (float)HEIGHT * 2.0f;
+			const vec3 ray = glsl::normalize(to_glsl(camera.forward) +
+				to_glsl(camera.right) * (camera.tan_half_fov_x * cx) + to_glsl(camera.up) * (camera.tan_half_fov_y * cy));
+			const float lift = glsl::dot(ray, up);
+			colour[(size_t)y * WIDTH + x] = lift < 0.0f ? sea : glsl::mix(low, high, glsl::clamp(lift, 0.0f, 1.0f));
+		}
+	}
+	const HangarDrawn drawn = draw_hangar(hangar, pictures, placed, camera, sun, colour, depth);
+
+	std::vector<uint8_t> frame((size_t)WIDTH * HEIGHT * 3);
+	for (size_t at = 0; at < colour.size(); at++) {
+		frame[at * 3 + 0] = (uint8_t)(glsl::clamp(colour[at].r, 0.0f, 1.0f) * 255.0f + 0.5f);
+		frame[at * 3 + 1] = (uint8_t)(glsl::clamp(colour[at].g, 0.0f, 1.0f) * 255.0f + 0.5f);
+		frame[at * 3 + 2] = (uint8_t)(glsl::clamp(colour[at].b, 0.0f, 1.0f) * 255.0f + 0.5f);
+	}
+	FILE *const file = fopen(path, "wb");
+	if (!file || !stbi_write_jpg_to_func(write_bytes, file, (int)WIDTH, (int)HEIGHT, 3, frame.data(), 90)) {
+		fprintf(stderr, "preview: couldn't write %s\n", path);
+		exit(1);
+	}
+	fclose(file);
+	printf("%s: %s: %u aircraft drawn as models of %u wanted, the one that covers the fewest pixels %u, all of them "
+		"%u, as light as %.3f on average; %u of their vertices are in the frame, the worst %.3f pixels from its "
+		"place\n", path, view.name, (unsigned)placed.size(), (unsigned)*wanted, (unsigned)drawn.fewest_pixels,
+		(unsigned)drawn.pixels, drawn.light, (unsigned)drawn.in_frame, drawn.worst_pixels);
+	*wanted = *wanted == (uint32_t)placed.size() ? 1 : 0;
+	return drawn;
+}
+
 // Draws a view into a file. With `land`, a view of the land has the ground as the app draws it, standing at the
 // land's heights, the camera on it, and `ground` says what came of that; `on_land` is then the buildings
 // it shows, made on that land.
@@ -3542,6 +3869,59 @@ int main(int argc, char **argv)
 				printf("%s: preview: by night the vehicles' lamps are lit: %s\n", lit ? "PASS" : "FAIL", view.name);
 				failed = failed || !lit;
 			}
+		}
+	}
+	// The aircraft's models (src/hangar.h), which tools/hangar.c makes of others' models, through fleet.vert and
+	// fleet.frag as the console runs them, in frames of their own. A test too: fleet.vert, with the constants
+	// the app gives it, puts every vertex where its aircraft's place and axes have it; every model shows; and
+	// by night they are lit at the least as a bright moon lights them.
+	{
+		const char *const hangar_folder = getenv("APP_ATLAS");
+		const std::string hangar_path = std::string(hangar_folder ? hangar_folder : ".") + "/hangar.bin";
+		const std::vector<uint8_t> hangar_file = read_file(hangar_path.c_str());
+		static Hangar hangar;
+		if (hangar_file.empty() || !hangar_open(&hangar, hangar_file.data(), hangar_file.size())) {
+			fprintf(stderr, "preview: %s isn't the aircraft the build makes (tools/hangar.c)\n", hangar_path.c_str());
+			return 1;
+		}
+		std::vector<std::vector<Level>> pictures(hangar.picture_count);
+		for (uint32_t i = 0; i < hangar.picture_count; i++)
+			pictures[i] = hangar_levels(hangar, i);
+		const HangarView hangar_views[] = {
+			{ "the thirteen, each drawn 150 m long, from above and behind by day", 0, 0, HANGAR_MODELS, 5, 150.0f,
+				1100.0f, 52.0f, 0.0f, 28.0f, 1.0f, true },
+			{ "the six airliners, each drawn 300 m long, from their left", 0, 0, 6, 3, 300.0f, 1500.0f, 62.0f, 70.0f,
+				260.0f, 1.0f, true },
+			{ "the seven smaller, each drawn 240 m long, from ahead of them", 0, 6, 7, 4, 240.0f, 1500.0f, 60.0f, 200.0f,
+				205.0f, 1.0f, true },
+			{ "an Airbus A320 as large as it is, from 130 m, leaning to its left", 1, HANGAR_A320, 1, 1, 0.0f, 130.0f,
+				64.0f, 300.0f, 60.0f, 1.0f, true },
+			{ "a light aircraft as large as it is, from 28 m", 1, HANGAR_LIGHT, 1, 1, 0.0f, 28.0f, 66.0f, 250.0f, 150.0f,
+				1.0f, true },
+			{ "a sky about an airport from 6 km, as the app chooses and sizes them", 2, 0, 0, 0, 0.0f, 6000.0f, 48.0f,
+				0.0f, 0.0f, 1.0f, true },
+			{ "the thirteen by night", 0, 0, HANGAR_MODELS, 5, 150.0f, 1100.0f, 52.0f, 0.0f, 28.0f, 11.0f, false },
+		};
+		double by_day = 0.0;
+		for (size_t i = 0; i < sizeof hangar_views / sizeof hangar_views[0]; i++) {
+			char path[512];
+			snprintf(path, sizeof path, "%s/preview_models_%u.jpg", folder, (unsigned)i);
+			const HangarView &view = hangar_views[i];
+			uint32_t all = 0;
+			const HangarDrawn drawn = draw_hangar_frame(hangar, pictures, view, path, &all);
+			const bool placed = drawn.in_frame > 1000 && drawn.worst_pixels < 0.5;
+			printf("%s: preview: fleet.vert puts the aircraft's vertices where their places and their axes have "
+				"them: %s\n", placed ? "PASS" : "FAIL", view.name);
+			// One of a sky is 40 pixels long at the least; one of the rows far more.
+			const bool shows = all == 1 && drawn.fewest_pixels >= (view.kind == 2 ? 40u : 300u);
+			printf("%s: preview: every aircraft wanted is drawn as its model, and shows: %s\n", shows ? "PASS" : "FAIL",
+				view.name);
+			const bool lit = view.by_day ? drawn.light > 0.12 : drawn.light > 0.03 && drawn.light < by_day * 0.9;
+			printf("%s: preview: the models are lit by the day, and by night less, and at the least as a bright moon "
+				"lights them: %s\n", lit ? "PASS" : "FAIL", view.name);
+			failed = failed || !placed || !shows || !lit;
+			if (i == 0)
+				by_day = drawn.light;
 		}
 	}
 	// The street (src/street.h), from four of Mapillary's photographs of one spot, taken by one camera looking

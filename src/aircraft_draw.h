@@ -41,7 +41,10 @@ void aircraft_draw_destroy(AircraftDraw *draw);
 void aircraft_draw_update(AircraftDraw *draw);
 // The list drawn now, or NULL.
 const AircraftShown *aircraft_draw_shown(const AircraftDraw *draw);
-// Draws them over the frame at the moment `now`, seconds since 1970, `shown` of them showing, 0 to 1.
-void aircraft_draw(AircraftDraw *draw, const Camera *camera, double now, float width, float height, float shown);
+// Draws them over the frame at the moment `now`, seconds since 1970, `shown` of them showing, 0 to 1, but
+// for those nearer the camera than `models_within`, in Earth radii, which are drawn as models
+// (src/hangar_draw.h).
+void aircraft_draw(AircraftDraw *draw, const Camera *camera, double now, float width, float height, float shown,
+	float models_within);
 
 #endif

@@ -31,14 +31,17 @@
 #include "../src/fleet.h"
 #include "../src/forecast.h"
 #include "../src/guard.h"
+#include "../src/hangar.h"
 #include "../src/roadbed.h"
 #include "../src/roads.h"
+#include "../src/sound.h"
 #include "../src/gzip.h"
 #include "../src/image.h"
 #include "../src/json.h"
 #include "../src/leaves.h"
 #include "../src/mesh.h"
 #include "../src/minimap.h"
+#include "../src/motor.h"
 #include "../src/street.h"
 #include "../src/sun.h"
 #include "../src/terrain.h"
@@ -6549,7 +6552,7 @@ static void check_aircraft(void)
 		near(aircraft_least_px(2.0f), 4.0f, 0.01f) && near(aircraft_least_px(0.01f), 9.0f, 0.01f) &&
 		aircraft_least_px(0.2f) > aircraft_least_px(0.6f) && aircraft_least_px(0.2f) < 9.0f);
 	float constants[AIRCRAFT_VERTEX_CONSTANTS];
-	aircraft_vertex_constants(&camera, 12.5f, width, height, constants);
+	aircraft_vertex_constants(&camera, 12.5f, width, height, 0.0f, constants);
 	check("aircraft: the shader is told the moment, the frame's size and how long one is believed",
 		constants[19] == 12.5f && constants[24] == 640.0f && constants[25] == 360.0f &&
 		constants[23] == (float)AIRCRAFT_BELIEVED_S && constants[26] == aircraft_least_px(camera.height) &&
@@ -6757,7 +6760,7 @@ static void check_cams(void)
 		small.text_used == 1);
 	cams_free(&small);
 
-	// Every source has its lists' addresses, and California twelve of them.
+	// Every source has its lists' addresses, California twelve of them and Washington two.
 	bool addresses = true;
 	uint32_t lists = 0;
 	for (uint32_t source = 0; source < CAMS_SOURCES; source++) {
@@ -6768,11 +6771,119 @@ static void check_cams(void)
 				strncmp(address, "https://", 8) == 0;
 		addresses = addresses && info && !cams_list_address((CamsSource)source, info->lists, address, sizeof address);
 	}
-	check("cams: every source has a name, a line of credit and its lists' addresses, 21 lists in all",
-		addresses && lists == 21 && cams_list_address(CAMS_CALTRANS, 6, address, sizeof address) &&
+	check("cams: every source has a name, a line of credit and its lists' addresses, 28 lists in all",
+		addresses && lists == 28 && cams_list_address(CAMS_CALTRANS, 6, address, sizeof address) &&
 		strcmp(address, "https://cwwp2.dot.ca.gov/data/d7/cctv/cctvStatusD07.json") == 0 &&
 		cams_list_address(CAMS_CALTRANS, 11, address, sizeof address) && strstr(address, "/d12/cctv/cctvStatusD12.json") &&
 		!cams_list_address(CAMS_QLD, 0, address, 10) && !cams_source(CAMS_SOURCES));
+
+	// The lists added later, each as its server sends it, in a table of their own.
+	Cams more;
+	check("cams: a table for the later lists is made", cams_create(&more, 32, 8192));
+	static const char washington[] =
+		"{\"type\":\"FeatureCollection\",\"features\":["
+		"{\"type\":\"Feature\",\"id\":1,\"geometry\":{\"type\":\"Point\",\"coordinates\":[-122.33,47.61]},"
+		"\"properties\":{\"CameraTitle\":\"Test Pass at MP 52: Summit\","
+		"\"ImageURL\":\"https://images.example.test/090vc05200.jpg\"}},"
+		"{\"type\":\"Feature\",\"id\":2,\"geometry\":{\"type\":\"Point\",\"coordinates\":[-122.67,45.62]},"
+		"\"properties\":{\"CameraTitle\":\"One of Oregon's by the border\","
+		"\"ImageURL\":\"https://tripcheck.com/RoadCams/cams/test_pid9.jpg\"}},"
+		"{\"type\":\"Feature\",\"id\":3,\"geometry\":{\"type\":\"Point\",\"coordinates\":[-120.5,47.0]},"
+		"\"properties\":{\"CameraTitle\":\"A camera with no picture\",\"ImageURL\":null}}"
+		"],\"exceededTransferLimit\":true}";
+	added = cams_read(&more, CAMS_WASHINGTON, washington, sizeof washington - 1);
+	check("cams: Washington's list gives its own camera, and not the one of Oregon's nor the one with no picture",
+		added == 1 && more.count == 1 && strcmp(cams_name(&more, &more.list[0]), "Test Pass at MP 52: Summit") == 0 &&
+		strcmp(cams_still(&more, &more.list[0]), "https://images.example.test/090vc05200.jpg") == 0 &&
+		more.list[0].source == CAMS_WASHINGTON && near(more.list[0].lat, 47.61f * APP_DEGREES, 1e-6f));
+	static const char oregon[] =
+		"{\"displayFieldName\":\"\",\"geometryType\":\"esriGeometryPoint\",\"features\":["
+		"{\"attributes\":{\"cameraId\":1,\"title\":\"Test Summit\",\"latitude\":44.05,\"longitude\":-121.31,"
+		"\"filename\":\"Test Summit_pid1.jpg\",\"updateTime\":\"2026-12-25T01:00:00\"},"
+		"\"geometry\":{\"x\":-13504000,\"y\":5474000}},"
+		"{\"attributes\":{\"cameraId\":2,\"title\":\"No file\",\"latitude\":45.0,\"longitude\":-122.0,\"filename\":\"\"}},"
+		"{\"attributes\":{\"cameraId\":3,\"title\":\"No place\",\"filename\":\"a.jpg\"}}]}";
+	added = cams_read(&more, CAMS_OREGON, oregon, sizeof oregon - 1);
+	check("cams: Oregon's list gives the camera that has a place and a file, a blank in the file's name written as "
+		"an address takes it",
+		added == 1 && more.count == 2 && strcmp(cams_name(&more, &more.list[1]), "Test Summit") == 0 &&
+		strcmp(cams_still(&more, &more.list[1]), "https://tripcheck.com/RoadCams/cams/Test%20Summit_pid1.jpg") == 0 &&
+		near(more.list[1].lon, -121.31f * APP_DEGREES, 1e-6f));
+	static const char usgs[] =
+		"[{\"camId\":\"TEST_River_at_Testville\",\"camName\":\"Test R at Testville\","
+		"\"camDesc\":\"Test River at Testville, looking upstream\",\"lat\":\"44.5\",\"lng\":\"-110.2\","
+		"\"smallDir\":\"https://images.example.test/small/\",\"hideCam\":false,\"enabled\":true},"
+		"{\"camId\":\"HIDDEN_cam\",\"camDesc\":\"Hidden\",\"lat\":\"40.0\",\"lng\":\"-100.0\","
+		"\"smallDir\":\"https://images.example.test/small/\",\"hideCam\":true},"
+		"{\"camId\":\"Other\",\"camDesc\":\"\",\"camName\":\"Named by its other name\",\"lat\":\"41.0\",\"lng\":\"-101.0\","
+		"\"smallDir\":\"https://images.example.test/other/\",\"hideCam\":false},"
+		"{\"camId\":\"bad\",\"camDesc\":\"Its folder is no address\",\"lat\":\"42.0\",\"lng\":\"-102.0\","
+		"\"smallDir\":\"/small/\",\"hideCam\":false},"
+		"{\"camId\":\"none\",\"camDesc\":\"It has no folder\",\"lat\":\"43.0\",\"lng\":\"-103.0\",\"hideCam\":false}]";
+	added = cams_read(&more, CAMS_USGS, usgs, sizeof usgs - 1);
+	check("cams: the rivers' list gives each camera that isn't hidden and has a folder, its newest picture named "
+		"after it, numbers read out of quotes",
+		added == 2 && more.count == 4 &&
+		strcmp(cams_name(&more, &more.list[2]), "Test River at Testville, looking upstream") == 0 &&
+		strcmp(cams_still(&more, &more.list[2]),
+			"https://images.example.test/small/TEST_River_at_Testville_newest.jpg") == 0 &&
+		near(more.list[2].lat, 44.5f * APP_DEGREES, 1e-6f) && near(more.list[2].lon, -110.2f * APP_DEGREES, 1e-6f) &&
+		strcmp(cams_name(&more, &more.list[3]), "Named by its other name") == 0 &&
+		strcmp(cams_still(&more, &more.list[3]), "https://images.example.test/other/Other_newest.jpg") == 0);
+	static const char surrey[] =
+		"{\"type\":\"FeatureCollection\",\"features\":["
+		"{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[-122.85,49.19]},"
+		"\"properties\":{\"LOCATION\":\"Test Blvd and 1 Ave\",\"IMAGE\":\"https://cameras.example.test/t1.jpg\"}},"
+		"{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[-122.80,49.10]},"
+		"\"properties\":{\"LOCATION\":\"No picture here\",\"IMAGE\":null}},"
+		"{\"type\":\"Feature\",\"geometry\":null,"
+		"\"properties\":{\"LOCATION\":\"No place\",\"IMAGE\":\"https://cameras.example.test/t2.jpg\"}}]}";
+	added = cams_read(&more, CAMS_SURREY, surrey, sizeof surrey - 1);
+	check("cams: Surrey's list gives the camera that has a place and a picture",
+		added == 1 && more.count == 5 && strcmp(cams_name(&more, &more.list[4]), "Test Blvd and 1 Ave") == 0 &&
+		strcmp(cams_still(&more, &more.list[4]), "https://cameras.example.test/t1.jpg") == 0);
+	static const char iceland[] =
+		"[{\"Maelist_nr\":12,\"Myndavel\":\"Testheidi 1\",\"Slod\":\"https://www.example.test/vefmyndavelar/t_1.jpg\","
+		"\"Breidd\":64.1,\"Lengd\":-21.3},"
+		"{\"Maelist_nr\":12,\"Myndavel\":\"Testheidi 2\",\"Slod\":\"https://www.example.test/vefmyndavelar/t_2.jpg\","
+		"\"Breidd\":64.1,\"Lengd\":-21.3},"
+		"{\"Maelist_nr\":12,\"Myndavel\":\"Testheidi 3\",\"Slod\":\"https://www.example.test/vefmyndavelar/t_3.jpg\","
+		"\"Breidd\":64.1,\"Lengd\":-21.3},"
+		"{\"Maelist_nr\":40,\"Myndavel\":\"Prufufjall 1\",\"Slod\":\"\",\"Breidd\":65.5,\"Lengd\":-18.0},"
+		"{\"Maelist_nr\":40,\"Myndavel\":\"Prufufjall 2\",\"Slod\":\"https://www.example.test/vefmyndavelar/p_2.jpg\","
+		"\"Breidd\":65.5,\"Lengd\":-18.0}]";
+	added = cams_read(&more, CAMS_ICELAND, iceland, sizeof iceland - 1);
+	check("cams: Iceland's list gives a station once, by the first of its views that has a picture",
+		added == 2 && more.count == 7 && strcmp(cams_name(&more, &more.list[5]), "Testheidi 1") == 0 &&
+		strcmp(cams_name(&more, &more.list[6]), "Prufufjall 2") == 0 &&
+		strcmp(cams_still(&more, &more.list[6]), "https://www.example.test/vefmyndavelar/p_2.jpg") == 0 &&
+		near(more.list[6].lat, 65.5f * APP_DEGREES, 1e-6f) && near(more.list[6].lon, -18.0f * APP_DEGREES, 1e-6f));
+	static const char buoys[] =
+		"[{\"id\":\"41001\",\"name\":\"Test Buoy East of the Cape\",\"lat\":34.7,\"lng\":-72.2,"
+		"\"img\":\"W05A_2026_12_25_0110.jpg\",\"width\":2880,\"height\":300},"
+		"{\"id\":\"42002\",\"name\":\"A buoy with no camera\",\"lat\":26.0,\"lng\":-93.6,\"img\":null},"
+		"{\"id\":\"4 1003&x=1\",\"name\":\"An id that is no id\",\"lat\":30.0,\"lng\":-80.0,\"img\":\"x.jpg\"}]";
+	added = cams_read(&more, CAMS_BUOYS, buoys, sizeof buoys - 1);
+	check("cams: the buoys' list gives the buoy that has a camera, its picture asked for by its id, and none "
+		"whose id is more than letters and digits",
+		added == 1 && more.count == 8 && strcmp(cams_name(&more, &more.list[7]), "Test Buoy East of the Cape") == 0 &&
+		strcmp(cams_still(&more, &more.list[7]), "https://www.ndbc.noaa.gov/buoycam.php?station=41001") == 0 &&
+		more.list[7].source == CAMS_BUOYS);
+	check("cams: a text that is none of the later lists gives no camera",
+		cams_read(&more, CAMS_OREGON, "{\"error\":{\"code\":500}}", 22) == 0 &&
+		cams_read(&more, CAMS_USGS, "{\"message\":\"Forbidden\"}", 23) == 0 &&
+		cams_read(&more, CAMS_ICELAND, "<html></html>", 13) == 0 && cams_read(&more, CAMS_BUOYS, "[]", 2) == 0 &&
+		cams_read(&more, CAMS_WASHINGTON, washington, 120) == 0 && more.count == 8);
+	cams_free(&more);
+	check("cams: Washington's second list starts after the first's thousand cameras",
+		cams_list_address(CAMS_WASHINGTON, 0, address, sizeof address) && strstr(address, "resultOffset=0&") &&
+		cams_list_address(CAMS_WASHINGTON, 1, address, sizeof address) && strstr(address, "resultOffset=1000&") &&
+		!cams_list_address(CAMS_WASHINGTON, 2, address, sizeof address));
+	// A buoy's picture is six views side by side, of which the first is shown; a camera's own picture is whole.
+	check("cams: of a strip of views the first is kept, and a picture that is no strip is kept whole",
+		cams_view_width(2880, 300) == 480 && cams_view_width(1280, 720) == 1280 && cams_view_width(1920, 1080) == 1920 &&
+		cams_view_width(1000, 200) == 320 && cams_view_width(1199, 300) == 1199 && cams_view_width(640, 0) == 640 &&
+		cams_view_width(1800, 400) == 640);
 
 	static const uint8_t jpeg[4] = { 0xFF, 0xD8, 0xFF, 0xE0 };
 	static const uint8_t png[4] = { 0x89, 'P', 'N', 'G' };
@@ -7257,6 +7368,865 @@ static void check_traffic(void)
 		city.most_off_road < 6.0f && city.speeds_count > 0 && city.speeds / city.speeds_count > 1.5);
 }
 
+// The aircraft as models (src/hangar.h): which model an aircraft takes, the file the build made of them, how
+// one stands in the air and what the GPU is given to draw it.
+static void check_hangar(void)
+{
+	// What an aircraft is: by its type, else by what it says it is, else by how it flies; and the model and
+	// the length it is drawn at, decimetres, 0 for as long as the model is.
+	static const struct {
+		const char *type;
+		const char *emitter;
+		float altitude_m;
+		float speed_ms;
+		AircraftKind kind;
+		HangarKind model;
+		uint32_t decimetres;
+	} WHICH[] = {
+		{ "A20N", "A3", 11000.0f, 230.0f, AIRCRAFT_KIND_NARROW, HANGAR_A320, 376 },
+		{ "B738", "", 11000.0f, 230.0f, AIRCRAFT_KIND_NARROW, HANGAR_B737, 395 },
+		{ "B789", "A5", 11000.0f, 250.0f, AIRCRAFT_KIND_WIDE, HANGAR_B787, 628 },
+		{ "A359", "", 11000.0f, 250.0f, AIRCRAFT_KIND_WIDE, HANGAR_A350, 668 },
+		{ "B744", "A5", 10000.0f, 250.0f, AIRCRAFT_KIND_FOUR, HANGAR_B747, 707 },
+		{ "A388", "", 10000.0f, 250.0f, AIRCRAFT_KIND_FOUR, HANGAR_A380, 727 },
+		{ "CRJ9", "", 9000.0f, 220.0f, AIRCRAFT_KIND_REGIONAL, HANGAR_G650, 362 },
+		{ "AT76", "", 5000.0f, 130.0f, AIRCRAFT_KIND_TURBOPROP, HANGAR_ATR72, 272 },
+		{ "DH8D", "", 6000.0f, 150.0f, AIRCRAFT_KIND_TURBOPROP, HANGAR_ATR72, 328 },
+		{ "C208", "", 3000.0f, 80.0f, AIRCRAFT_KIND_TURBOPROP, HANGAR_CARAVAN, 127 },
+		{ "B350", "", 7000.0f, 140.0f, AIRCRAFT_KIND_TURBOPROP, HANGAR_KING_AIR, 142 },
+		{ "GLF5", "", 12000.0f, 240.0f, AIRCRAFT_KIND_BUSINESS, HANGAR_G650, 294 },
+		{ "C56X", "", 11000.0f, 210.0f, AIRCRAFT_KIND_BUSINESS, HANGAR_G650, 160 },
+		{ "C172", "A1", 1000.0f, 50.0f, AIRCRAFT_KIND_LIGHT, HANGAR_LIGHT, 83 },
+		{ "P28A", "", 1000.0f, 50.0f, AIRCRAFT_KIND_LIGHT, HANGAR_LIGHT, 73 },
+		{ "EC35", "", 500.0f, 60.0f, AIRCRAFT_KIND_HELICOPTER, HANGAR_HELICOPTER, 122 },
+		{ "F16", "", 8000.0f, 280.0f, AIRCRAFT_KIND_FIGHTER, HANGAR_F16, 150 },
+		// With no type: what it says it is.
+		{ "", "A7", 300.0f, 40.0f, AIRCRAFT_KIND_HELICOPTER, HANGAR_HELICOPTER, 0 },
+		{ "", "A1", 900.0f, 50.0f, AIRCRAFT_KIND_LIGHT, HANGAR_LIGHT, 0 },
+		{ "", "A2", 9000.0f, 200.0f, AIRCRAFT_KIND_BUSINESS, HANGAR_G650, 180 },
+		{ "", "A2", 5000.0f, 110.0f, AIRCRAFT_KIND_TURBOPROP, HANGAR_KING_AIR, 0 },
+		{ "", "A3", 11000.0f, 230.0f, AIRCRAFT_KIND_NARROW, HANGAR_A320, 0 },
+		{ "", "A5", 11000.0f, 250.0f, AIRCRAFT_KIND_WIDE, HANGAR_A350, 0 },
+		{ "", "A6", 9000.0f, 300.0f, AIRCRAFT_KIND_FIGHTER, HANGAR_F16, 0 },
+		{ "", "B1", 1200.0f, 30.0f, AIRCRAFT_KIND_LIGHT, HANGAR_LIGHT, 0 },
+		// With neither: how high and fast it flies.
+		{ "", "", 11000.0f, 230.0f, AIRCRAFT_KIND_NARROW, HANGAR_A320, 0 },
+		{ "", "", 900.0f, 50.0f, AIRCRAFT_KIND_LIGHT, HANGAR_LIGHT, 0 },
+		{ "", "", 4000.0f, 100.0f, AIRCRAFT_KIND_TURBOPROP, HANGAR_ATR72, 0 },
+		// A type no list has, of a maker whose types are numbered alike.
+		{ "A21X", "", 11000.0f, 230.0f, AIRCRAFT_KIND_NARROW, HANGAR_A320, 0 },
+	};
+	bool kinds = true;
+	bool models = true;
+	for (size_t i = 0; i < sizeof WHICH / sizeof WHICH[0]; i++) {
+		Aircraft one = { .altitude_m = WHICH[i].altitude_m, .speed_ms = WHICH[i].speed_ms };
+		(void)snprintf(one.type, sizeof one.type, "%s", WHICH[i].type);
+		(void)snprintf(one.emitter, sizeof one.emitter, "%s", WHICH[i].emitter);
+		float length_m = -1.0f;
+		const AircraftKind kind = aircraft_kind(&one);
+		const HangarKind model = hangar_model_for(&one, &length_m);
+		if (kind != WHICH[i].kind || model != WHICH[i].model || !near(length_m, (float)WHICH[i].decimetres * 0.1f, 0.01f))
+			app_log("hangar: \"%s\" \"%s\" is taken for %s, drawn as %s, %.1f m long", WHICH[i].type,
+				WHICH[i].emitter, aircraft_kind_name(kind), hangar_model_name(model), (double)length_m);
+		kinds = kinds && kind == WHICH[i].kind && aircraft_kind_name(kind)[0];
+		models = models && model == WHICH[i].model && near(length_m, (float)WHICH[i].decimetres * 0.1f, 0.01f) &&
+			hangar_model_name(model)[0];
+	}
+	check("aircraft: what one is goes by its type, else by what it says it is, else by how high and fast it flies",
+		kinds);
+	check("hangar: an aircraft takes the model of its type, at its type's own length where that is known", models);
+	check("hangar: a model that isn't one has no name", hangar_model_name(HANGAR_MODELS)[0] == 0);
+
+	// What a place's server says of how one leans and climbs.
+	static const char place[] =
+		"{\"ac\":[{\"hex\":\"7c6b2f\",\"flight\":\"JST501  \",\"t\":\"A20N\",\"category\":\"A3\",\"alt_baro\":9000,"
+		"\"gs\":300.0,\"track\":92.5,\"roll\":-17.4,\"baro_rate\":1920,\"lat\":-30.01,\"lon\":150.5,\"seen_pos\":1.0},"
+		"{\"hex\":\"7c1abc\",\"category\":\"A7\",\"alt_baro\":900,\"gs\":70.0,\"track\":10.0,\"roll\":170.0,"
+		"\"geom_rate\":-640,\"lat\":-30.3,\"lon\":150.3,\"seen_pos\":0.0}],\"now\":1800000200500}";
+	static Aircraft heard[4];
+	const uint32_t count = aircraft_read_near(place, sizeof place - 1, heard, 4);
+	check("aircraft: a place's answer says what kind of thing one is, how far it leans and how fast it climbs, "
+		"and a lean no aircraft has is taken as none",
+		count == 2 && strcmp(heard[0].emitter, "A3") == 0 && near(heard[0].roll, -17.4f * APP_DEGREES, 1e-5f) &&
+		near(heard[0].climb_ms, 1920.0f * 0.3048f / 60.0f, 1e-3f) && strcmp(heard[1].emitter, "A7") == 0 &&
+		heard[1].roll == 0.0f && near(heard[1].climb_ms, -640.0f * 0.3048f / 60.0f, 1e-3f) &&
+		aircraft_kind(&heard[1]) == AIRCRAFT_KIND_HELICOPTER);
+
+	// The slices of the frame's depth: each within 0 to 1, none over another, the nearer aircraft's the nearer.
+	bool slices = true;
+	for (uint32_t of = 1; of <= HANGAR_SHOWN_MAX; of++) {
+		float before = 1.0f;
+		for (uint32_t rank = 0; rank < of; rank++) {
+			float nearest = 0.0f;
+			float furthest = 0.0f;
+			hangar_slice(rank, of, &nearest, &furthest);
+			slices = slices && nearest > 0.0f && furthest < before && nearest < furthest &&
+				furthest - nearest > 0.03f / (float)of;
+			before = nearest;
+		}
+	}
+	check("hangar: each model has a slice of the frame's depth to itself, the nearer aircraft's the nearer", slices);
+
+	const char *const folder = getenv("APP_ATLAS");
+	char path[512];
+	(void)snprintf(path, sizeof path, "%s/hangar.bin", folder ? folder : ".");
+	size_t size_bytes = 0;
+	uint8_t *const file = read_file(path, &size_bytes);
+	static Hangar hangar;
+	const bool opened = file && hangar_open(&hangar, file, size_bytes);
+	check("hangar: the file the build made of the aircraft's models is read", opened);
+	if (!opened) {
+		free(file);
+		return;
+	}
+	static Hangar cut;
+	check("hangar: a file cut short, one with another name and none at all are refused",
+		!hangar_open(&cut, file, size_bytes - 1) && !hangar_open(&cut, file + 1, size_bytes - 1) &&
+			!hangar_open(&cut, NULL, 0) && !hangar_open(&cut, file, HANGAR_HEADER_BYTES));
+
+	// Each model: as long as its kind is, its nose along z, its wings even to either side, its fin at its tail.
+	static const float long_m[HANGAR_MODELS] = { [HANGAR_A320] = 37.57f, [HANGAR_B737] = 39.5f, [HANGAR_B787] = 56.7f,
+		[HANGAR_A350] = 66.8f, [HANGAR_A380] = 72.7f, [HANGAR_B747] = 70.7f, [HANGAR_ATR72] = 27.17f,
+		[HANGAR_KING_AIR] = 14.2f, [HANGAR_CARAVAN] = 12.67f, [HANGAR_G650] = 30.4f, [HANGAR_LIGHT] = 8.3f,
+		[HANGAR_HELICOPTER] = 12.2f, [HANGAR_F16] = 15.0f };
+	bool sized = true;
+	bool shaped = true;
+	bool whole = true;
+	uint32_t outside = 0;
+	uint32_t odd_normals = 0;
+	uint32_t triangles = 0;
+	for (uint32_t m = 0; m < HANGAR_MODELS; m++) {
+		const HangarModel *const model = &hangar.models[m];
+		float low[3] = { 1e9f, 1e9f, 1e9f };
+		float high[3] = { -1e9f, -1e9f, -1e9f };
+		float top_along = 0.0f;
+		float top_across = 0.0f;
+		for (uint32_t i = 0; i < model->vertex_count; i++) {
+			uint32_t words[HANGAR_VERTEX_WORDS];
+			for (uint32_t word = 0; word < HANGAR_VERTEX_WORDS; word++)
+				words[word] = hangar_word(&hangar, model->first_vertex + i, word);
+			float at[3];
+			float normal[3];
+			hangar_vertex_place(model, words, at, normal);
+			if (at[1] > high[1]) {
+				top_along = at[2];
+				top_across = at[0];
+			}
+			for (int axis = 0; axis < 3; axis++) {
+				low[axis] = fminf(low[axis], at[axis]);
+				high[axis] = fmaxf(high[axis], at[axis]);
+			}
+			outside += sqrtf(at[0] * at[0] + at[1] * at[1] + at[2] * at[2]) > model->reach_m * 1.0001f;
+			const float long_as = sqrtf(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+			odd_normals += long_as < 0.9f || long_as > 1.1f;
+		}
+		for (uint32_t i = 0; i < model->index_count; i++)
+			whole = whole && hangar_index(&hangar, model->first_index + i) < model->vertex_count;
+		triangles += model->index_count / 3;
+		const bool fin = m != HANGAR_LIGHT && m != HANGAR_HELICOPTER;
+		const bool this_sized = near(model->length_m, long_m[m], long_m[m] * 0.005f) &&
+			near(high[2] - low[2], model->length_m, model->length_m * 0.01f) &&
+			near(high[0] - low[0], model->span_m, model->span_m * 0.01f) &&
+			near(high[1] - low[1], model->height_m, model->height_m * 0.01f) &&
+			model->reach_m >= model->length_m * 0.5f && model->reach_m < model->length_m * 1.1f;
+		const bool this_shaped = model->span_m > model->length_m * 0.1f && model->span_m < model->length_m * 1.5f &&
+			model->height_m < model->length_m * 0.62f && (!fin || fabsf(top_across) < model->span_m * 0.06f) &&
+			(!fin || top_along < -0.2f * model->length_m) && model->index_count >= 200 * 3 &&
+			model->picture < hangar.picture_count && model->marks < hangar.picture_count;
+		if (!this_sized || !this_shaped)
+			app_log("hangar: the %s is %.2f m long, %.2f wide and %.2f high, its vertices %.2f by %.2f by %.2f, "
+				"its top %.2f m along, %u triangles", hangar_model_name((HangarKind)m), (double)model->length_m,
+				(double)model->span_m, (double)model->height_m, (double)(high[2] - low[2]),
+				(double)(high[0] - low[0]), (double)(high[1] - low[1]), (double)top_along,
+				(unsigned)(model->index_count / 3));
+		sized = sized && this_sized;
+		shaped = shaped && this_shaped;
+	}
+	app_log("hangar: %u models of %u triangles and %u vertices in all, %u pictures; %u vertices past their model's "
+		"reach, %u normals that aren't a unit long", (unsigned)HANGAR_MODELS, (unsigned)triangles,
+		(unsigned)hangar.vertex_count, (unsigned)hangar.picture_count, (unsigned)outside, (unsigned)odd_normals);
+	check("hangar: each model is as long as its kind of aircraft is, and its vertices are as large as it says", sized);
+	check("hangar: each model is as wide and as high as an aircraft of its length, its fin at its tail and over "
+		"its middle line", shaped);
+	check("hangar: no vertex is past its model's reach, a normal is a unit long, and an index is of a vertex",
+		outside == 0 && odd_normals * 200 <= hangar.vertex_count && whole);
+	bool pictures = hangar.picture_count >= 2;
+	for (uint32_t i = 0; i < hangar.picture_count; i++) {
+		const HangarPicture *const picture = &hangar.pictures[i];
+		uint32_t words = 0;
+		for (uint32_t level = 0; level < picture->levels; level++)
+			words += (picture->width >> level) / 4 * ((picture->height >> level) / 4) * 4;
+		pictures = pictures && words == picture->word_count && picture->width % 4 == 0 && picture->height % 4 == 0 &&
+			(picture->width >> (picture->levels - 1)) >= 4 && (picture->height >> (picture->levels - 1)) >= 4;
+	}
+	check("hangar: a picture has as many words as its levels are of blocks", pictures);
+
+	// How one stands in the air: over a place on the equator, going east, climbing, its right wing down.
+	const float width = 1280.0f;
+	const float height = 720.0f;
+	// The camera 640 m from the place it looks at, and the aircraft 590 m from it: near enough to be drawn as long
+	// as its type is, which from further off it is drawn longer than.
+	Camera camera = { .lat = 0.0, .lon = 0.0, .altitude = 0.0001f, .tilt = 50.0f * APP_DEGREES };
+	camera_update(&camera, width / height);
+	Aircraft one = { .lat = 0.0f, .lon = 0.0f, .altitude_m = 150.0f, .speed_ms = 200.0f,
+		.track = 90.0f * APP_DEGREES, .roll = 0.3f, .climb_ms = 5.0f, .seen = 5000.0 };
+	(void)snprintf(one.type, sizeof one.type, "A20N");
+	float fix[AIRCRAFT_FIX_FLOATS];
+	aircraft_fix(&one, false, 5000.0, fix);
+	const float seconds = 1.0f;
+	float length_m = 0.0f;
+	const HangarKind which = hangar_model_for(&one, &length_m);
+	const HangarModel *const model = &hangar.models[which];
+	HangarStand stand;
+	hangar_stand(model, &one, fix, seconds, &camera, length_m, height, &stand);
+	double moved[3];
+	double far = 0.0;
+	for (int axis = 0; axis < 3; axis++) {
+		moved[axis] = (double)fix[axis] + (double)fix[3 + axis] * ((double)seconds - (double)fix[7]);
+		far += moved[axis] * moved[axis];
+	}
+	far = sqrt(far);
+	double off = 0.0;
+	double away = 0.0;
+	for (int axis = 0; axis < 3; axis++) {
+		const double from = moved[axis] * (1.0 + (double)fix[6]) / far - camera.eye_exact[axis];
+		off = fmax(off, fabs(from - (double)stand.from_eye[axis]));
+		away += from * from;
+	}
+	away = sqrt(away);
+	const Vec3 left = { stand.left[0], stand.left[1], stand.left[2] };
+	const Vec3 roof = { stand.up[0], stand.up[1], stand.up[2] };
+	const Vec3 nose = { stand.nose[0], stand.nose[1], stand.nose[2] };
+	const Vec3 sky = { 0.0f, 0.0f, 1.0f };
+	const Vec3 east = { 1.0f, 0.0f, 0.0f };
+	const Vec3 north = { 0.0f, 1.0f, 0.0f };
+	const Vec3 crossed = vec3_cross(roof, nose);
+	check("hangar: an aircraft's middle is where it has flown on to, from the camera, to a centimetre",
+		off * EARTH_RADIUS_M < 0.01 && fabs(away - (double)stand.away) * EARTH_RADIUS_M < 0.01);
+	check("hangar: its axes are a unit long and square to one another, its left to the left of its nose",
+		near(vec3_dot(left, left), 1.0f, 1e-4f) && near(vec3_dot(roof, roof), 1.0f, 1e-4f) &&
+		near(vec3_dot(nose, nose), 1.0f, 1e-4f) && fabsf(vec3_dot(left, roof)) < 1e-4f &&
+		fabsf(vec3_dot(left, nose)) < 1e-4f && fabsf(vec3_dot(roof, nose)) < 1e-4f &&
+		near(vec3_dot(crossed, left), 1.0f, 1e-4f));
+	const float climb = atan2f(5.0f, 200.0f) + 0.035f;
+	check("hangar: one going east has its nose east and up as it climbs, north to its left, and leaning to the "
+		"right its left wing is up",
+		near(vec3_dot(nose, east), cosf(climb), 1e-3f) && near(vec3_dot(nose, sky), sinf(climb), 1e-3f) &&
+		vec3_dot(left, north) > 0.9f && near(vec3_dot(left, sky), sinf(0.3f) * cosf(climb), 2e-3f));
+	check("hangar: from near, a model is as long as its type is", near(stand.scale, 37.6f / model->length_m, 1e-4f));
+	Aircraft still = one;
+	still.speed_ms = 0.0f;
+	still.roll = 0.0f;
+	still.climb_ms = 0.0f;
+	still.track = 0.0f;
+	float still_fix[AIRCRAFT_FIX_FLOATS];
+	aircraft_fix(&still, false, 5000.0, still_fix);
+	HangarStand stood;
+	hangar_stand(model, &still, still_fix, seconds, &camera, 0.0f, height, &stood);
+	check("hangar: one that goes no way has its nose north and its roof up",
+		vec3_dot((Vec3){ stood.nose[0], stood.nose[1], stood.nose[2] }, north) > 0.99f &&
+		vec3_dot((Vec3){ stood.up[0], stood.up[1], stood.up[2] }, sky) > 0.99f && near(stood.scale, 1.0f, 1e-5f));
+
+	// What the GPU is given: fleet.vert's own sums, with the constants made for it, put every vertex where the
+	// aircraft's place and axes have it, at a depth within its slice; and the sheet behind covers all of it.
+	float nearest = 0.0f;
+	float furthest = 0.0f;
+	hangar_slice(3, 10, &nearest, &furthest);
+	bool stands = hangar_in_view(model, &stand, &camera);
+	for (int pass = 0; pass < 2; pass++) {
+		// The second time with the camera inside the model's reach, where the sheet is the whole frame's.
+		HangarStand here = stand;
+		const float reach = (float)((double)model->reach_m / EARTH_RADIUS_M) * here.scale;
+		if (pass == 1) {
+			here.from_eye[0] = camera.forward.x * reach * 0.5f;
+			here.from_eye[1] = camera.forward.y * reach * 0.5f;
+			here.from_eye[2] = camera.forward.z * reach * 0.5f;
+			here.away = reach * 0.5f;
+		}
+		float matrix[HANGAR_MATRIX_FLOATS];
+		float constants[HANGAR_VERTEX_CONSTANTS];
+		float sheet[HANGAR_VERTEX_CONSTANTS];
+		hangar_constants(model, &here, &camera, width / height, nearest, furthest, matrix, constants);
+		hangar_cover(model, &here, &camera, sheet);
+		double worst_m = 0.0;
+		float depth_low = 2.0f;
+		float depth_high = -1.0f;
+		float box[4] = { 2.0f, 2.0f, -2.0f, -2.0f };
+		uint32_t ahead = 0;
+		for (uint32_t i = 0; i < model->vertex_count; i++) {
+			uint32_t words[HANGAR_VERTEX_WORDS];
+			for (uint32_t word = 0; word < HANGAR_VERTEX_WORDS; word++)
+				words[word] = hangar_word(&hangar, model->first_vertex + i, word);
+			const float share[3] = { (float)(int16_t)(words[0] & 0xFFFFu) / 32767.0f,
+				(float)(int16_t)(words[0] >> 16) / 32767.0f, (float)(int16_t)(words[1] & 0xFFFFu) / 32767.0f };
+			float at[3];
+			float normal[3];
+			hangar_vertex_place(model, words, at, normal);
+			float from[3];
+			for (int axis = 0; axis < 3; axis++) {
+				from[axis] = constants[axis] + constants[4 + axis] * share[0] + constants[8 + axis] * share[1] +
+					constants[12 + axis] * share[2];
+				const double own = (double)here.from_eye[axis] + ((double)here.left[axis] * (double)at[0] +
+					(double)here.up[axis] * (double)at[1] + (double)here.nose[axis] * (double)at[2]) *
+					(double)here.scale / EARTH_RADIUS_M;
+				worst_m = fmax(worst_m, fabs((double)from[axis] - own) * EARTH_RADIUS_M);
+			}
+			const float w = matrix[3] * from[0] + matrix[7] * from[1] + matrix[11] * from[2] + matrix[15];
+			if (w <= 1e-12f)
+				continue;
+			ahead++;
+			const float depth = (matrix[2] * from[0] + matrix[6] * from[1] + matrix[10] * from[2] + matrix[14]) / w;
+			const float x = (matrix[0] * from[0] + matrix[4] * from[1] + matrix[8] * from[2] + matrix[12]) / w;
+			const float y = (matrix[1] * from[0] + matrix[5] * from[1] + matrix[9] * from[2] + matrix[13]) / w;
+			if (depth < 0.0f)
+				continue;
+			depth_low = fminf(depth_low, depth);
+			depth_high = fmaxf(depth_high, depth);
+			box[0] = fminf(box[0], fmaxf(x, -1.0f));
+			box[1] = fminf(box[1], fmaxf(y, -1.0f));
+			box[2] = fmaxf(box[2], fminf(x, 1.0f));
+			box[3] = fmaxf(box[3], fminf(y, 1.0f));
+		}
+		float sheet_box[4] = { 2.0f, 2.0f, -2.0f, -2.0f };
+		float sheet_low = 2.0f;
+		float sheet_high = -1.0f;
+		for (uint32_t corner = 0; corner < 4; corner++) {
+			const float across = corner & 1 ? 1.0f : -1.0f;
+			const float upward = corner & 2 ? 1.0f : -1.0f;
+			float from[3];
+			for (int axis = 0; axis < 3; axis++)
+				from[axis] = sheet[axis] + sheet[4 + axis] * across + sheet[8 + axis] * upward;
+			const float w = matrix[3] * from[0] + matrix[7] * from[1] + matrix[11] * from[2] + matrix[15];
+			const float depth = (matrix[2] * from[0] + matrix[6] * from[1] + matrix[10] * from[2] + matrix[14]) / w;
+			const float x = (matrix[0] * from[0] + matrix[4] * from[1] + matrix[8] * from[2] + matrix[12]) / w;
+			const float y = (matrix[1] * from[0] + matrix[5] * from[1] + matrix[9] * from[2] + matrix[13]) / w;
+			stands = stands && w > 0.0f;
+			sheet_low = fminf(sheet_low, depth);
+			sheet_high = fmaxf(sheet_high, depth);
+			sheet_box[0] = fminf(sheet_box[0], x);
+			sheet_box[1] = fminf(sheet_box[1], y);
+			sheet_box[2] = fmaxf(sheet_box[2], x);
+			sheet_box[3] = fmaxf(sheet_box[3], y);
+		}
+		const bool placed = worst_m < 0.02 * (double)here.scale && ahead > model->vertex_count / 3 &&
+			depth_low >= (pass == 0 ? nearest : 0.0f) - 1e-5f && depth_high <= furthest + 1e-5f &&
+			depth_high > depth_low;
+		const bool covered = sheet_low > depth_high && sheet_high <= furthest + 1e-5f &&
+			sheet_box[0] <= box[0] && sheet_box[1] <= box[1] && sheet_box[2] >= box[2] && sheet_box[3] >= box[3];
+		if (!placed || !covered)
+			app_log("hangar: pass %d: the worst vertex is %.4f m off, %u ahead, depths %.5f to %.5f in a slice of "
+				"%.5f to %.5f, the sheet's %.5f to %.5f, its box %.3f %.3f %.3f %.3f about %.3f %.3f %.3f %.3f",
+				pass, worst_m, (unsigned)ahead, (double)depth_low, (double)depth_high, (double)nearest,
+				(double)furthest, (double)sheet_low, (double)sheet_high, (double)sheet_box[0], (double)sheet_box[1],
+				(double)sheet_box[2], (double)sheet_box[3], (double)box[0], (double)box[1], (double)box[2],
+				(double)box[3]);
+		check(pass == 0 ? "hangar: the GPU's sums put a model's vertices where its place and axes have them, each at "
+			"a depth within its slice" : "hangar: with the camera within a model's reach, what of it is ahead "
+			"still has a depth no further than its slice", placed);
+		check(pass == 0 ? "hangar: the sheet behind a model is past all of it, within its slice, and covers what "
+			"of the frame the model does" : "hangar: with the camera within a model's reach the sheet covers the "
+			"frame", covered && (pass == 0 || (sheet_box[0] <= -1.0f && sheet_box[1] <= -1.0f &&
+			sheet_box[2] >= 1.0f && sheet_box[3] >= 1.0f)));
+	}
+	check("hangar: an aircraft before the camera is in its view", stands);
+
+	// From far off a model is no shorter on the screen than the least it is drawn at: one seen from straight
+	// above, 190 km up, its nose and its tail through the same sums.
+	Camera high_up = { .lat = 0.0, .lon = 0.0, .altitude = 0.03f };
+	camera_update(&high_up, width / height);
+	Aircraft level = one;
+	level.roll = 0.0f;
+	level.climb_ms = 0.0f;
+	level.altitude_m = 10000.0f;
+	aircraft_fix(&level, false, 5000.0, fix);
+	hangar_stand(model, &level, fix, 5000.0f - 5000.0f, &high_up, length_m, height, &stand);
+	{
+		float matrix[HANGAR_MATRIX_FLOATS];
+		float constants[HANGAR_VERTEX_CONSTANTS];
+		hangar_slice(0, 1, &nearest, &furthest);
+		hangar_constants(model, &stand, &high_up, width / height, nearest, furthest, matrix, constants);
+		float ends[2][2];
+		for (int end = 0; end < 2; end++) {
+			const float share = (end ? 0.5f : -0.5f) * model->length_m / model->reach_m;
+			float from[3];
+			for (int axis = 0; axis < 3; axis++)
+				from[axis] = constants[axis] + constants[12 + axis] * share;
+			const float w = matrix[3] * from[0] + matrix[7] * from[1] + matrix[11] * from[2] + matrix[15];
+			ends[end][0] = (matrix[0] * from[0] + matrix[4] * from[1] + matrix[8] * from[2] + matrix[12]) / w *
+				width * 0.5f;
+			ends[end][1] = (matrix[1] * from[0] + matrix[5] * from[1] + matrix[9] * from[2] + matrix[13]) / w *
+				height * 0.5f;
+		}
+		const float on_screen = hypotf(ends[1][0] - ends[0][0], ends[1][1] - ends[0][1]);
+		const float least = hangar_least_px(stand.away);
+		check("hangar: from 180 km a model is as long on the screen as the least it is drawn at, 22 to 40 pixels",
+			least > 22.0f && least < 40.0f && near(on_screen, least, least * 0.01f) && stand.scale > 50.0f);
+	}
+	check("hangar: the least a model is drawn at is 40 pixels from near and 22 from the furthest it is drawn from",
+		near(hangar_least_px(0.001f), 40.0f, 1e-3f) && near(hangar_least_px(HANGAR_WITHIN), 22.0f, 1e-3f) &&
+		near(hangar_least_px(1.0f), 22.0f, 1e-3f) && hangar_least_px(0.02f) < 40.0f && hangar_least_px(0.02f) > 22.0f);
+
+	// Which of a sky are drawn as models: forty over a place, each 400 m higher than the last and so nearer a
+	// camera 127 km up, then one past the Earth, one too far off and one near but out of the view.
+	static AircraftShown shown;
+	memset(&shown, 0, sizeof shown);
+	shown.base = 1800000000.0;
+	Camera above = { .lat = 0.2, .lon = 0.3, .altitude = 0.02f };
+	camera_update(&above, width / height);
+	const double metre = 1.0 / EARTH_RADIUS_M;
+	uint32_t made = 0;
+	for (uint32_t i = 0; i < 43; i++) {
+		double north_m = ((double)(i / 8) - 2.0) * 1500.0;
+		double east_m = ((double)(i % 8) - 3.5) * 1500.0;
+		double lon = 0.3;
+		double lat = 0.2;
+		if (i == 40) {
+			lat = -0.2;
+			lon = 0.3 - 3.14159265358979;
+		} else if (i == 41) {
+			east_m = 400000.0;
+			north_m = 0.0;
+		} else if (i == 42) {
+			east_m = 0.0;
+			north_m = 150000.0;
+		}
+		Aircraft *const each = &shown.list[made];
+		*each = (Aircraft){ .id = 0x100 + i, .lat = (float)(lat + north_m * metre),
+			.lon = (float)(lon + east_m * metre / cos(lat)), .altitude_m = 2000.0f + 400.0f * (float)(i < 40 ? i : 5),
+			.speed_ms = 200.0f, .track = 0.5f * (float)i, .seen = shown.base };
+		aircraft_fix(each, false, shown.base, shown.fix[made]);
+		made++;
+	}
+	shown.count = made;
+	static HangarChosen chosen[HANGAR_SHOWN_MAX];
+	float within = -1.0f;
+	uint32_t picked = hangar_choose(&hangar, &shown, &above, 10.0f, height, chosen, &within);
+	bool ordered = picked == HANGAR_SHOWN_MAX;
+	bool nearer = true;
+	bool agree = true;
+	bool is_chosen[43] = { false };
+	for (uint32_t i = 0; i < picked; i++) {
+		ordered = ordered && (i == 0 || chosen[i].stand.away <= chosen[i - 1].stand.away) && chosen[i].index < 40;
+		if (chosen[i].index < 43)
+			is_chosen[chosen[i].index] = true;
+	}
+	const float eye[3] = { above.eye.x, above.eye.y, above.eye.z };
+	for (uint32_t i = 0; i < 40; i++) {
+		float at[3];
+		aircraft_place(shown.fix[i], 10.0f, at);
+		const float off_by = sqrtf((at[0] - eye[0]) * (at[0] - eye[0]) + (at[1] - eye[1]) * (at[1] - eye[1]) +
+			(at[2] - eye[2]) * (at[2] - eye[2]));
+		// The pictures are drawn of those no nearer than `within` (plane.vert): each is a model or a picture.
+		agree = agree && (off_by < within) == is_chosen[i];
+		nearer = nearer && is_chosen[i] == (i >= 16);
+	}
+	check("hangar: of forty in the view the 24 nearest are drawn as models, the furthest first", ordered && nearer &&
+		picked > 0 && chosen[0].index == 16 && chosen[picked - 1].index == 39);
+	check("hangar: the distance the pictures are drawn from has every one of them a model or a picture, none both",
+		agree && within > 0.0f && within < HANGAR_WITHIN);
+	float plane_constants[AIRCRAFT_VERTEX_CONSTANTS];
+	aircraft_vertex_constants(&above, 10.0f, width, height, within, plane_constants);
+	check("hangar: plane.vert is told that distance", plane_constants[16 + 13] == within);
+	shown.count = 5;
+	picked = hangar_choose(&hangar, &shown, &above, 10.0f, height, chosen, &within);
+	check("hangar: with five in the view all five are models, and the pictures are drawn from past them all",
+		picked == 5 && within > chosen[0].stand.away && within <= HANGAR_WITHIN);
+	shown.count = made;
+	picked = hangar_choose(&hangar, &shown, &above, 10.0f + (float)AIRCRAFT_BELIEVED_S + 1.0f, height, chosen, &within);
+	check("hangar: one unheard for five minutes is no model", picked == 0 && within == 0.0f);
+	above.altitude = 0.06f;
+	camera_update(&above, width / height);
+	check("hangar: from over 300 km up none is drawn as a model, and none with no models or no sky",
+		hangar_choose(&hangar, &shown, &above, 10.0f, height, chosen, &within) == 0 && within == 0.0f &&
+		hangar_choose(NULL, &shown, &camera, 10.0f, height, chosen, &within) == 0 &&
+		hangar_choose(&hangar, NULL, &camera, 10.0f, height, chosen, &within) == 0);
+	free(file);
+}
+
+// The car's engine and gearbox (src/motor.h).
+static void check_motor(void)
+{
+	const float step = 1.0f / 60.0f;
+	Motor motor;
+	motor_start(&motor);
+	check("motor: an engine just started is at rest in first gear",
+		motor.running && motor.rpm == MOTOR_IDLE_RPM && motor.gear == 1 && motor.throttle == 0.0f);
+	bool rests = true;
+	for (uint32_t i = 0; i < 180; i++) {
+		motor_step(&motor, step, 0.0f, 0.0f, false);
+		rests = rests && near(motor.rpm, MOTOR_IDLE_RPM, 1.0f) && motor.gear == 1;
+	}
+	check("motor: at a stand with no foot on the pedal it stays at rest",
+		rests && motor.changes == 0 && fabsf(motor.load) < 0.01f);
+	for (uint32_t i = 0; i < 120; i++)
+		motor_step(&motor, step, 0.0f, 1.0f, false);
+	check("motor: with the pedal down in a car that doesn't move it comes up to where it pulls, and no further",
+		near(motor.rpm, MOTOR_STALL_RPM, 5.0f) && motor.gear == 1 && near(motor.throttle, 1.0f, 1e-3f) &&
+		motor.load > 0.95f && motor.changes == 0);
+
+	// From rest to 50 m/s in 20 s with the pedal down: up through the gears, the engine's turns falling at
+	// each change, and never past the most it turns.
+	motor_start(&motor);
+	bool within = true;
+	bool upward = true;
+	uint32_t falls = 0;
+	uint32_t changed_at = 0;
+	float rpm_at_change = 0.0f;
+	bool watching = false;
+	for (uint32_t i = 0; i < 1200; i++) {
+		const int32_t gear = motor.gear;
+		const float rpm = motor.rpm;
+		motor_step(&motor, step, 50.0f * (float)(i + 1) / 1200.0f, 1.0f, false);
+		within = within && motor.rpm >= MOTOR_IDLE_RPM * 0.9f && motor.rpm <= MOTOR_MOST_RPM;
+		upward = upward && (motor.gear == gear || motor.gear == gear + 1);
+		if (motor.gear != gear) {
+			changed_at = i;
+			rpm_at_change = rpm;
+			watching = true;
+			upward = upward && rpm > 5800.0f && motor.throttle < 0.9f;
+		}
+		if (watching && i == changed_at + 24) {
+			falls += motor.rpm < rpm_at_change - 1200.0f;
+			watching = false;
+		}
+	}
+	check("motor: with the pedal down it goes up through the gears near the most it turns, to fourth at 50 m/s",
+		upward && motor.gear == 4 && motor.changes == 3 && near(motor.rpm, motor_wheels_rpm(4, 50.0f), 60.0f));
+	check("motor: the engine's turns fall at each change up, and are never past the most nor under its rest",
+		falls == 3 && within);
+	for (uint32_t i = 0; i < 90; i++)
+		motor_step(&motor, step, 50.0f, 0.0f, false);
+	check("motor: with the foot off at speed it changes up, the throttle shuts and the wheels turn the engine",
+		motor.gear == 5 && motor.throttle < 0.01f && motor.load < -0.8f &&
+		near(motor.rpm, motor_wheels_rpm(5, 50.0f), 60.0f));
+	bool downward = true;
+	for (uint32_t i = 0; i < 600; i++) {
+		const int32_t gear = motor.gear;
+		motor_step(&motor, step, 50.0f * (1.0f - (float)(i + 1) / 600.0f), 0.0f, true);
+		downward = downward && (motor.gear == gear || motor.gear == gear - 1) && motor.rpm >= MOTOR_IDLE_RPM * 0.9f;
+	}
+	check("motor: braking to a stand it comes down through the gears to first, the engine at rest",
+		downward && motor.gear == 1 && near(motor.rpm, MOTOR_IDLE_RPM, 30.0f) && motor.changes == 8);
+	for (uint32_t i = 0; i < 120; i++)
+		motor_step(&motor, step, -2.0f, -1.0f, false);
+	check("motor: backwards it is in the one gear it has for that, and the pedal opens the throttle",
+		motor.gear == -1 && near(motor.throttle, 1.0f, 1e-3f) && near(motor.rpm, MOTOR_STALL_RPM, 5.0f));
+	motor_step(&motor, step, 3.0f, 1.0f, false);
+	check("motor: forwards again it is in first", motor.gear == 1);
+	check("motor: the wheels' turns in a gear are the speed's, either way, a gear it hasn't being the nearest it has",
+		near(motor_wheels_rpm(1, 10.0f), 4330.0f, 0.5f) && near(motor_wheels_rpm(5, -10.0f), 900.0f, 0.5f) &&
+		near(motor_wheels_rpm(9, 10.0f), 900.0f, 0.5f) && near(motor_wheels_rpm(0, 10.0f), 4330.0f, 0.5f) &&
+		near(motor_wheels_rpm(-1, -5.0f), 2350.0f, 0.5f));
+	Motor off = { 0 };
+	motor_step(&off, step, 20.0f, 1.0f, false);
+	check("motor: an engine that was never started turns at nothing", off.rpm == 0.0f && off.gear == 0);
+}
+
+static void sound_put(uint8_t *at, uint32_t value)
+{
+	at[0] = (uint8_t)(value >> 24);
+	at[1] = (uint8_t)(value >> 16);
+	at[2] = (uint8_t)(value >> 8);
+	at[3] = (uint8_t)value;
+}
+
+// How loud a channel of some frames is, the root of the mean of its squares, and how often it goes from under
+// nothing to over it.
+static float sound_loud(const float *frames, uint32_t count, uint32_t channel, uint32_t *rises)
+{
+	double sum = 0.0;
+	float before = 0.0f;
+	*rises = 0;
+	for (uint32_t f = 0; f < count; f++) {
+		const float *const samples = frames + (size_t)f * SOUND_FRAME_FLOATS + (size_t)channel * SOUND_FRAME_SAMPLES;
+		for (uint32_t s = 0; s < SOUND_FRAME_SAMPLES; s++) {
+			sum += (double)samples[s] * (double)samples[s];
+			*rises += before < 0.0f && samples[s] >= 0.0f;
+			before = samples[s] != 0.0f ? samples[s] : before;
+		}
+	}
+	return (float)sqrt(sum / ((double)count * SOUND_FRAME_SAMPLES));
+}
+
+// The car's sound (src/sound.h): the bank of recordings and the mixer.
+static void check_sound(void)
+{
+	// A bank made here: the engine at 1,000 turns a minute, a wave of 40 Hz, and at 3,000, one of 120 Hz, each a
+	// whole number of waves long; a tyre's slide; and a thump.
+	enum { CLIPS = 4, SAMPLES = 4800, TABLE = SOUND_HEADER_BYTES + CLIPS * SOUND_CLIP_BYTES };
+	static uint8_t made[TABLE + CLIPS * SAMPLES * 2];
+	static const uint32_t uses[CLIPS] = { SOUND_USE_ENGINE_ON, SOUND_USE_ENGINE_ON, SOUND_USE_SKID, SOUND_USE_THUMP };
+	static const uint32_t rpms[CLIPS] = { 3000, 1000, 0, 0 };
+	static const double waves[CLIPS] = { 12.0, 4.0, 150.0, 9.0 };
+	memcpy(made, SOUND_MAGIC, 4);
+	sound_put(made + 4, CLIPS);
+	for (uint32_t clip = 0; clip < CLIPS; clip++) {
+		uint8_t *const at = made + SOUND_HEADER_BYTES + clip * SOUND_CLIP_BYTES;
+		const uint32_t start = TABLE + clip * SAMPLES * 2;
+		sound_put(at, uses[clip]);
+		sound_put(at + 4, rpms[clip]);
+		sound_put(at + 8, 48000);
+		sound_put(at + 12, SAMPLES);
+		sound_put(at + 16, start);
+		sound_put(at + 20, clip == 2 ? 480 : 0);
+		for (uint32_t s = 0; s < SAMPLES; s++) {
+			const double fades = clip == 3 ? exp(-(double)s / 900.0) : 1.0;
+			const int32_t value = (int32_t)lrint(sin(6.283185307179586 * waves[clip] * (double)s / SAMPLES) * 9000.0 * fades);
+			made[start + s * 2] = (uint8_t)((uint32_t)value >> 8);
+			made[start + s * 2 + 1] = (uint8_t)value;
+		}
+	}
+	static SoundBank bank;
+	const bool opened = sound_bank_open(&bank, made, sizeof made);
+	check("sound: a bank's clips are read, each with what it is for, its speed, its rate and where it loops from",
+		opened && bank.clip_count == CLIPS && bank.clips[0].use == SOUND_USE_ENGINE_ON && bank.clips[0].rpm == 3000.0f &&
+		bank.clips[1].rpm == 1000.0f && bank.clips[1].rate_hz == 48000.0f && bank.clips[1].count == SAMPLES &&
+		bank.clips[2].use == SOUND_USE_SKID && bank.clips[2].loop_from == 480 &&
+		bank.clips[3].samples == made + TABLE + 3 * SAMPLES * 2);
+	static SoundBank other;
+	static uint8_t spoilt[sizeof made];
+	bool refused = !sound_bank_open(&other, made, sizeof made - 2) && !sound_bank_open(&other, made, TABLE - 1) &&
+		!sound_bank_open(&other, made + 1, sizeof made - 1) && !sound_bank_open(&other, made, 7);
+	memcpy(spoilt, made, sizeof made);
+	sound_put(spoilt + SOUND_HEADER_BYTES, SOUND_USES);
+	refused = refused && !sound_bank_open(&other, spoilt, sizeof spoilt);
+	memcpy(spoilt, made, sizeof made);
+	sound_put(spoilt + SOUND_HEADER_BYTES + 20, SAMPLES - 4);
+	refused = refused && !sound_bank_open(&other, spoilt, sizeof spoilt);
+	memcpy(spoilt, made, sizeof made);
+	sound_put(spoilt + SOUND_HEADER_BYTES + 16, (uint32_t)sizeof made - 100);
+	refused = refused && !sound_bank_open(&other, spoilt, sizeof spoilt);
+	memcpy(spoilt, made, sizeof made);
+	sound_put(spoilt + 4, SOUND_CLIPS_MAX + 1);
+	refused = refused && !sound_bank_open(&other, spoilt, sizeof spoilt) && other.clip_count == 0;
+	check("sound: a bank cut short, one with another name, and one whose clip is for nothing, loops from past its "
+		"end or reaches past the file are refused", refused);
+	check("sound: no file at all is a bank with no clips", sound_bank_open(&other, NULL, 0) && other.clip_count == 0);
+	if (!opened)
+		return;
+
+	enum { FRAMES = 188 };
+	static float frames[FRAMES * SOUND_FRAME_FLOATS];
+	Sound *const sound = sound_create(&bank);
+	check("sound: a mixer is made", sound != NULL);
+	if (!sound)
+		return;
+	SoundScene scene = { 0 };
+	bool silent = true;
+	for (uint32_t f = 0; f < 20; f++) {
+		sound_mix(sound, &scene, frames);
+		for (uint32_t i = 0; i < SOUND_FRAME_FLOATS; i++)
+			silent = silent && frames[i] == 0.0f;
+	}
+	check("sound: with no car there is silence, and the mixer counts what it makes",
+		silent && sound_made(sound) == 20 * SOUND_FRAME_SAMPLES && sound_peak(sound) == 0.0f);
+
+	// A car at a stand, the engine at each recording's own speed: that recording as it is, 40 waves a second
+	// and 120. The first second is the engine starting; the next is listened to.
+	uint32_t rises = 0;
+	scene.car = true;
+	scene.starts = 1;
+	scene.throttle = 0.5f;
+	scene.load = 0.5f;
+	bool bounded = true;
+	bool centre = true;
+	float loud[3] = { 0.0f, 0.0f, 0.0f };
+	uint32_t waves_heard[3] = { 0, 0, 0 };
+	static const float speeds[3] = { 1000.0f, 3000.0f, 2000.0f };
+	for (uint32_t which = 0; which < 3; which++) {
+		scene.rpm = speeds[which];
+		for (uint32_t pass = 0; pass < 2; pass++)
+			for (uint32_t f = 0; f < FRAMES; f++)
+				sound_mix(sound, &scene, frames + (size_t)f * SOUND_FRAME_FLOATS);
+		for (size_t i = 0; i < (size_t)FRAMES * SOUND_FRAME_FLOATS; i++)
+			bounded = bounded && isfinite(frames[i]) && fabsf(frames[i]) <= 1.0f;
+		loud[which] = sound_loud(frames, FRAMES, 0, &waves_heard[which]);
+		centre = centre && sound_loud(frames, FRAMES, 2, &rises) == 0.0f && sound_loud(frames, FRAMES, 3, &rises) == 0.0f &&
+			near(sound_loud(frames, FRAMES, 1, &rises), loud[which], 1e-6f) &&
+			near(sound_loud(frames, FRAMES, 4, &rises), loud[which] * 0.22f, loud[which] * 0.01f);
+	}
+	app_log("sound: the made-up engine at 1,000, 3,000 and 2,000 turns a minute is %.3f, %.3f and %.3f loud and "
+		"goes up through nothing %u, %u and %u times a second", (double)loud[0], (double)loud[1], (double)loud[2],
+		(unsigned)waves_heard[0], (unsigned)waves_heard[1], (unsigned)waves_heard[2]);
+	// 188 frames are 1.0027 s.
+	check("sound: the engine at a recording's own speed is that recording as it was made, 40 waves a second at "
+		"1,000 turns a minute and 120 at 3,000", waves_heard[0] >= 39 && waves_heard[0] <= 41 &&
+		waves_heard[1] >= 119 && waves_heard[1] <= 122 && loud[0] > 0.03f && loud[1] > 0.03f);
+	check("sound: between two recordings the engine is both, each played at the speed between, and as loud",
+		waves_heard[2] > waves_heard[0] + 15 && waves_heard[2] < waves_heard[1] - 15 && loud[2] > loud[0] * 0.6f &&
+		loud[2] < loud[0] * 1.7f);
+	check("sound: every sample is a number from -1 to 1, the engine is in front and a little behind, and nothing "
+		"is in the middle or the low channel", bounded && centre);
+
+	// A slide, a scrape and a thump each add to the engine at a stand, and are gone again after; at speed the
+	// road and the wind are heard with it.
+	scene.rpm = 3000.0f;
+	for (uint32_t pass = 0; pass < 2; pass++)
+		for (uint32_t f = 0; f < FRAMES; f++)
+			sound_mix(sound, &scene, frames + (size_t)f * SOUND_FRAME_FLOATS);
+	const float standing = sound_loud(frames, FRAMES, 0, &rises);
+	scene.squeal = 1.0f;
+	for (uint32_t f = 0; f < FRAMES; f++)
+		sound_mix(sound, &scene, frames + (size_t)f * SOUND_FRAME_FLOATS);
+	const float sliding = sound_loud(frames, FRAMES, 0, &rises);
+	scene.squeal = 0.0f;
+	scene.scrape = 1.0f;
+	for (uint32_t pass = 0; pass < 2; pass++)
+		for (uint32_t f = 0; f < FRAMES; f++)
+			sound_mix(sound, &scene, frames + (size_t)f * SOUND_FRAME_FLOATS);
+	const float scraping = sound_loud(frames, FRAMES, 0, &rises);
+	scene.scrape = 0.0f;
+	for (uint32_t pass = 0; pass < 3; pass++)
+		for (uint32_t f = 0; f < FRAMES; f++)
+			sound_mix(sound, &scene, frames + (size_t)f * SOUND_FRAME_FLOATS);
+	const float after = sound_loud(frames, FRAMES, 0, &rises);
+	scene.thumps++;
+	scene.thump = 1.0f;
+	for (uint32_t f = 0; f < 24; f++)
+		sound_mix(sound, &scene, frames + (size_t)f * SOUND_FRAME_FLOATS);
+	const float thumped = sound_loud(frames, 24, 0, &rises);
+	const float low = sound_loud(frames, 24, 3, &rises);
+	scene.speed_ms = 30.0f;
+	for (uint32_t pass = 0; pass < 2; pass++)
+		for (uint32_t f = 0; f < FRAMES; f++)
+			sound_mix(sound, &scene, frames + (size_t)f * SOUND_FRAME_FLOATS);
+	const float at_speed = sound_loud(frames, FRAMES, 0, &rises);
+	bool at_speed_bounded = true;
+	for (size_t i = 0; i < (size_t)FRAMES * SOUND_FRAME_FLOATS; i++)
+		at_speed_bounded = at_speed_bounded && isfinite(frames[i]) && fabsf(frames[i]) <= 1.0f;
+	app_log("sound: at a stand the front left channel is %.3f loud, %.3f sliding, %.3f scraping, %.3f after, and %.3f "
+		"over a thump's eighth of a second, the low channel %.3f; at 30 m/s it is %.3f", (double)standing,
+		(double)sliding, (double)scraping, (double)after, (double)thumped, (double)low, (double)at_speed);
+	check("sound: a tyre that slides and a wall scraped along are each heard, and are gone again after",
+		sliding > standing * 1.1f && scraping > standing * 1.1f && near(after, standing, standing * 0.03f));
+	check("sound: a thump is heard, and in the low channel too", thumped > after * 1.1f && low > 0.01f);
+	check("sound: at speed the road and the wind are heard with the engine, and no louder than three of it",
+		at_speed > after * 1.05f && at_speed < after * 3.0f && at_speed_bounded);
+
+	// A truck passing on the right is heard on the right, and is gone when it has gone.
+	scene.passers[0] = (SoundPasser){ .id = 7, .away_m = 6.0f, .side = 1.0f, .ahead = 0.0f, .speed_ms = 20.0f,
+		.nearing_ms = 0.0f, .heavy = 1.0f };
+	scene.passer_count = 1;
+	scene.speed_ms = 0.0f;
+	scene.rpm = 1000.0f;
+	for (uint32_t pass = 0; pass < 2; pass++)
+		for (uint32_t f = 0; f < FRAMES; f++)
+			sound_mix(sound, &scene, frames + (size_t)f * SOUND_FRAME_FLOATS);
+	const float left = sound_loud(frames, FRAMES, 0, &rises);
+	const float right = sound_loud(frames, FRAMES, 1, &rises);
+	scene.passer_count = 0;
+	for (uint32_t pass = 0; pass < 3; pass++)
+		for (uint32_t f = 0; f < FRAMES; f++)
+			sound_mix(sound, &scene, frames + (size_t)f * SOUND_FRAME_FLOATS);
+	const float gone_left = sound_loud(frames, FRAMES, 0, &rises);
+	const float gone_right = sound_loud(frames, FRAMES, 1, &rises);
+	app_log("sound: with a truck 6 m to the right the left channel is %.3f loud and the right %.3f; with it gone "
+		"%.3f and %.3f", (double)left, (double)right, (double)gone_left, (double)gone_right);
+	check("sound: a truck that passes on the right is heard on the right, and no more when it has gone",
+		right > left * 1.05f && near(gone_right, gone_left, gone_left * 0.01f) && gone_right < right);
+
+	// Out of the car again, it dies away to silence.
+	scene.car = false;
+	for (uint32_t pass = 0; pass < 3; pass++)
+		for (uint32_t f = 0; f < FRAMES; f++)
+			sound_mix(sound, &scene, frames + (size_t)f * SOUND_FRAME_FLOATS);
+	bool quiet = true;
+	for (size_t i = (size_t)(FRAMES - 1) * SOUND_FRAME_FLOATS; i < (size_t)FRAMES * SOUND_FRAME_FLOATS; i++)
+		quiet = quiet && frames[i] == 0.0f;
+	check("sound: out of the car it dies away to silence, and the loudest it was made is known",
+		quiet && sound_peak(sound) > 0.05f && sound_peak(sound) < 3.5f);
+	sound_free(sound);
+
+	// With no recordings the engine is made of sums, and is still heard.
+	Sound *const sums = sound_create(&other);
+	bool summed = sums != NULL;
+	if (sums) {
+		scene = (SoundScene){ .car = true, .rpm = 2500.0f, .throttle = 0.6f, .load = 0.6f, .starts = 1 };
+		for (uint32_t f = 0; f < FRAMES; f++)
+			sound_mix(sums, &scene, frames + (size_t)f * SOUND_FRAME_FLOATS);
+		for (size_t i = 0; i < (size_t)FRAMES * SOUND_FRAME_FLOATS; i++)
+			summed = summed && isfinite(frames[i]) && fabsf(frames[i]) <= 1.0f;
+		summed = summed && sound_loud(frames, FRAMES, 0, &rises) > 0.01f;
+		sound_free(sums);
+	}
+	check("sound: with no recordings the engine is made of sums, and is heard", summed);
+
+	// The bank the build made of the recordings (tools/sounds.c).
+	const char *const folder = getenv("APP_ATLAS");
+	char path[512];
+	(void)snprintf(path, sizeof path, "%s/sounds.bin", folder ? folder : ".");
+	size_t size_bytes = 0;
+	uint8_t *const file = read_file(path, &size_bytes);
+	static SoundBank built;
+	const bool read = file && sound_bank_open(&built, file, size_bytes) && built.clip_count > 0;
+	check("sound: the bank the build made of the recordings is read", read);
+	if (!read) {
+		free(file);
+		return;
+	}
+	uint32_t engines = 0;
+	uint32_t others[SOUND_USES] = { 0 };
+	bool rising = true;
+	bool meet = true;
+	float rpm_before = 0.0f;
+	for (uint32_t i = 0; i < built.clip_count; i++) {
+		const SoundClip *const clip = &built.clips[i];
+		others[clip->use]++;
+		const bool loops = clip->use == SOUND_USE_ENGINE_ON || clip->use == SOUND_USE_SKID;
+		if (clip->use == SOUND_USE_ENGINE_ON) {
+			engines++;
+			rising = rising && clip->rpm > rpm_before && clip->rpm >= 800.0f && clip->rpm <= 8000.0f &&
+				clip->count > (uint32_t)clip->rate_hz;
+			rpm_before = clip->rpm;
+		}
+		if (!loops)
+			continue;
+		// Where a loop's end meets its start, the step is no more than the greatest step within it.
+		float greatest = 0.0f;
+		float before = 0.0f;
+		for (uint32_t s = clip->loop_from; s < clip->count; s++) {
+			const uint8_t *const at = clip->samples + (size_t)s * 2;
+			const float value = (float)(int16_t)((uint16_t)at[0] << 8 | at[1]);
+			if (s > clip->loop_from)
+				greatest = fmaxf(greatest, fabsf(value - before));
+			before = value;
+		}
+		const uint8_t *const first = clip->samples + (size_t)clip->loop_from * 2;
+		const float seam = fabsf((float)(int16_t)((uint16_t)first[0] << 8 | first[1]) - before);
+		meet = meet && seam <= greatest && greatest > 0.0f;
+	}
+	check("sound: the engine's recordings are in order of the speed each is of, a second or more each, with one "
+		"of a slide, one of the engine started and one of a thump",
+		engines >= 5 && rising && others[SOUND_USE_SKID] == 1 && others[SOUND_USE_START] == 1 &&
+		others[SOUND_USE_THUMP] >= 1);
+	check("sound: a loop's end meets its start with no more of a step than there is within it", meet);
+	Sound *const real = sound_create(&built);
+	bool heard = real != NULL;
+	if (real) {
+		// Through the gears: the engine from its rest to near the most it turns in six seconds, at speed.
+		scene = (SoundScene){ .car = true, .throttle = 1.0f, .load = 1.0f, .starts = 1 };
+		double sum = 0.0;
+		bool numbers = true;
+		for (uint32_t f = 0; f < FRAMES * 6; f++) {
+			scene.rpm = 900.0f + 5600.0f * (float)f / (float)(FRAMES * 6);
+			scene.speed_ms = 40.0f * (float)f / (float)(FRAMES * 6);
+			sound_mix(real, &scene, frames);
+			for (uint32_t s = 0; s < SOUND_FRAME_SAMPLES; s++) {
+				numbers = numbers && isfinite(frames[s]) && fabsf(frames[s]) <= 1.0f;
+				sum += (double)frames[s] * (double)frames[s];
+			}
+		}
+		const double level = sqrt(sum / ((double)FRAMES * 6.0 * SOUND_FRAME_SAMPLES));
+		app_log("sound: the car's own engine through six seconds from its rest to 6,500 turns a minute is %.3f loud, "
+			"the loudest sample made %.2f", level, (double)sound_peak(real));
+		heard = numbers && level > 0.05 && level < 0.6 && sound_peak(real) < 3.0f;
+		sound_free(real);
+	}
+	check("sound: the car's own engine through the gears is heard, neither faint nor past what a speaker takes",
+		heard);
+	free(file);
+}
+
 int main(void)
 {
 	check_axes();
@@ -7302,6 +8272,9 @@ int main(void)
 	check_cams();
 	check_traffic();
 	check_fleet();
+	check_hangar();
+	check_motor();
+	check_sound();
 	app_log_checks();
 	return failed ? 1 : 0;
 }

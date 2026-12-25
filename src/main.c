@@ -19,6 +19,7 @@
 
 #include "aircraft_loader.h"
 #include "app_log.h"
+#include "assets.h"
 #include "cams_loader.h"
 #include "camera.h"
 #include "car.h"
@@ -30,10 +31,12 @@
 #include "guard_watch.h"
 #include "http.h"
 #include "map_loader.h"
+#include "motor.h"
 #include "net.h"
 #include "leaves.h"
 #include "roadbed.h"
 #include "shot.h"
+#include "sound_out.h"
 #include "street_loader.h"
 #include "sun.h"
 #include "terrain_loader.h"
@@ -66,7 +69,7 @@ enum {
 	CHECK_TOLERANCE = 40,
 	CHECK_DISTINCT = 60,
 	TEXT_LINE_MAX = 160,
-	CREDITS_MAX = 8,
+	CREDITS_MAX = 10,
 	// The room for the names of whose pictures Google's tiles in view are: a line of the screen.
 	OWNERS_MAX = 100,
 	// How long the network is silent, with requests waiting, before the screen says so.
@@ -410,6 +413,20 @@ typedef struct {
 	bool video_checked;
 	uint32_t traffic_vehicles_most;
 	uint32_t traffic_walkers_most;
+	// Where the car is in the traffic's window, metres east and north, while the traffic is on.
+	float traffic_car_at[2];
+	bool traffic_car_known;
+	// The car's sound (sound.h): whether the console gives any, the engine the sound has (motor.h), what is
+	// heard, and the car as it was a frame ago, by which its turning and its slowing are known.
+	bool sound_on;
+	Motor motor;
+	SoundScene sound_scene;
+	bool sound_before_known;
+	float sound_heading;
+	float sound_speed;
+	double sound_slid;
+	float sound_seconds;
+	bool sound_checked;
 	MinimapWindow map_window;
 	uint32_t map_number;
 	bool map_shown;
@@ -1434,6 +1451,9 @@ static void toggle_car(App *app)
 	app->chase_view = CHASE_ABOVE;
 	app->chase_lead = 0.0f;
 	app->cars_placed++;
+	motor_start(&app->motor);
+	app->sound_scene.starts++;
+	app->sound_before_known = false;
 	app_log("app: a car was placed, from %.2f km up", (double)camera->height * EARTH_RADIUS_KM);
 }
 
@@ -1455,6 +1475,11 @@ static void drive_car(App *app, const INPUT_GAMEPAD *pad, uint16_t pressed, floa
 		bed_frame(app);
 		car_drive(&app->car, &app->globe.car.model, seconds, &controls, car_ground, app);
 		app->car_stopped += app->car.blocked && !was_blocked;
+		// Something met: heard as hard as the car was fast.
+		if (app->car.blocked && !was_blocked && speed_before > 0.8f) {
+			app->sound_scene.thumps++;
+			app->sound_scene.thump = fminf(speed_before / 14.0f, 1.0f);
+		}
 		app->car_fastest = fmaxf(app->car_fastest, speed_before);
 		app->car_seconds += seconds;
 	}
@@ -2017,6 +2042,12 @@ static bool picked_card(const App *app, char text[AIRCRAFT_TEXT_MAX], int32_t *x
 	if (!app->spot_picked || !shown || app->spots[0].index >= shown->count)
 		return false;
 	aircraft_describe(&shown->list[app->spots[0].index], text);
+	// What kind of aircraft its type is, in words, where it said its type.
+	const Aircraft *const picked = &shown->list[app->spots[0].index];
+	const size_t written = strlen(text);
+	if (picked->type[0] && written < AIRCRAFT_TEXT_MAX)
+		(void)snprintf(text + written, AIRCRAFT_TEXT_MAX - written, "  %s",
+			aircraft_kind_name(aircraft_kind(picked)));
 	*width = text_letters(text) * (int32_t)XSDK_TEXT_CELL_WIDTH;
 	const int32_t beside = AIRCRAFT_RING_PX + 12;
 	const int32_t right = (int32_t)app->spots[0].x + beside;
@@ -2799,6 +2830,7 @@ static bool traffic_ground(void *context, float east, float north, float *metres
 // the sphere drawn.
 static void traffic_update(App *app, float seconds, bool checking)
 {
+	app->traffic_car_known = false;
 	const float amount = traffic_amount(app, checking);
 	const MinimapWindow *const window = &app->map_window;
 	app->traffic_on = amount > 0.0f && window->known;
@@ -2851,6 +2883,9 @@ static void traffic_update(App *app, float seconds, bool checking)
 		car_on_map(app, &car_lat, &car_lon);
 		about.car = true;
 		minimap_place(window, car_lat, car_lon, &about.car_at[0], &about.car_at[1]);
+		app->traffic_car_at[0] = about.car_at[0];
+		app->traffic_car_at[1] = about.car_at[1];
+		app->traffic_car_known = true;
 		about.car_heading = app->car.heading;
 		about.car_speed = app->driving ? app->car.speed : 0.0f;
 		if (driven) {
@@ -2892,6 +2927,114 @@ static void traffic_update(App *app, float seconds, bool checking)
 		app_check("traffic: where people walk, they were drawn too (none where no fine mesh is held)",
 			app->traffic_walkers_most == 0 || app->globe.traffic.vehicles_most == 0 ||
 				app->globe.traffic.walkers_most > 0);
+	}
+}
+
+// What is heard (sound.h): the driven car's engine, as fast as one would turn in a car that goes so
+// (motor.h), its tyres when it is turned or braked harder than they hold, what it scrapes along and knocks
+// into, and the nearest of the traffic, from where each is. Silence without a car.
+static void sound_frame(App *app, float seconds)
+{
+	SoundScene *const scene = &app->sound_scene;
+	if (!app->sound_on)
+		return;
+	if (!app->driving || !app->car.placed) {
+		if (scene->car) {
+			scene->car = false;
+			scene->passer_count = 0;
+			sound_out_set(scene);
+		}
+		app->sound_before_known = false;
+		return;
+	}
+	const bool rails = app->street_view;
+	const float speed = rails ? app->rail_speed : app->car.speed;
+	const bool braking = rails ? app->rail_pedal < -0.1f && speed > 0.3f : app->car.braking;
+	motor_step(&app->motor, seconds, speed, app->rail_pedal, braking);
+
+	// How hard it is turned and slowed, in the weights of the car: tyres squeal from three quarters of one
+	// sideways, and under a brake that takes more than a road gives. And how fast it goes along a wall.
+	float squeal = 0.0f;
+	float scrape = 0.0f;
+	if (app->sound_before_known && seconds > 1e-4f && !rails) {
+		float turned = app->car.heading - app->sound_heading;
+		turned -= 6.2831853f * floorf(turned / 6.2831853f + 0.5f);
+		const float sideways = fabsf(speed * turned / seconds) / 9.81f;
+		const float slowing = (app->sound_speed - fabsf(speed)) / seconds / 9.81f;
+		squeal = fminf(fmaxf((sideways - 0.75f) / 0.5f, 0.0f), 1.0f);
+		if (fabsf(speed) > 3.0f)
+			squeal = fmaxf(squeal, 0.8f * fminf(fmaxf((slowing - 1.25f) / 0.35f, 0.0f), 1.0f));
+		scrape = fminf(fmaxf((float)(app->car.slid - app->sound_slid) / seconds / 5.0f, 0.0f), 1.0f);
+	}
+	scene->car = true;
+	// At rest an engine is never quite even.
+	scene->rpm = app->motor.rpm + (app->motor.rpm < 1100.0f ? 16.0f * sinf(app->motor.wobble) : 0.0f);
+	scene->throttle = app->motor.throttle;
+	scene->load = app->motor.load;
+	scene->speed_ms = speed;
+	scene->squeal = squeal;
+	scene->scrape = scrape;
+	// The listener is where the camera is: over the car, far behind it, or close behind it.
+	scene->far = rails ? 0.2f : app->chase_view == CHASE_ABOVE ? 0.7f : app->chase_view == CHASE_FAR ? 0.45f : 0.15f;
+
+	// The four of the traffic's vehicles nearest the car, the nearest first.
+	scene->passer_count = 0;
+	if (app->traffic_on && app->traffic_made && app->traffic_car_known && !rails) {
+		const float ahead[2] = { sinf(app->car.heading), cosf(app->car.heading) };
+		const float right[2] = { ahead[1], -ahead[0] };
+		for (uint32_t i = 0; i < TRAFFIC_VEHICLES_MAX; i++) {
+			const TrafficVehicle *const vehicle = &app->traffic.vehicles[i];
+			if (!vehicle->alive || vehicle->shown < 0.5f)
+				continue;
+			const float off[2] = { vehicle->at[0] - app->traffic_car_at[0], vehicle->at[1] - app->traffic_car_at[1] };
+			const float away = sqrtf(off[0] * off[0] + off[1] * off[1]);
+			if (away > 70.0f)
+				continue;
+			uint32_t at = scene->passer_count < SOUND_PASSERS_MAX ? scene->passer_count : SOUND_PASSERS_MAX;
+			while (at > 0 && scene->passers[at - 1].away_m > away) {
+				if (at < SOUND_PASSERS_MAX)
+					scene->passers[at] = scene->passers[at - 1];
+				at--;
+			}
+			if (at >= SOUND_PASSERS_MAX)
+				continue;
+			const float near = fmaxf(away, 1.0f);
+			// How fast the two come together: by how each goes along the line between them.
+			const float going[2] = { sinf(vehicle->heading) * vehicle->speed - ahead[0] * speed,
+				cosf(vehicle->heading) * vehicle->speed - ahead[1] * speed };
+			const uint8_t type = vehicle->model < app->traffic.model_count ? app->traffic.models[vehicle->model].type : 0;
+			scene->passers[at] = (SoundPasser){
+				.id = i + 1,
+				.away_m = away,
+				.side = (off[0] * right[0] + off[1] * right[1]) / near,
+				.ahead = (off[0] * ahead[0] + off[1] * ahead[1]) / near,
+				.speed_ms = vehicle->speed,
+				.nearing_ms = -(off[0] * going[0] + off[1] * going[1]) / near,
+				.heavy = type == TRAFFIC_TRUCK || type == TRAFFIC_BUS ? 1.0f : type == TRAFFIC_VAN ? 0.5f : 0.0f,
+			};
+			if (scene->passer_count < SOUND_PASSERS_MAX)
+				scene->passer_count++;
+		}
+	}
+	sound_out_set(scene);
+	app->sound_heading = app->car.heading;
+	app->sound_speed = fabsf(speed);
+	app->sound_slid = app->car.slid;
+	app->sound_before_known = true;
+	app->sound_seconds += seconds;
+
+	if (!app->sound_checked && app->sound_seconds > 6.0f) {
+		app->sound_checked = true;
+		SoundOutStats heard;
+		sound_out_stats(&heard);
+		app_log("sound: a car heard for %.0f s: the driver took %u frames and had none ready %u times, a frame's "
+			"mixing took %u us at the most, the loudest sample was %.2f",
+			(double)app->sound_seconds, (unsigned)heard.played, (unsigned)heard.silent,
+			(unsigned)heard.longest_mix_us, (double)heard.peak);
+		app_check("sound: the driver is fed as fast as it plays (a frame it had none ready for is a gap that is heard)",
+			heard.played > 500 && heard.silent * 20 <= heard.played);
+		app_check("sound: the car's engine is in what is mixed, and no louder than the mixer holds",
+			heard.peak > 0.02f && heard.peak < 3.0f);
 	}
 }
 
@@ -3061,6 +3204,15 @@ static void draw_map_text(const App *app)
 static const char CAR_CREDIT[] =
 	"Car: \"Car Concept\" by Eric Chadwick, Darmstadt Graphics Group GmbH, CC BY 4.0, from Khronos's glTF samples.";
 
+// Whose the car's sounds are, as their licences ask: the engine and the thump CryHam's, of Stunt Rally 3, the
+// thump made of Halleck's; the tyres' slide qubodup's; the starter looneybits', who asks nothing.
+static const char SOUND_CREDIT[] =
+	"Car's sounds: CryHam (Stunt Rally 3) after Halleck, CC BY 4.0; qubodup, CC BY 3.0; looneybits, CC0.";
+
+// Whose the aircraft's models are, as their licences ask (src/hangar.h has which is whose).
+static const char HANGAR_CREDIT[] =
+	"Aircraft models, changed: amvlab, S. Kurniawan (CC BY 4.0); V. Balak, Zsky (CC BY 3.0); Zuujis, SkyDeck (CC0).";
+
 // Whether the lines of where the street's photographs are show, and so are said to be Mapillary's.
 static bool lines_drawn(const App *app)
 {
@@ -3095,6 +3247,8 @@ static void credits_for(const App *app, Credits *credits)
 	credits->count = 0;
 	if (globe->street_drawn) {
 		credits_add(credits, true, CAR_CREDIT);
+		if (app->sound_on)
+			credits_add(credits, true, SOUND_CREDIT);
 		(void)snprintf(text, sizeof text,
 			"Street photographs: Mapillary (mapillary.com), CC BY-SA 4.0. The nearest is by %.31s.",
 			app->street_creator[0] ? app->street_creator : "a Mapillary contributor");
@@ -3118,10 +3272,16 @@ static void credits_for(const App *app, Credits *credits)
 		credits_add(credits, false, "Aircraft: The OpenSky Network (opensky-network.org), adsb.lol and adsb.fi.");
 	else if (cams_shown)
 		credits_add(credits, false, "Cameras: their owners' open data, each named with its picture.");
+	// Their models are others' again, and show from under 300 km: said from there, whether one is in the view or
+	// not, so that the lines don't come and go with each.
+	if (aircraft_shown && globe->hangar.ready && app->camera.height < HANGAR_WITHIN)
+		credits_add(credits, globe->earth_drawn, HANGAR_CREDIT);
 	if (globe->earth_drawn) {
 		// The car is somebody's too, and is said so wherever it shows.
 		if (app->car.placed)
 			credits_add(credits, true, CAR_CREDIT);
+		if (app->car.placed && app->sound_on)
+			credits_add(credits, true, SOUND_CREDIT);
 		if (traffic_drawn(app))
 			credits_add(credits, true, TRAFFIC_CREDIT);
 		char owners[OWNERS_MAX];
@@ -3140,6 +3300,8 @@ static void credits_for(const App *app, Credits *credits)
 	}
 	if (app->car.placed)
 		credits_add(credits, false, CAR_CREDIT);
+	if (app->car.placed && app->sound_on)
+		credits_add(credits, false, SOUND_CREDIT);
 	if (traffic_drawn(app))
 		credits_add(credits, false, TRAFFIC_CREDIT);
 	// OpenFreeMap asks for these words wherever its tiles show.
@@ -3654,6 +3816,9 @@ static void resume_car(App *app)
 	app->chase_view = CHASE_ABOVE;
 	app->chase_lead = 0.0f;
 	app->cars_placed++;
+	motor_start(&app->motor);
+	app->sound_scene.starts++;
+	app->sound_before_known = false;
 	app_log("guard: the car is back where it was");
 }
 
@@ -3772,6 +3937,8 @@ static void run(App *app)
 		map_update(app, seconds, checking);
 		fallen_update(app, seconds, checking);
 		traffic_update(app, seconds, checking);
+		if (!checking)
+			sound_frame(app, seconds);
 		if (!checking)
 			tell_guard(app);
 		const time_t utc = shown_time(app);
@@ -3911,6 +4078,12 @@ static void run(App *app)
 					(unsigned)air.world_failed, (unsigned)air.world_last,
 					air.world_at > 0.0 ? aircraft_loader_now() - air.world_at : 0.0, (unsigned)air.near,
 					(unsigned)air.near_failed, (unsigned)air.near_last, (unsigned)app->spot_count);
+			if (app->globe.hangar.frames_drawn > 0)
+				app_log("aircraft: %u drawn as models last frame, of %u triangles, those within %.0f km; %u at the "
+					"most, in %u frames; the models drawn so far, a bit each: 0x%04X",
+					(unsigned)app->globe.hangar.drawn, (unsigned)app->globe.hangar.triangles_drawn,
+					(double)app->globe.hangar.within * EARTH_RADIUS_KM, (unsigned)app->globe.hangar.most,
+					(unsigned)app->globe.hangar.frames_drawn, (unsigned)app->globe.hangar.models_seen);
 		}
 		if (now - status_at >= STATUS_SECONDS) {
 			CamsLoaderCounts cams;
@@ -3924,6 +4097,16 @@ static void run(App *app)
 					(unsigned)cams.pictures_failed, (unsigned)cams.frames, (unsigned)cams.segments,
 					(unsigned)cams.streams_failed, app->feed_mode == FEED_FULL ? "over the whole frame" :
 					app->feed_mode == FEED_PEEK ? "in its corner" : "not shown");
+		}
+		if (now - status_at >= STATUS_SECONDS && app->driving && app->sound_on) {
+			SoundOutStats heard;
+			sound_out_stats(&heard);
+			app_log("sound: the engine at %.0f turns a minute in gear %d, the throttle %.0f%% open, after %u changes "
+				"of gear; the driver took %u frames and had none ready %u times; a frame's mixing took %u us at the "
+				"most, of the 5333 there are; the loudest sample was %.2f; the console's sound is %s",
+				(double)app->motor.rpm, (int)app->motor.gear, (double)app->motor.throttle * 100.0,
+				(unsigned)app->motor.changes, (unsigned)heard.played, (unsigned)heard.silent,
+				(unsigned)heard.longest_mix_us, (double)heard.peak, heard.surround ? "surround" : "stereo");
 		}
 		if (now - status_at >= STATUS_SECONDS && app->driving)
 			app_log("app: the car is %.0f m on at %.0f km/h, its ground %.0f m up; something stopped it %u times and "
@@ -4193,6 +4376,9 @@ int main(void)
 	static App app;
 	app.with_earth = with_earth;
 	app.with_street = with_street;
+	// The car's sound: the driver is fed silence until there is a car.
+	app.sound_on = sound_out_start(asset_sounds.bytes, asset_sounds.size_bytes);
+	app_check("sound: the console's audio driver opened, and a thread feeds it", app.sound_on);
 	// The street's photographs are a mode, off until the left stick's click asks for them.
 	app.street_on = false;
 	app.hud = true;
@@ -4373,6 +4559,10 @@ int main(void)
 		(unsigned)app.globe.aircraft.most, (unsigned)app.globe.aircraft.frames, (unsigned)app.aircraft_frames,
 		(unsigned)app.aircraft_picked_frames);
 	app_check("aircraft: their shaders and their memory were made", app.globe.aircraft.ready);
+	app_log("app: of the aircraft's models, %u were drawn in a frame at the most, in %u frames; those drawn at all, "
+		"a bit each: 0x%04X", (unsigned)app.globe.hangar.most, (unsigned)app.globe.hangar.frames_drawn,
+		(unsigned)app.globe.hangar.models_seen);
+	app_check("aircraft: the thirteen models built in were read and put on the GPU", app.globe.hangar.ready);
 	if (air.world + air.world_failed > 0)
 		app_check("aircraft: the world's arrived from OpenSky, hundreds of them, and were drawn",
 			air.world > 0 && app.globe.aircraft.most >= 300 && app.globe.aircraft.frames > 0);
@@ -4444,6 +4634,15 @@ int main(void)
 	xsdk_present_stats(&stats);
 	app_log("app: %u frames shown in %.1f s, %u vblanks missed", (unsigned)stats.flips, app.seconds,
 		(unsigned)stats.missed);
+	if (app.sound_on) {
+		SoundOutStats heard;
+		sound_out_stats(&heard);
+		app_log("app: of the sound, the driver took %u frames and had none ready %u times; a car was heard for %.0f s, "
+			"through %u changes of gear; a frame's mixing took %u us at the most; the loudest sample was %.2f",
+			(unsigned)heard.played, (unsigned)heard.silent, (double)app.sound_seconds, (unsigned)app.motor.changes,
+			(unsigned)heard.longest_mix_us, (double)heard.peak);
+	}
+	sound_out_stop();
 	stop_network();
 	guard_mark(GUARD_LEAVING);
 	shot_finish();

@@ -8,6 +8,7 @@
 
 #include "app_log.h"
 #include "files.h"
+#include "sound_out.h"
 #include "xsdk/kernel.h"
 #include "xsdk/log.h"
 #include "xsdk/thread.h"
@@ -175,6 +176,8 @@ static void start_again(const char *reason, const uint32_t *callers, uint32_t ca
 			"isn't started again; this time, after %u s: %s", (unsigned)carry.restarts, (unsigned)carry.ran_seconds,
 			reason);
 		xsdk_log_close();
+		// The audio driver calls the title back for every frame of sound: it is told to stop before the title goes.
+		sound_out_cut();
 		XamLoaderTerminateTitle();
 		park();
 	}
@@ -182,6 +185,7 @@ static void start_again(const char *reason, const uint32_t *callers, uint32_t ca
 	xsdk_log_write("guard: starting the app again after %u s, where it was: %s%s", (unsigned)carry.ran_seconds, reason,
 		taken == ERROR_SUCCESS ? "" : " (XAM wouldn't take what the next run was to be told)");
 	xsdk_log_close();
+	sound_out_cut();
 	XamLoaderLaunchTitle(image_path, 0);
 	park();
 }
@@ -438,6 +442,7 @@ static void *watch(void *context)
 		} else if (verdict == GUARD_END) {
 			xsdk_log_write("guard: the app has been ending for %u s, so the guard ends it", (unsigned)stood);
 			xsdk_log_close();
+			sound_out_cut();
 			XamLoaderTerminateTitle();
 			park();
 		}

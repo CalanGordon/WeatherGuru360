@@ -26,6 +26,10 @@ extern const Asset asset_car;
 // The traffic's vehicles, as the build makes them of the Open Source Robotics Foundation's models
 // (src/fleet.h, tools/fleet.c).
 extern const Asset asset_fleet;
+// The aircraft, as the build makes them of their makers' models (src/hangar.h, tools/hangar.c).
+extern const Asset asset_hangar;
+// The car's sounds, as the build makes them of recordings (src/sound.h, tools/sounds.c).
+extern const Asset asset_sounds;
 
 // Two seconds of a camera's video, 33 pictures of 480 by 270: the init file and a segment of the Iowa
 // Department of Transportation's stream of one of its cameras (tests/video/README.md), by which the app

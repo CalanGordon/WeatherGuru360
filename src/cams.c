@@ -38,6 +38,14 @@ static const CamsSourceInfo SOURCES[CAMS_SOURCES] = {
 		"DriveBC: contains information licensed under the Open Government Licence - British Columbia", 1, 120 },
 	[CAMS_IOWA] = { "Iowa", "Iowa Department of Transportation", 1, 60 },
 	[CAMS_CALTRANS] = { "California", "Caltrans", 12, 60 },
+	[CAMS_WASHINGTON] = { "Washington", "Camera image provided by WSDOT", 2, 120 },
+	[CAMS_OREGON] = { "Oregon", "Camera courtesy of ODOT", 1, 180 },
+	[CAMS_USGS] = { "the United States' rivers", "Credit: U.S. Geological Survey", 1, 600 },
+	[CAMS_SURREY] = { "Surrey, British Columbia",
+		"City of Surrey: contains information licensed under the Open Government Licence - Surrey", 1, 60 },
+	[CAMS_ICELAND] = { "Iceland",
+		"Icelandic Road and Coastal Administration (IRCA): road camera, as it is now, CC BY 4.0", 1, 120 },
+	[CAMS_BUOYS] = { "the buoys at sea", "NOAA National Data Buoy Center", 1, 900 },
 };
 
 const CamsSourceInfo *cams_source(CamsSource source)
@@ -62,6 +70,12 @@ bool cams_list_address(CamsSource source, uint32_t list, char *address, size_t r
 			"a9d52d85-8402-4ce7-b2ac-a2779837c48a/download/webcams.csv",
 		[CAMS_IOWA] = "https://services.arcgis.com/8lRhdTsQyJpO52F1/arcgis/rest/services/Traffic_Cameras_View/"
 			"FeatureServer/0/query?where=1%3D1&outFields=*&outSR=4326&f=geojson",
+		[CAMS_OREGON] = "https://tripcheck.com/Scripts/map/data/cctvinventory.js",
+		[CAMS_USGS] = "https://api.waterdata.usgs.gov/nims/v0/cameras?enabled=true",
+		[CAMS_SURREY] = "https://services5.arcgis.com/YRpe0VKTJytZSSIB/arcgis/rest/services/Traffic%20Cameras/"
+			"FeatureServer/0/query?where=1%3D1&outFields=LOCATION,IMAGE&outSR=4326&f=geojson",
+		[CAMS_ICELAND] = "https://gagnaveita.vegagerdin.is/api/vefmyndavelar2014_1",
+		[CAMS_BUOYS] = "https://www.ndbc.noaa.gov/buoycams.php",
 	};
 	if ((unsigned)source >= CAMS_SOURCES || list >= SOURCES[source].lists || room == 0)
 		return false;
@@ -69,6 +83,11 @@ bool cams_list_address(CamsSource source, uint32_t list, char *address, size_t r
 	if (source == CAMS_CALTRANS)
 		length = snprintf(address, room, "https://cwwp2.dot.ca.gov/data/d%u/cctv/cctvStatusD%02u.json",
 			(unsigned)(list + 1), (unsigned)(list + 1));
+	else if (source == CAMS_WASHINGTON)
+		// A thousand cameras an answer, which is the most the server gives.
+		length = snprintf(address, room, "https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/"
+			"TravelInfoCamerasWeather/FeatureServer/0/query?where=1%%3D1&outFields=CameraTitle,ImageURL&outSR=4326"
+			"&f=geojson&resultOffset=%u&resultRecordCount=1000", (unsigned)(list * 1000));
 	else
 		length = snprintf(address, room, "%s", single[source]);
 	return length > 0 && (size_t)length < room;
@@ -262,6 +281,9 @@ static uint32_t read_features(Cams *cams, CamsSource source, Json root, const ch
 		// New South Wales lists one photograph of a lookout among its cameras, 2.5 MB and never new.
 		if (source == CAMS_NSW && strstr(still, "victoriapass_16"))
 			continue;
+		// Washington lists Oregon's cameras by the border, which are in Oregon's own list under Oregon's name.
+		if (source == CAMS_WASHINGTON && strstr(still, "tripcheck.com"))
+			continue;
 		added += add(cams, source, lat, lon, name, still, video, video_page);
 	}
 	return added;
@@ -374,6 +396,148 @@ static uint32_t read_caltrans(Cams *cams, Json root)
 		if (json_member(image, "static", &fixed))
 			member_text(fixed, "currentImageURL", still, sizeof still);
 		added += add(cams, CAMS_CALTRANS, lat, lon, name, still, video, false);
+	}
+	return added;
+}
+
+// A file's or a camera's name as the last part of an address: a letter, a digit, "-", "_", "." or "~" as it
+// is, anything else as its byte in hex, so a blank is %20 and nothing of a name can end the address's path.
+// False if there isn't room.
+static bool address_join(char *address, size_t room, const char *before, const char *name, const char *after)
+{
+	static const char hex[] = "0123456789ABCDEF";
+	size_t length = strlen(before);
+	if (name[0] == 0 || length >= room)
+		return false;
+	memcpy(address, before, length);
+	for (const unsigned char *c = (const unsigned char *)name; *c; c++) {
+		const bool plain = (*c >= '0' && *c <= '9') || (*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') ||
+			*c == '-' || *c == '_' || *c == '.' || *c == '~';
+		if (length + 4 >= room)
+			return false;
+		if (plain) {
+			address[length++] = (char)*c;
+		} else {
+			address[length++] = '%';
+			address[length++] = hex[*c >> 4];
+			address[length++] = hex[*c & 15];
+		}
+	}
+	const size_t after_length = strlen(after);
+	if (length + after_length >= room)
+		return false;
+	memcpy(address + length, after, after_length + 1);
+	return true;
+}
+
+// Oregon's: a list in Esri's own shape, each camera's place, title and picture's file under "attributes".
+static uint32_t read_oregon(Cams *cams, Json root)
+{
+	Json features;
+	Json feature;
+	uint32_t added = 0;
+	if (!json_member(root, "features", &features))
+		return 0;
+	for (bool more = json_first(features, &feature); more; more = json_next(&feature)) {
+		Json attributes;
+		double lat = 0.0;
+		double lon = 0.0;
+		char name[FIELD_MAX];
+		char file[FIELD_MAX];
+		char still[FIELD_MAX];
+		if (!json_member(feature, "attributes", &attributes) || !member_number(attributes, "latitude", &lat) ||
+			!member_number(attributes, "longitude", &lon))
+			continue;
+		member_text(attributes, "title", name, sizeof name);
+		member_text(attributes, "filename", file, sizeof file);
+		if (address_join(still, sizeof still, "https://tripcheck.com/RoadCams/cams/", file, ""))
+			added += add(cams, CAMS_OREGON, lat, lon, name, still, NULL, false);
+	}
+	return added;
+}
+
+// The U.S. Geological Survey's cameras by its rivers: an array, each camera's newest picture a file named
+// after it in a folder the list gives. One marked as hidden isn't shown.
+static uint32_t read_usgs(Cams *cams, Json root)
+{
+	Json each;
+	uint32_t added = 0;
+	for (bool more = json_first(root, &each); more; more = json_next(&each)) {
+		Json hidden;
+		double lat = 0.0;
+		double lon = 0.0;
+		char name[FIELD_MAX];
+		char id[FIELD_MAX];
+		char folder[FIELD_MAX];
+		char still[FIELD_MAX];
+		if ((json_member(each, "hideCam", &hidden) && json_kind(hidden) == 't') ||
+			!member_number(each, "lat", &lat) || !member_number(each, "lng", &lon))
+			continue;
+		member_text(each, "camDesc", name, sizeof name);
+		if (name[0] == 0)
+			member_text(each, "camName", name, sizeof name);
+		member_text(each, "camId", id, sizeof id);
+		member_text(each, "smallDir", folder, sizeof folder);
+		const size_t folder_length = strlen(folder);
+		if (strncmp(folder, "https://", 8) != 0 || folder[folder_length - 1] != '/')
+			continue;
+		if (address_join(still, sizeof still, folder, id, "_newest.jpg"))
+			added += add(cams, CAMS_USGS, lat, lon, name, still, NULL, false);
+	}
+	return added;
+}
+
+// Iceland's: an array, a view an entry, a station's views one after another at one place. The first of a
+// station's that has a picture stands for it, as marks on one spot can't be told apart.
+static uint32_t read_iceland(Cams *cams, Json root)
+{
+	Json each;
+	uint32_t added = 0;
+	double station_before = -1.0;
+	for (bool more = json_first(root, &each); more; more = json_next(&each)) {
+		double station = 0.0;
+		double lat = 0.0;
+		double lon = 0.0;
+		char name[FIELD_MAX];
+		char still[FIELD_MAX];
+		if (!member_number(each, "Maelist_nr", &station) || station == station_before ||
+			!member_number(each, "Breidd", &lat) || !member_number(each, "Lengd", &lon))
+			continue;
+		member_text(each, "Myndavel", name, sizeof name);
+		member_text(each, "Slod", still, sizeof still);
+		if (add(cams, CAMS_ICELAND, lat, lon, name, still, NULL, false)) {
+			station_before = station;
+			added++;
+		}
+	}
+	return added;
+}
+
+// The buoys': an array, a station an entry, one with no camera having no picture's name. A station's
+// picture is asked for by its id, which is letters and digits.
+static uint32_t read_buoys(Cams *cams, Json root)
+{
+	Json each;
+	uint32_t added = 0;
+	for (bool more = json_first(root, &each); more; more = json_next(&each)) {
+		Json picture;
+		double lat = 0.0;
+		double lon = 0.0;
+		char name[FIELD_MAX];
+		char id[32];
+		char still[96];
+		if (!json_member(each, "img", &picture) || json_kind(picture) != '"' || !member_number(each, "lat", &lat) ||
+			!member_number(each, "lng", &lon))
+			continue;
+		member_text(each, "id", id, sizeof id);
+		member_text(each, "name", name, sizeof name);
+		bool plain = id[0] != 0;
+		for (const char *c = id; *c; c++)
+			plain = plain && ((*c >= '0' && *c <= '9') || (*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z'));
+		if (!plain)
+			continue;
+		snprintf(still, sizeof still, "https://www.ndbc.noaa.gov/buoycam.php?station=%s", id);
+		added += add(cams, CAMS_BUOYS, lat, lon, name, still, NULL, false);
 	}
 	return added;
 }
@@ -558,6 +722,18 @@ uint32_t cams_read(Cams *cams, CamsSource source, const char *text, size_t size_
 		return read_london(cams, root);
 	case CAMS_CALTRANS:
 		return read_caltrans(cams, root);
+	case CAMS_WASHINGTON:
+		return read_features(cams, source, root, "CameraTitle", "ImageURL", NULL, false);
+	case CAMS_SURREY:
+		return read_features(cams, source, root, "LOCATION", "IMAGE", NULL, false);
+	case CAMS_OREGON:
+		return read_oregon(cams, root);
+	case CAMS_USGS:
+		return read_usgs(cams, root);
+	case CAMS_ICELAND:
+		return read_iceland(cams, root);
+	case CAMS_BUOYS:
+		return read_buoys(cams, root);
 	default:
 		return 0;
 	}
@@ -646,7 +822,7 @@ void cams_vertices(const Cam *cam, bool squashed, float vertices[4 * AIRCRAFT_VE
 void cams_vertex_constants(const Camera *camera, float width, float height,
 	float constants[AIRCRAFT_VERTEX_CONSTANTS])
 {
-	aircraft_vertex_constants(camera, 0.0f, width, height, constants);
+	aircraft_vertex_constants(camera, 0.0f, width, height, 0.0f, constants);
 	float *const rest = constants + 16;
 	// "Heard" no longer ago than the share drawn; no smaller than the least; and of no size of its own.
 	rest[7] = cams_share(camera->height);
@@ -705,6 +881,15 @@ uint32_t cams_spots(const Cams *cams, uint32_t count, const Camera *camera, bool
 		spots[place] = (CamsSpot){ .index = i, .x = x, .y = y, .away = away };
 	}
 	return found;
+}
+
+uint32_t cams_view_width(uint32_t width, uint32_t height)
+{
+	if (height == 0 || width < 4 * height)
+		return width;
+	// A buoy's strip is six views of 480 by 300; another's, views as wide as eight fifths of their height.
+	const uint32_t view = width % 6 == 0 && width / 6 >= height ? width / 6 : height * 8 / 5;
+	return view < width ? view : width;
 }
 
 uint32_t cams_halvings(uint32_t width, uint32_t height)

@@ -30,6 +30,14 @@ static const unsigned char fleet[] = {
 #embed <fleet.bin>
 };
 
+static const unsigned char hangar[] = {
+#embed <hangar.bin>
+};
+
+static const unsigned char sounds[] = {
+#embed <sounds.bin>
+};
+
 // Two seconds of a traffic camera's stream as its server sent them (tests/video/README.md), which the build's
 // own machine decodes too (tests/video_test.c).
 static const unsigned char video_init[] = {
@@ -46,5 +54,7 @@ const Asset asset_ca_roots = { ca_roots, sizeof ca_roots };
 const Asset asset_atlas = { atlas, sizeof atlas };
 const Asset asset_car = { car, sizeof car };
 const Asset asset_fleet = { fleet, sizeof fleet };
+const Asset asset_hangar = { hangar, sizeof hangar };
+const Asset asset_sounds = { sounds, sizeof sounds };
 const Asset asset_video_init = { video_init, sizeof video_init };
 const Asset asset_video_segment = { video_segment, sizeof video_segment };

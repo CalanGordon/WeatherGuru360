@@ -59,7 +59,8 @@ heights, mountains and valleys, with the buildings of the place and the trees of
 standing on it from a few kilometres up, and over it the forecast from 12 hours back to 48 on, with a timeline
 of those hours at the bottom of the screen: temperature, humidity
 or rain, and the borders between countries with the names of countries, towns, airports and mountains. The
-graphics are the point of it. And a car to drive over it, anywhere.
+graphics are the point of it. And a car to drive over it, anywhere, and to hear: its engine through the gears,
+its tyres, the road and the wind.
 
 **With a Mapillary token on the console** (`mapillary.token` beside the `.xex`, which
 `mac/push-mapillary-token.sh` copies there from the Keychain) the car drives through the street, on rails,
@@ -108,6 +109,36 @@ meshes. Without the token it is as described above, and both ways are kept worki
   known of it. They show only while the clock stands at now. All three sources give their data for use
   that earns nothing, and OpenSky's isn't to be passed on, so the previews draw a made-up sky
   (`preview_air_<n>.jpg`) and the host test reads answers made up in the servers' shapes.
+- `src/hangar.c`: the aircraft near the camera as models, with no xsdk call in it. adsb.lol's and adsb.fi's
+  answers give each aircraft's type as ICAO has it (`t`, "A20N", "B738"), the kind of thing it says it is
+  (`category`, "A3" a large aircraft, "A7" a rotorcraft), how far it leans (`roll`) and how fast it climbs
+  (`baro_rate`, `geom_rate`); OpenSky's world has none of those, so a type is known only within 250
+  nautical miles of the place looked at. `aircraft_kind` in `src/aircraft.c` makes of them one of nine
+  kinds: by the type, 550 of them in a table and the rest by their first letters; else by the category;
+  else by height and speed, which is a guess. `hangar_model_for` gives a kind one of thirteen models, and
+  a type its own length where the table has it (`LENGTHS`, 190 types), so an A321 is an A320 drawn 44.5 m
+  long: an Airbus A320, a Boeing 737, 787 and 747, an Airbus A350 and A380, an ATR 72, a King Air, a
+  Cessna Caravan, a Gulfstream G650 (which regional jets are drawn as too), a light aircraft, a helicopter
+  and an F-16. `tools/hangar.c` makes `hangar.bin` of others' models on GitHub's machine (`src/hangar.h`
+  has the format, "WGH1", and whose each is): each a binary glTF, turned to the car's axes, x left, y up, z
+  the nose, at its kind's length, a vertex the fleet's five words, its picture 512 pixels a side at the
+  most as DXT1, or for a model of plain colours a picture with a square of each; the tool fails the build
+  if what comes out isn't an aircraft, its fin behind its middle and over its middle line.
+  `hangar_choose` takes the 24 nearest the camera of those within 300 km, in the view and not behind the
+  Earth; the rest stay the small pictures, which `plane.vert` puts away for those nearer than the furthest
+  model (`within`). `hangar_stand` stands one where it has flown on to, its nose the way it goes and up as
+  it climbs, leaning as it said, as long as its type is, and from far off longer: 40 pixels at the least
+  from within 60 km and 22 at 300 km (`hangar_least_px`), as an airliner 10 km off is four pixels.
+  `src/hangar_draw.c` holds the models in GPU memory, taken before Google's pool, and draws them with the
+  traffic's `fleet.vert` and `fleet.frag`, the furthest first, **each in a slice of the frame's depth of
+  its own** (`hangar_slice`): a sheet behind it, drawn with no colour and no test, sets the depth there to
+  the slice's far end, then the model is drawn against that, so it hides what of itself is behind and
+  shows through the ground and the clouds, as the pictures do. By night a model is lit as by a bright
+  moon at the least (`hangar_pixel_constants`), as otherwise it is black on black. `src/globe.c` draws
+  them after the pictures. **What it can't do:** the world's aircraft further off than 250 nautical miles
+  have no type and are a guess by height and speed; a model is its kind's, so a 777 is a 787 and an
+  Embraer an A320; propellers and rotors don't turn; nothing has its airline's colours; the amvlab
+  airliners have pictures, the smaller models plain colours.
 - `src/globe.c` and `src/shaders/`: the maps and the tiles as textures, the ground, the stars and the air;
   `src/camera.c` the view, `src/sun.c` the sun's place, `src/mesh.c` the stars. Axes and matrix conventions are in
   `src/vecmath.h`.
@@ -302,6 +333,36 @@ meshes. Without the token it is as described above, and both ways are kept worki
   and steeper where a wall, a roof or a tree would stand between, and goes back out gently, and the ground
   the car asks for: with Google's tiles the road of the map about it (`src/roadbed.c`); else the land's own
   heights. The car's credit shows while there is a car.
+- `src/motor.c`: the car's engine and gearbox as far as its sound needs them, with no xsdk call in it. The
+  car goes by its pedal and has no engine, so this says how fast one would turn in a car that goes so
+  fast with the pedal so far down: an automatic of five gears that changes up at 2,300 to 6,250 turns a
+  minute by how far the pedal is down and down at 1,250 to 3,300, a quarter of a second a change with
+  the throttle shut through it, 820 at rest, 2,500 with the pedal down and the car held, 6,600 at the
+  most; and how hard it pulls or is held back (`load`), which is what an engine's sound changes with.
+  None of it moves the car.
+- `src/sound.c`: what is heard, with no xsdk call in it: a mixer that fills 256 samples of six channels at
+  48 kHz, as the console's driver takes them. **The engine is recordings** of one at seven steady speeds
+  (`sounds.bin`, "WGS1" in `src/sound.h`, which `tools/sounds.c` makes on GitHub's machine: Stunt Rally
+  3's, CryHam's, made with an engine simulator): the two about the engine's speed are played together,
+  each faster or slower by what the speeds differ by, faded one into the other at equal power, louder and
+  brighter the harder it pulls and duller with the throttle shut. The road under the tyres and the wind
+  are noise the mixer makes, by the car's speed; a slide is a recording of a tyre (qubodup's), when the
+  car is turned at over three quarters of its weight sideways or braked harder than a road gives; a
+  scrape along a wall is noise, a thump a recording (CryHam's) with its low part to the low channel, the
+  starter a recording (looneybits') when a car is placed; and the four nearest of the traffic's vehicles
+  are heard from where each is, higher as they come and lower as they go. The camera's view decides how
+  far off it all is (`SoundScene.far`). What is mixed is bent to within -1 to 1 and never cut off. The
+  centre channel is left empty. `src/sound_out.c` is the part on the console: xsdk's audio
+  (`xsdk_audio_open`, `xsdk_audio_next_frame`, `xsdk_audio_queue_frame`) fed by a thread of its own, and
+  closed by the guard before it starts the app again. `src/main.c` (`sound_frame`) says each frame what
+  should be heard. On the street's photographs the engine is heard and the rest isn't. **Nobody has heard
+  it yet as this is written:** the balance of the engine against the road, the wind and the traffic was
+  set by sums, with the engine's clips as loud as one another (`tools/sounds.c`), and the host test logs
+  how loud each part comes out (`mac/build-log.sh "sound:"`). On the console read `sound:` in the log
+  first: the engine's speed and gear, how many frames the driver took and how many times it had none
+  ready, each of which is a gap that is heard, how long a frame took to mix of the 5.3 ms there are, and
+  the loudest sample. **What it can't do:** it is one engine, a simulated one, for every car; there is no
+  exhaust's crackle, no gearbox whine, no horn, and no sound of anything but the car and the traffic.
 - `src/roadbed.c`: the car's ground where the ground is a photographed mesh, with no xsdk call in it. The
   meshes' grids are their skin, the highest of each cell, so a parked car, a tree and a lamp post are in
   them as the road is: the first build stood the car on those, tipped, in the trees or stuck. So a map of 80
@@ -429,8 +490,10 @@ meshes. Without the token it is as described above, and both ways are kept worki
   street's photographs. `tests/host_test.c` drives a car along a road through them.
 - `src/cams.c`: the public cameras by the road and the water, with no xsdk call in it: each owner's list as
   its server sends it, every one in its own shape (Queensland's roads and floods, New South Wales's roads
-  and waterways, Hong Kong, London, Finland, British Columbia, Iowa, California's twelve districts), read
-  into one table of 12,000 at the most, each a place, a name and the address of a still, of a stream, or
+  and waterways, Hong Kong, London, Finland, British Columbia, Iowa, California's twelve districts,
+  Washington's highways in two pages of a thousand, Oregon's, the U.S. Geological Survey's by its rivers,
+  the City of Surrey's, Iceland's roads and the buoys' at sea, 28 lists and 12,800 cameras or so), read
+  into one table of 16,000 at the most, each a place, a name and the address of a still, of a stream, or
   of both; the marks as corners for `plane.vert`, which draws the aircraft too, with `spot.frag`, blue,
   or red for a camera that streams video; which
   marks are near the frame's middle; and the sums that fit a picture into a box. `src/cams_loader.c` has
@@ -448,6 +511,15 @@ meshes. Without the token it is as described above, and both ways are kept worki
   Wales's picture server answers a client whose name has "curl" in it, or isn't of the shape
   `Mozilla/5.0 (compatible; ...)`, with status 200 and a page that says the picture is unavailable. The
   name is the app's own in that shape and no browser's.
+  **The six lists added last are stills only,** each asked for as any client may: a camera of the USGS's
+  that its list marks hidden is left out, as is one of Washington's that is Oregon's by the border; a
+  buoy's picture is six views side by side, 2,880 by 300, of which the first is shown
+  (`cams_view_width`). **Left out, and why:** no further Australian source was found that anybody may
+  read: Victoria's wants a key, Western Australia's list is retired, Tasmania's sits behind a check for
+  browsers, and none was found of the Northern Territory's or the ACT's. Singapore's and
+  New Zealand's GeoNet's were left for their terms, and the lists of a dozen more (New Zealand's roads,
+  Delaware, Missouri, South Carolina, South Dakota, Montana, Spain's, Madrid's, Kentucky's) say nothing
+  of whether others may show them, so they aren't shown.
 - **A camera's live video** is HTTP Live Streaming of H.264, where an owner streams openly: Iowa's and
   California's cameras and New South Wales's waterways'. No open list
   of live video of Australia's roads was found, only of stills, so most of Australia's cameras are stills
@@ -621,7 +693,11 @@ meshes. Without the token it is as described above, and both ways are kept worki
   `fleet.vert` and `fleet.frag`, a street of the vehicles with people on its footpaths
   (`preview_traffic_<n>.jpg`), and fails the build unless every vertex of a vehicle, a turned wheel's too, and
   of a walker at their own height is where its place and axes have it, a red car is red by day and the
-  lamps are lit by night. The shaders it takes, `cloud.frag`,
+  lamps are lit by night. The aircraft's models it draws through the same two shaders, a sheet and a slice
+  of depth each as the console has them (`preview_models_<n>.jpg`: the thirteen in rows, an airliner and a
+  light aircraft close, a sky as the app chooses and sizes them, and the thirteen by night), and fails the
+  build unless every vertex is where its aircraft's place and axes have it, every one wanted shows, and
+  the night's are lit, and less than the day's. The shaders it takes, `cloud.frag`,
   `globe.frag`, `atmo.frag`, `over.frag`, `tile.vert`, `city.vert`, `city.frag`, `line.vert`, `line.frag`,
   `car.vert`, `car.frag`, `street.vert`, `street.frag`, `road.vert`, `plane.vert`, `plane.frag`, `fleet.vert`
   and `fleet.frag`,
@@ -654,6 +730,17 @@ The template's toolchain release holds neither glslang nor an HTTPS library, and
   SHA-256 (`tools/fleet.sha256`) and kept in the Actions cache, whose key's last number goes up when a file
   is added; made into one file by `tools/fleet.c`, compiled and run there, beside `atlas.bin`. Nothing of
   the models is in the repository.
+- **The aircraft's models**, `hangar.bin`: thirteen binary glTFs, of one commit each of four repositories
+  on GitHub (`HANGAR_AMVLAB_SHA`, `HANGAR_ZUUJIS_SHA`, `HANGAR_VIEWER_SHA`, `HANGAR_SKYDECK_SHA`) and two
+  files of poly.pizza, each held to its SHA-256 (`tools/hangar.sha256`) and kept in the Actions cache;
+  made into one file by `tools/hangar.c`, compiled and run there, beside `atlas.bin`. Nothing of the
+  models is in the repository.
+- **The car's sounds**, `sounds.bin`: seven recordings of an engine and one of a hit, of one commit of
+  `github.com/stuntrally/stuntrally3` (`SOUNDS_RALLY_SHA`), and two files of opengameart.org, each held to
+  its SHA-256 (`tools/sounds.sha256`) and kept in the Actions cache; made into one file by
+  `tools/sounds.c`, compiled and run there, beside `atlas.bin`, which fails the build if an engine's
+  recording doesn't repeat at the speed its name gives or a loop's end steps to its start. Nothing of the
+  recordings is in the repository.
 - **FFmpeg's H.264 decoder**, for the cameras' video: FFmpeg at the tag and commit in `build.yml`'s `env`,
   built by `deps/ffmpeg.sh` twice, for the console (`/opt/xsdk/cache/video`, which `CMakeLists.txt` takes
   as `APP_VIDEO`) and for GitHub's machine, which tests it; the decoder alone, no threads, LGPL 2.1 or

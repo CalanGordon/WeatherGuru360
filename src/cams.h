@@ -18,9 +18,9 @@
 #include "camera.h"
 
 enum {
-	CAMS_MAX = 12000,
+	CAMS_MAX = 16000,
 	// The names and the addresses, one after another, each with a 0 after it.
-	CAMS_TEXT_BYTES = 3 * 1024 * 1024,
+	CAMS_TEXT_BYTES = 4 * 1024 * 1024,
 	CAMS_NAME_MAX = 80,
 	CAMS_URL_MAX = 512,
 	CAMS_SPOTS_MAX = 6,
@@ -43,6 +43,12 @@ typedef enum {
 	CAMS_BC,
 	CAMS_IOWA,
 	CAMS_CALTRANS,
+	CAMS_WASHINGTON,
+	CAMS_OREGON,
+	CAMS_USGS,
+	CAMS_SURREY,
+	CAMS_ICELAND,
+	CAMS_BUOYS,
 	CAMS_SOURCES,
 } CamsSource;
 
@@ -51,7 +57,7 @@ typedef struct {
 	const char *name;
 	// The line shown with a picture: whose it is, as its owner asks to be named.
 	const char *credit;
-	// How many lists it has: one, but for California's twelve districts.
+	// How many lists it has: one, but for California's twelve districts and Washington's two thousands.
 	uint32_t lists;
 	// How often a camera's still picture is asked for again, seconds.
 	uint32_t every_s;
@@ -130,6 +136,9 @@ void cams_pixel_constants(float shown, bool live, float constants[CAMS_PIXEL_CON
 uint32_t cams_spots(const Cams *cams, uint32_t count, const Camera *camera, bool squashed, float width, float height,
 	float within, CamsSpot *spots, uint32_t room);
 
+// How much of a picture's width is one view: all of it, but of a strip four times as wide as it is high or
+// more, which is several views side by side as a buoy's six are, the first of them.
+uint32_t cams_view_width(uint32_t width, uint32_t height);
 // How many times a picture is halved to be no larger than CAMS_PICTURE_WIDTH by CAMS_PICTURE_HEIGHT.
 uint32_t cams_halvings(uint32_t width, uint32_t height);
 // The size a picture is shown at in a box, the whole of it, as large as fits, its shape kept.

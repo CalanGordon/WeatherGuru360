@@ -19,7 +19,8 @@ enum {
 	STATE_GROUND = 8,
 	STATE_SPEED = 9,
 	STATE_TRACK = 10,
-	STATE_FIELDS = 11,
+	STATE_CLIMB = 11,
+	STATE_FIELDS = 12,
 };
 
 static const double PI = 3.14159265358979323846;
@@ -121,6 +122,7 @@ uint32_t aircraft_read_world(const char *text, size_t size_bytes, Aircraft *list
 		one->altitude_m = read_number(fields[STATE_ALTITUDE], &number) ? (float)number : 0.0f;
 		one->speed_ms = read_number(fields[STATE_SPEED], &number) ? (float)number : 0.0f;
 		one->track = read_number(fields[STATE_TRACK], &number) ? (float)(number * PI / 180.0) : 0.0f;
+		one->climb_ms = read_number(fields[STATE_CLIMB], &number) && fabs(number) <= 60.0 ? (float)number : 0.0f;
 		one->seen = seen;
 		count++;
 	}
@@ -164,6 +166,8 @@ uint32_t aircraft_read_near(const char *text, size_t size_bytes, Aircraft *list,
 			read_name(value, one->type, sizeof one->type);
 		if (json_member(each, "r", &value))
 			read_name(value, one->mark, sizeof one->mark);
+		if (json_member(each, "category", &value))
+			read_name(value, one->emitter, sizeof one->emitter);
 		double number = 0.0;
 		// The height by the air's pressure is a number of feet, or the word "ground".
 		if (json_member(each, "alt_baro", &value)) {
@@ -178,6 +182,12 @@ uint32_t aircraft_read_near(const char *text, size_t size_bytes, Aircraft *list,
 			one->speed_ms = (float)(number * KNOTS_MS);
 		if (json_member(each, "track", &value) && read_number(value, &number))
 			one->track = (float)(number * PI / 180.0);
+		if (json_member(each, "roll", &value) && read_number(value, &number) && fabs(number) <= 80.0)
+			one->roll = (float)(number * PI / 180.0);
+		// Feet a minute, by the air's pressure or, without that, by the satellites.
+		if ((json_member(each, "baro_rate", &value) || json_member(each, "geom_rate", &value)) &&
+			read_number(value, &number) && fabs(number) <= 12000.0)
+			one->climb_ms = (float)(number * FEET_M / 60.0);
 		// How long before the answer the place was heard.
 		double ago = 0.0;
 		if (json_member(each, "seen_pos", &value) && read_number(value, &number))
@@ -213,6 +223,8 @@ static Aircraft later_of(const Aircraft *a, const Aircraft *b)
 		memcpy(one.type, other->type, sizeof one.type);
 	if (!one.mark[0])
 		memcpy(one.mark, other->mark, sizeof one.mark);
+	if (!one.emitter[0])
+		memcpy(one.emitter, other->emitter, sizeof one.emitter);
 	return one;
 }
 
@@ -324,7 +336,7 @@ float aircraft_least_px(float camera_height)
 	return 9.0f - 5.0f * fminf(fmaxf(share, 0.0f), 1.0f);
 }
 
-void aircraft_vertex_constants(const Camera *camera, float seconds, float width, float height,
+void aircraft_vertex_constants(const Camera *camera, float seconds, float width, float height, float models_within,
 	float constants[AIRCRAFT_VERTEX_CONSTANTS])
 {
 	memcpy(constants, camera->ground_projection.m, sizeof camera->ground_projection.m);
@@ -344,7 +356,7 @@ void aircraft_vertex_constants(const Camera *camera, float seconds, float width,
 	// Half a span at a distance of one Earth radius, in pixels: over the distance, its size as it is.
 	rest[11] = HALF_SPAN * height * 0.5f / camera->tan_half_fov_y;
 	rest[12] = PICTURE_REACH;
-	rest[13] = 0.0f;
+	rest[13] = models_within;
 	rest[14] = 0.0f;
 	rest[15] = 0.0f;
 }
@@ -437,4 +449,137 @@ void aircraft_describe(const Aircraft *one, char text[AIRCRAFT_TEXT_MAX])
 	if (length < AIRCRAFT_TEXT_MAX)
 		(void)snprintf(text + length, AIRCRAFT_TEXT_MAX - length, "  %.0f ft (%.1f km)  %.0f km/h  %03.0f\xC2\xB0", feet,
 			(double)one->altitude_m / 1000.0, (double)one->speed_ms * 3.6, degrees);
+}
+
+// Types by kind, each an ICAO designator with a blank before and after it. What isn't here goes by its letters
+// (below), then by what kind of thing the aircraft says it is.
+static const char *const KIND_TYPES[AIRCRAFT_KINDS] = {
+	[AIRCRAFT_KIND_NARROW] = " A318 A319 A320 A321 A19N A20N A21N B731 B732 B733 B734 B735 B736 B737 B738 B739 "
+		"B37M B38M B39M B3XM B752 B753 BCS1 BCS3 E170 E175 E75L E75S E190 E195 E290 E295 C919 SU95 A148 A158 "
+		"MC23 P8 E737 B701 B703 B720 ",
+	[AIRCRAFT_KIND_WIDE] = " A306 A30B A310 A3ST A332 A333 A337 A338 A339 A359 A35K B762 B763 B764 B772 B773 "
+		"B77L B77W B778 B779 B788 B789 B78X DC10 MD11 L101 K46 A330 KC10 ",
+	[AIRCRAFT_KIND_FOUR] = " A342 A343 A345 A346 A388 B741 B742 B743 B744 B748 B74D B74R B74S BLCF IL96 IL86 "
+		"IL76 IL62 A124 A225 C5M C17 C141 K35R K35E E3TF E3CF E6 B52 DC86 DC87 B461 B462 B463 RJ70 RJ85 RJ1H "
+		"A400 ",
+	[AIRCRAFT_KIND_REGIONAL] = " CRJ1 CRJ2 CRJ7 CRJ9 CRJX E135 E145 E45X E35L F70 F100 F28 B712 B717 MD80 MD81 "
+		"MD82 MD83 MD87 MD88 MD90 DC91 DC93 DC94 DC95 B721 B722 T134 T154 YK40 YK42 AJ27 ",
+	[AIRCRAFT_KIND_TURBOPROP] = " AT43 AT45 AT46 AT72 AT73 AT75 AT76 DH8A DH8B DH8C DH8D SF34 SB20 B190 B350 "
+		"BE20 BE30 BE9L BE9T BE99 C208 PC12 TBM7 TBM8 TBM9 P46T C130 C30J C160 C295 CN35 AN12 AN24 AN26 AN28 "
+		"AN30 AN32 E120 E110 D228 D328 F27 F50 JS31 JS32 JS41 SW3 SW4 DHC6 DHC7 DH2T DH3T L410 P180 PAY1 PAY2 "
+		"PAY3 PAY4 PC6T KODI C212 P3 ATP SH36 SH33 C441 C425 MU2 E314 PC21 PC7 PC9 TEX2 C2 E2 V22 ",
+	[AIRCRAFT_KIND_BUSINESS] = " C25A C25B C25C C25M C500 C501 C510 C525 C526 C550 C551 C55B C560 C56X C650 "
+		"C680 C68A C700 C750 CL30 CL35 CL60 GL5T GL6T GL7T GLEX GLF2 GLF3 GLF4 GLF5 GLF6 G150 G200 G280 GA4C "
+		"GA5C GA6C GA7C GA8C LJ23 LJ24 LJ25 LJ28 LJ31 LJ35 LJ40 LJ45 LJ55 LJ60 LJ70 LJ75 F2TH F900 FA10 FA20 "
+		"FA50 FA5X FA6X FA7X FA8X E50P E55P E545 E550 H25A H25B H25C HA4T HDJT PC24 PRM1 BE40 SF50 EA50 ASTR "
+		"GALX WW24 SBR1 SBR2 MU30 ",
+	[AIRCRAFT_KIND_LIGHT] = " C120 C140 C150 C152 C162 C170 C172 C175 C177 C180 C182 C185 C188 C205 C206 C207 "
+		"C210 C303 C310 C320 C335 C337 C340 C402 C404 C414 C421 C72R C77R C82R C82S P28A P28B P28R P28T P28U "
+		"P32R P32T P46 PA18 PA22 PA23 PA24 PA25 PA27 PA30 PA31 PA32 PA34 PA36 PA38 PA44 PA46 SR20 SR22 S22T "
+		"DA20 DA40 DA42 DA50 DA62 DV20 BE33 BE35 BE36 BE55 BE58 BE60 BE76 BE77 M20P M20T AA1 AA5 DR40 TB10 TB20 "
+		"TB21 TOBA G115 G109 Z42 Z43 AC11 GLID BALL ULAC GYRO J3 CH7A BL8 SIRA EV97 PIVI C42 TL20 P208 P210 "
+		"T206 T210 TAMP DIMO HR20 RV6 RV7 RV8 RV9 RV10 RV12 RV14 PTS2 GA8 DHC2 DHC3 DH82 AC50 AC68 AEST BN2P T6 ",
+	[AIRCRAFT_KIND_HELICOPTER] = " EC20 EC25 EC30 EC35 EC45 EC55 EC65 EC75 AS32 AS3B AS50 AS55 AS65 A109 A119 "
+		"A129 A139 A149 A169 A189 B06 B06T B105 B204 B205 B206 B212 B214 B222 B230 B407 B412 B427 B429 B430 "
+		"B47G B47J B505 BK17 EXPL MD52 MD60 H500 H269 R22 R44 R66 S61 S64 S76 S92 H60 H47 H53 H64 UH1 UH1Y "
+		"NH90 EH10 LYNX GAZL ALO2 ALO3 LAMA KMAX MI8 MI17 MI24 MI26 KA32 KA26 KA27 G2CA EN28 EN48 S269 S300 "
+		"S330 H160 PUMA TIGR W3 CABR SCOU H46 H1 H2 A2RT ",
+	[AIRCRAFT_KIND_FIGHTER] = " F15 F16 F18 F18H F18S F22 F35 F14 F4 F5 EUFI RFAL TOR HAWK T38 A10 M346 L39 "
+		"L159 MG29 MG31 SU24 SU25 SU27 SU30 SU34 SU35 J10 J11 J20 F117 M339 MB39 ALPH HUNT T45 AV8B HAR GRIF "
+		"JAGR MIR2 MRF1 AJET A4 ",
+};
+
+// The first letters of the types a maker numbers alike, for those the lists don't have.
+static const struct {
+	const char *starts;
+	AircraftKind kind;
+} KIND_STARTS[] = {
+	{ "B73", AIRCRAFT_KIND_NARROW }, { "B3", AIRCRAFT_KIND_NARROW }, { "B75", AIRCRAFT_KIND_NARROW },
+	{ "A31", AIRCRAFT_KIND_NARROW }, { "A32", AIRCRAFT_KIND_NARROW }, { "A2", AIRCRAFT_KIND_NARROW },
+	{ "BCS", AIRCRAFT_KIND_NARROW }, { "E17", AIRCRAFT_KIND_NARROW }, { "E19", AIRCRAFT_KIND_NARROW },
+	{ "E29", AIRCRAFT_KIND_NARROW }, { "E7", AIRCRAFT_KIND_NARROW },
+	{ "B76", AIRCRAFT_KIND_WIDE }, { "B77", AIRCRAFT_KIND_WIDE }, { "B78", AIRCRAFT_KIND_WIDE },
+	{ "A30", AIRCRAFT_KIND_WIDE }, { "A33", AIRCRAFT_KIND_WIDE }, { "A35", AIRCRAFT_KIND_WIDE },
+	{ "B74", AIRCRAFT_KIND_FOUR }, { "A34", AIRCRAFT_KIND_FOUR }, { "A38", AIRCRAFT_KIND_FOUR },
+	{ "CRJ", AIRCRAFT_KIND_REGIONAL }, { "E13", AIRCRAFT_KIND_REGIONAL }, { "E14", AIRCRAFT_KIND_REGIONAL },
+	{ "MD8", AIRCRAFT_KIND_REGIONAL }, { "DC9", AIRCRAFT_KIND_REGIONAL },
+	{ "AT4", AIRCRAFT_KIND_TURBOPROP }, { "AT7", AIRCRAFT_KIND_TURBOPROP }, { "DH8", AIRCRAFT_KIND_TURBOPROP },
+	{ "TBM", AIRCRAFT_KIND_TURBOPROP }, { "PAY", AIRCRAFT_KIND_TURBOPROP }, { "BE9", AIRCRAFT_KIND_TURBOPROP },
+	{ "B35", AIRCRAFT_KIND_TURBOPROP }, { "AN", AIRCRAFT_KIND_TURBOPROP }, { "JS", AIRCRAFT_KIND_TURBOPROP },
+	{ "C5", AIRCRAFT_KIND_BUSINESS }, { "C6", AIRCRAFT_KIND_BUSINESS }, { "C7", AIRCRAFT_KIND_BUSINESS },
+	{ "C25", AIRCRAFT_KIND_BUSINESS }, { "LJ", AIRCRAFT_KIND_BUSINESS }, { "GL", AIRCRAFT_KIND_BUSINESS },
+	{ "GA", AIRCRAFT_KIND_BUSINESS }, { "FA", AIRCRAFT_KIND_BUSINESS }, { "CL", AIRCRAFT_KIND_BUSINESS },
+	{ "H25", AIRCRAFT_KIND_BUSINESS }, { "E5", AIRCRAFT_KIND_BUSINESS }, { "G1", AIRCRAFT_KIND_BUSINESS },
+	{ "G2", AIRCRAFT_KIND_BUSINESS },
+	{ "EC", AIRCRAFT_KIND_HELICOPTER }, { "AS", AIRCRAFT_KIND_HELICOPTER }, { "MI", AIRCRAFT_KIND_HELICOPTER },
+	{ "KA", AIRCRAFT_KIND_HELICOPTER }, { "R2", AIRCRAFT_KIND_HELICOPTER }, { "R4", AIRCRAFT_KIND_HELICOPTER },
+	{ "R6", AIRCRAFT_KIND_HELICOPTER }, { "S6", AIRCRAFT_KIND_HELICOPTER }, { "S7", AIRCRAFT_KIND_HELICOPTER },
+	{ "S9", AIRCRAFT_KIND_HELICOPTER }, { "H6", AIRCRAFT_KIND_HELICOPTER }, { "UH", AIRCRAFT_KIND_HELICOPTER },
+	{ "F1", AIRCRAFT_KIND_FIGHTER }, { "F2", AIRCRAFT_KIND_FIGHTER }, { "F3", AIRCRAFT_KIND_FIGHTER },
+	{ "SU", AIRCRAFT_KIND_FIGHTER }, { "MG", AIRCRAFT_KIND_FIGHTER },
+	{ "C1", AIRCRAFT_KIND_LIGHT }, { "C2", AIRCRAFT_KIND_LIGHT }, { "C3", AIRCRAFT_KIND_LIGHT },
+	{ "C4", AIRCRAFT_KIND_LIGHT }, { "P28", AIRCRAFT_KIND_LIGHT }, { "P32", AIRCRAFT_KIND_LIGHT },
+	{ "PA", AIRCRAFT_KIND_LIGHT }, { "SR2", AIRCRAFT_KIND_LIGHT }, { "DA", AIRCRAFT_KIND_LIGHT },
+	{ "BE", AIRCRAFT_KIND_LIGHT }, { "M20", AIRCRAFT_KIND_LIGHT }, { "RV", AIRCRAFT_KIND_LIGHT },
+	{ "DR", AIRCRAFT_KIND_LIGHT }, { "TB", AIRCRAFT_KIND_LIGHT },
+};
+
+AircraftKind aircraft_kind(const Aircraft *one)
+{
+	// A rotorcraft says so, whatever its type is called.
+	if (one->emitter[0] == 'A' && one->emitter[1] == '7')
+		return AIRCRAFT_KIND_HELICOPTER;
+	if (one->type[0]) {
+		char word[AIRCRAFT_TYPE_MAX + 2];
+		const int length = snprintf(word, sizeof word, " %s ", one->type);
+		if (length > 2 && (size_t)length < sizeof word)
+			for (uint32_t kind = 0; kind < AIRCRAFT_KINDS; kind++)
+				if (strstr(KIND_TYPES[kind], word))
+					return (AircraftKind)kind;
+		for (size_t i = 0; i < sizeof KIND_STARTS / sizeof KIND_STARTS[0]; i++)
+			if (strncmp(one->type, KIND_STARTS[i].starts, strlen(KIND_STARTS[i].starts)) == 0)
+				return KIND_STARTS[i].kind;
+	}
+	const bool fast = one->speed_ms > 150.0f;
+	if (one->emitter[0] == 'A')
+		switch (one->emitter[1]) {
+		case '1':
+			return AIRCRAFT_KIND_LIGHT;
+		case '2':
+			return fast ? AIRCRAFT_KIND_BUSINESS : AIRCRAFT_KIND_TURBOPROP;
+		case '3':
+		case '4':
+			return AIRCRAFT_KIND_NARROW;
+		case '5':
+			return AIRCRAFT_KIND_WIDE;
+		case '6':
+			return AIRCRAFT_KIND_FIGHTER;
+		default:
+			break;
+		}
+	// A glider, a balloon, an ultralight.
+	if (one->emitter[0] == 'B')
+		return AIRCRAFT_KIND_LIGHT;
+	// Nothing said: what is high or fast is an airliner more often than not, and what is low and slow isn't.
+	if (one->altitude_m > 6000.0f || one->speed_ms > 130.0f)
+		return AIRCRAFT_KIND_NARROW;
+	if (one->altitude_m < 2500.0f && one->speed_ms < 75.0f)
+		return AIRCRAFT_KIND_LIGHT;
+	return AIRCRAFT_KIND_TURBOPROP;
+}
+
+const char *aircraft_kind_name(AircraftKind kind)
+{
+	static const char *const names[AIRCRAFT_KINDS] = {
+		[AIRCRAFT_KIND_NARROW] = "airliner",
+		[AIRCRAFT_KIND_WIDE] = "wide-body airliner",
+		[AIRCRAFT_KIND_FOUR] = "four-engined airliner",
+		[AIRCRAFT_KIND_REGIONAL] = "regional jet",
+		[AIRCRAFT_KIND_TURBOPROP] = "turboprop",
+		[AIRCRAFT_KIND_BUSINESS] = "business jet",
+		[AIRCRAFT_KIND_LIGHT] = "light aircraft",
+		[AIRCRAFT_KIND_HELICOPTER] = "helicopter",
+		[AIRCRAFT_KIND_FIGHTER] = "military jet",
+	};
+	return (unsigned)kind < AIRCRAFT_KINDS ? names[kind] : "";
 }

@@ -44,6 +44,17 @@ env:
   # its simulator Gazebo: one commit of github.com/osrf/gazebo_models, and one version of a model at
   # fuel.gazebosim.org, each file held to its SHA-256.
   FLEET_MODELS_SHA: 8163eb4b5e7e21985c6591d1c0bfb56468c0093f
+  # The aircraft the app has built in, which tools/hangar.c makes of others' models: one commit each of
+  # github.com/amvlab/aircraft-models, github.com/zuujis-cc0/free-game-assets-aircraft,
+  # github.com/germanengineerchris209/World-Viewer (which carries Sofyan Kurniawan's ATR 72) and
+  # github.com/quincolson-maker/skydeck, and two files of poly.pizza, each file held to its SHA-256.
+  HANGAR_AMVLAB_SHA: 91d835e8e851b2317fe79af291c9fed6153fd525
+  HANGAR_ZUUJIS_SHA: 89c8edd14966e587d7dc1fbec628eabcf2a43092
+  HANGAR_VIEWER_SHA: ba6c1a0e46985fe39908eb9d6b6cc9b740068715
+  HANGAR_SKYDECK_SHA: d716382c47d25bbd80e71a1a67257374b1598463
+  # The car's sounds, which tools/sounds.c makes of recordings: one commit of github.com/stuntrally/stuntrally3
+  # and two files of opengameart.org, each file held to its SHA-256.
+  SOUNDS_RALLY_SHA: d1e5d522e8f89199e9d10a6b83e8704864000701
   # FFmpeg's H.264 decoder, for the traffic cameras' video: one release of github.com/FFmpeg/FFmpeg, by its tag
   # and the commit the tag names, which is what is fetched. deps/ffmpeg.sh builds it, for the console and for
   # this machine, which tests it.
@@ -364,6 +375,95 @@ jobs:
           "$RUNNER_TEMP/fleet" "$RUNNER_TEMP/fleet-models" "$XSDK_HOME/cache/atlas/fleet.bin"
           echo "fleet.bin: $(stat -c %s "$XSDK_HOME/cache/atlas/fleet.bin") bytes"
 
+      - name: Look for the aircraft's models in the cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/hangar-models
+          key: hangar-models-${{ env.HANGAR_AMVLAB_SHA }}-${{ env.HANGAR_ZUUJIS_SHA }}-1
+
+      - name: Make the aircraft
+        run: |
+          # Thirteen models of aircraft, each a binary glTF: five airliners (amvlab, CC BY 4.0), a 747, a
+          # business jet, a Caravan and an F-16 (Zuujis, CC0), an ATR 72 (Sofyan Kurniawan, CC BY 4.0), a King
+          # Air (SkyDeck, CC0), a light aircraft (Vojtech Balak, CC BY 3.0) and a helicopter (Zsky, CC BY 3.0),
+          # the last two from poly.pizza, whose files have no version in their address. Each is kept in the
+          # cache from a build to the next and held to its SHA-256 (tools/hangar.sha256), and all are made
+          # into the one file the app has built in (tools/hangar.c, src/hangar.h).
+          set -euo pipefail
+          amvlab="https://raw.githubusercontent.com/amvlab/aircraft-models/$HANGAR_AMVLAB_SHA/models"
+          zuujis="https://raw.githubusercontent.com/zuujis-cc0/free-game-assets-aircraft/$HANGAR_ZUUJIS_SHA/models"
+          viewer="https://raw.githubusercontent.com/germanengineerchris209/World-Viewer/$HANGAR_VIEWER_SHA"
+          skydeck="https://raw.githubusercontent.com/quincolson-maker/skydeck/$HANGAR_SKYDECK_SHA"
+          pizza="https://static.poly.pizza"
+          mkdir -p "$RUNNER_TEMP/hangar-models" "$XSDK_HOME/cache/atlas"
+          while read -r name from; do
+            file="$RUNNER_TEMP/hangar-models/$name"
+            if [ ! -s "$file" ]; then
+              curl -sSfL --retry 3 --max-time 300 -o "$file.part" "$from"
+              mv "$file.part" "$file"
+            fi
+          done <<LIST
+          a320.glb $amvlab/A320_nologo.glb
+          b737.glb $amvlab/B737_nologo.glb
+          b787.glb $amvlab/B787_nologo.glb
+          a350.glb $amvlab/A350_nologo.glb
+          a380.glb $amvlab/A380_nologo.glb
+          b747.glb $zuujis/b744/b744.glb
+          g650.glb $zuujis/g650/g650.glb
+          caravan.glb $zuujis/c208b/c208b.glb
+          f16.glb $zuujis/f16/F16.glb
+          atr72.glb $viewer/assets/models/atr72.glb
+          kingair.glb $skydeck/assets/models/kingair.glb
+          light.glb $pizza/077afae1-24b7-4bac-a31d-53d367002a04.glb
+          helicopter.glb $pizza/6f3cef79-867c-4b3c-9d97-346e465e4079.glb
+          LIST
+          (cd "$RUNNER_TEMP/hangar-models" && sha256sum -c --quiet "$GITHUB_WORKSPACE/tools/hangar.sha256")
+          cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tools/hangar.c src/image.c src/json.c \
+            src/app_log.c "$RUNNER_TEMP/car_stb.o" -lm -pthread -o "$RUNNER_TEMP/hangar"
+          "$RUNNER_TEMP/hangar" "$RUNNER_TEMP/hangar-models" "$XSDK_HOME/cache/atlas/hangar.bin"
+          echo "hangar.bin: $(stat -c %s "$XSDK_HOME/cache/atlas/hangar.bin") bytes"
+
+      - name: Look for the car's sounds in the cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/sounds
+          key: sounds-${{ env.SOUNDS_RALLY_SHA }}-1
+
+      - name: Make the car's sounds
+        run: |
+          # An engine at seven steady speeds and a hit (CryHam, of Stunt Rally 3's sounds, CC BY 4.0: the
+          # engine made with an engine simulator, the hit cut from Halleck's recordings), a tyre that slides
+          # (qubodup, CC BY 3.0, from a recording by audible-edge) and an engine started (looneybits, CC0),
+          # the last two from opengameart.org, whose files have no version in their address. Each is kept in
+          # the cache from a build to the next and held to its SHA-256 (tools/sounds.sha256), and all are
+          # made into the one file the app has built in (tools/sounds.c, src/sound.h).
+          set -euo pipefail
+          rally="https://raw.githubusercontent.com/stuntrally/stuntrally3/$SOUNDS_RALLY_SHA/data/sounds"
+          oga="https://opengameart.org/sites/default/files"
+          mkdir -p "$RUNNER_TEMP/sounds" "$XSDK_HOME/cache/atlas"
+          while read -r name from; do
+            file="$RUNNER_TEMP/sounds/$name"
+            if [ ! -s "$file" ]; then
+              curl -sSfL --retry 3 --max-time 300 -o "$file.part" "$from"
+              mv "$file.part" "$file"
+            fi
+          done <<LIST
+          engine_1.wav $rally/engines/su-low-1.wav
+          engine_2.wav $rally/engines/su-low-2.wav
+          engine_3.wav $rally/engines/su-low-3.wav
+          engine_4.wav $rally/engines/su-low-4.wav
+          engine_5.wav $rally/engines/su-low-5.wav
+          engine_6.wav $rally/engines/su-low-6.wav
+          engine_7.wav $rally/engines/su-low-7.wav
+          thump.wav $rally/crash/02.wav
+          skid.wav $oga/tires_squal_loop.wav
+          start.wav $oga/generic_car_startengine.wav
+          LIST
+          (cd "$RUNNER_TEMP/sounds" && sha256sum -c --quiet "$GITHUB_WORKSPACE/tools/sounds.sha256")
+          cc -std=gnu17 -O2 -Wall -Wextra -Werror tools/sounds.c src/sound.c -lm -o "$RUNNER_TEMP/sounds-tool"
+          "$RUNNER_TEMP/sounds-tool" "$RUNNER_TEMP/sounds" "$XSDK_HOME/cache/atlas/sounds.bin"
+          echo "sounds.bin: $(stat -c %s "$XSDK_HOME/cache/atlas/sounds.bin") bytes"
+
       - name: Test what runs anywhere
         env:
           APP_ATLAS: /opt/xsdk/cache/atlas
@@ -373,7 +473,7 @@ jobs:
           set -euo pipefail
           cc -std=gnu17 -O2 -w -Ithird_party/stb -c src/stb_impl.c -o "$RUNNER_TEMP/stb_impl.o"
           cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb tests/host_test.c src/app_log.c \
-            src/aircraft.c src/cams.c src/fleet.c src/traffic.c \
+            src/aircraft.c src/cams.c src/fleet.c src/hangar.c src/motor.c src/sound.c src/traffic.c \
             src/atlas.c src/camera.c src/car.c src/city.c src/cloudcast.c src/clouds.c src/earth.c src/files.c \
             src/forecast.c \
             src/guard.c src/gzip.c src/image.c src/json.c src/leaves.c src/mesh.c src/minimap.c src/roadbed.c \
@@ -459,8 +559,8 @@ jobs:
           sed 1d src/shaders/line.vert > "$work/line.vert.h"
           sed 1d src/shaders/road.vert > "$work/road.vert.h"
           sed 1d src/shaders/plane.vert > "$work/plane.vert.h"
-          for name in aircraft app_log atlas camera car city cloudcast clouds earth fleet forecast gzip image json \
-            minimap roads street sun terrain tiles traffic; do
+          for name in aircraft app_log atlas camera car city cloudcast clouds earth fleet forecast gzip hangar image \
+            json minimap roads street sun terrain tiles traffic; do
             cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem third_party/stb -c "src/$name.c" -o "$work/$name.o"
           done
           # The names of places are drawn in the font xsdk draws text in: from its source where the toolchain
