@@ -120,6 +120,12 @@ static bool watch_started;
 static volatile bool watch_done;
 static char watch_host[HOST_MAX];
 
+// Mbed TLS's own word of what it was built with (mbedtls/version.h, whose header the app doesn't have): 0 for
+// a feature that is in it.
+int mbedtls_version_check_feature(const char *feature);
+
+static bool locked;
+
 static double seconds_now(void)
 {
 	struct timespec now;
@@ -136,8 +142,17 @@ bool http_start(void)
 	}
 	started = true;
 	started_at = seconds_now();
-	app_log("http: %s", curl_version());
+	// Every thread that asks the network anything makes TLS connections, and libcurl has one random generator
+	// for them all: without Mbed TLS's locks two handshakes at once break the heap (deps/CMakeLists.txt).
+	locked = mbedtls_version_check_feature("MBEDTLS_THREADING_C") == 0 &&
+		mbedtls_version_check_feature("MBEDTLS_THREADING_PTHREAD") == 0;
+	app_log("http: %s; Mbed TLS was built %s its locks", curl_version(), locked ? "with" : "without");
 	return true;
+}
+
+bool http_locked(void)
+{
+	return locked;
 }
 
 void http_finish(void)

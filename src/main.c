@@ -4352,6 +4352,7 @@ int main(void)
 	// Whether the video's decoder is in the build and opens, and which FFmpeg it is.
 	(void)video_check();
 	const bool http = http_start();
+	app_check("net: the TLS library has its locks, as many threads make connections at once", http && http_locked());
 	if (http) {
 		// The watch says in the log where a silence of the network was, by trying the server most is asked of.
 		http_watch_start(with_earth ? "tile.googleapis.com" : "s3.amazonaws.com");

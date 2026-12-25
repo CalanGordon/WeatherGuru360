@@ -10,6 +10,15 @@ project(deps C)
 set(MBEDTLS_XENON_DIR "" CACHE PATH "mbedtls-xenon's checkout, with its submodules")
 set(CURL_XENON_DIR "" CACHE PATH "curl-xenon's checkout")
 
+# Mbed TLS with its locks, which xsdk's ports leave out. curl's Mbed TLS backend has one random generator for
+# every connection (curl-xenon:lib/vtls/mbedtls.c, `rng`) and reseeds it for every number asked of it, which
+# frees and makes again a hash context of its one entropy context (mbedtls_entropy_func); the app makes
+# connections from fifteen threads. Without MBEDTLS_THREADING_C nothing keeps two of them out of it at once:
+# a context freed twice, and a fault in malloc a few seconds into a run (CLAUDE.md, "TLS is used from many
+# threads"). The locks are pthreads' mutexes, which xsdk has. Both libraries are compiled with the definitions,
+# as Mbed TLS's structures have a lock in them with it and curl holds some of them by value.
+add_compile_definitions(MBEDTLS_THREADING_C MBEDTLS_THREADING_PTHREAD)
+
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 add_subdirectory("${MBEDTLS_XENON_DIR}" mbedtls)

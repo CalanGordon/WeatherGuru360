@@ -714,7 +714,9 @@ The template's toolchain release holds neither glslang nor an HTTPS library, and
   says and copied to `/opt/xsdk/xsdk-gcc/bin/glslang`, where xsdk's CMake looks for it.
 - **libcurl on Mbed TLS** (xsdk's `curl-xenon` and `mbedtls-xenon`), built for the console by `deps/CMakeLists.txt` and
   gathered, with curl's headers and Mozilla's certificate roots, in `/opt/xsdk/cache/deps`, which the app's
-  `CMakeLists.txt` takes as `APP_DEPS`.
+  `CMakeLists.txt` takes as `APP_DEPS`. Both are compiled with Mbed TLS's locks (`MBEDTLS_THREADING_C` on
+  pthreads), which the ports leave out and an app with many threads can't do without ("TLS is used from
+  many threads", below).
 
 - **The borders and the names**, `atlas.bin`: five of Natural Earth's GeoJSON files at the tag in
   `build.yml`'s `env`, fetched from GitHub and kept in the Actions cache, made into one file by
@@ -925,10 +927,11 @@ pin changes pays for it, a few minutes. Nothing of this is in the template, and 
   context; and mbedtls-xenon is built without `MBEDTLS_THREADING_C`, so nothing keeps two threads out of
   it at once. Two handshakes at the same moment free that context twice, and the heap is broken. This is
   most likely also why four of a run's first six handshakes never finish (above), and it may be the
-  silences. **Not fixed as this is written.** The fix is in this app's own build: Mbed TLS with
-  `MBEDTLS_THREADING_C` and `MBEDTLS_THREADING_PTHREAD` (`deps/CMakeLists.txt`), if xsdk's pthread
-  mutexes do; else a lock of the app's own around every handshake, which `src/http.c` can't take from
-  outside libcurl.
+  silences. **The fix is in this app's own build:** `deps/CMakeLists.txt` compiles Mbed TLS and curl with
+  `MBEDTLS_THREADING_C` and `MBEDTLS_THREADING_PTHREAD`, xsdk's mutexes being pthreads', which puts a lock in
+  the generator and in the entropy context; and the app asks Mbed TLS as it starts whether it has them
+  (`net: the TLS library has its locks`, `http_locked`). No run has shown yet whether the handshakes that
+  never finish and the silences go with it: read the watch's lines and `guard.log` after the next runs.
 
 ## Where to look in xsdk
 

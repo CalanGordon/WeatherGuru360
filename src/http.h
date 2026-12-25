@@ -31,6 +31,8 @@ typedef struct {
 
 // Starts libcurl. Once, from main, before any thread asks for anything. False, with the reason logged, if it can't.
 bool http_start(void);
+// Whether the TLS library was built with its locks, which it needs as many threads make connections at once.
+bool http_locked(void);
 // Ends libcurl, once every thread that used it has ended.
 void http_finish(void);
 // Has every transfer and every wait end now, for the app's exit.
